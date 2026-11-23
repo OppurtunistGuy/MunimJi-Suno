@@ -1,0 +1,368 @@
+import { z } from 'zod';
+
+export const USER_ROLES = ['owner', 'staff'] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export const EXECUTION_MODES = ['NON_BLOCKING', 'BLOCKING'] as const;
+export type ExecutionMode = (typeof EXECUTION_MODES)[number];
+
+export const SCHEDULING_POLICIES = ['WHEN_IDLE', 'SILENT', 'BLOCKING'] as const;
+export type SchedulingPolicy = (typeof SCHEDULING_POLICIES)[number];
+
+export const ERROR_CODES = {
+  FORBIDDEN_RBAC: '403_FORBIDDEN',
+  UNKNOWN_ENTITY_ID: 'UNKNOWN_ENTITY_ID',
+  DISAMBIGUATION_REQUIRED: 'DISAMBIGUATION_REQUIRED',
+  CONFIRMATION_REQUIRED: 'CONFIRMATION_REQUIRED',
+  CONFIRMATION_EXPIRED: 'CONFIRMATION_EXPIRED',
+  DUPLICATE_WRITE_DETECTED: 'DUPLICATE_WRITE_DETECTED',
+  INSUFFICIENT_STOCK: 'INSUFFICIENT_STOCK',
+  UNDO_WINDOW_EXPIRED: 'UNDO_WINDOW_EXPIRED',
+  NOTHING_TO_UNDO: 'NOTHING_TO_UNDO',
+  VALIDATION_ERROR: 'VALIDATION_ERROR',
+} as const;
+export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
+
+export const CONFIRMATION_TTL_SECONDS = 25;
+export const WRITE_DEDUP_WINDOW_SECONDS = 60;
+export const UNDO_WINDOW_SECONDS = 300;
+export const SKU_DISAMBIGUATION_THRESHOLD = 0.9;
+
+export const ConfirmationEnvelopeSchema = z.object({
+  confirmedByUser: z.boolean().default(false),
+  confirmationPromptedAt: z.string().datetime().optional().nullable(),
+  confirmationId: z.string().uuid().optional().nullable(),
+});
+
+export const GetSalesSummaryInputSchema = z.object({
+  requestId: z.string().uuid().optional(),
+  period: z.enum(['today', 'this_week', 'this_month', 'custom']).default('this_week'),
+  comparePrevious: z.boolean().default(true),
+  startDate: z.string().optional().nullable(),
+  endDate: z.string().optional().nullable(),
+});
+
+export const ResolveSkuInputSchema = z.object({
+  requestId: z.string().uuid().optional(),
+  spokenQuery: z.string().min(1).max(150),
+  spokenUnit: z.string().optional().nullable(),
+  limit: z.number().int().min(1).max(10).default(5),
+});
+
+export const CheckStockAllLocationsInputSchema = z.object({
+  requestId: z.string().uuid().optional(),
+  skuId: z.string().uuid(),
+});
+
+export const UpdateStockInputSchema = z.object({
+  requestId: z.string().uuid().optional(),
+  skuId: z.string().uuid(),
+  locationId: z.string().min(1).max(120),
+  deltaQty: z.number().positive(),
+  unit: z.string().min(1),
+  actionType: z.enum(['add', 'deduct']).default('add'),
+  confirmation: ConfirmationEnvelopeSchema.default({ confirmedByUser: false }),
+  forceDuplicate: z.boolean().default(false),
+});
+
+export const TransferStockInputSchema = z
+  .object({
+    requestId: z.string().uuid().optional(),
+    skuId: z.string().uuid(),
+    sourceLocationId: z.string().min(1).max(120),
+    destinationLocationId: z.string().min(1).max(120),
+    qty: z.number().positive(),
+    unit: z.string().min(1),
+    confirmation: ConfirmationEnvelopeSchema.default({ confirmedByUser: false }),
+    forceDuplicate: z.boolean().default(false),
+  })
+  .refine(
+    (v) => v.sourceLocationId.trim().toLowerCase() !== v.destinationLocationId.trim().toLowerCase(),
+    {
+      message: 'Source and destination locations must be different.',
+    }
+  );
+
+export const GetCashflowBriefingInputSchema = z.object({
+  requestId: z.string().uuid().optional(),
+  payableHorizonHours: z.number().int().min(1).max(720).default(48),
+  maxItemsPerSection: z.number().int().min(1).max(50).default(10),
+});
+
+export const SplitPaymentLineSchema = z.object({
+  amountInr: z.number().positive(),
+  paymentMode: z.enum(['cash', 'upi', 'credit_note']),
+  note: z.string().max(200).optional().nullable(),
+});
+
+export const LogUdhaarTransactionInputSchema = z
+  .object({
+    requestId: z.string().uuid().optional(),
+    partyId: z.string().uuid().optional().nullable(),
+    partyQuery: z.string().optional().nullable(),
+    entryType: z.enum(['payment_received', 'new_credit_given', 'payable_paid']),
+    lines: z.array(SplitPaymentLineSchema).min(1).max(5),
+    confirmation: ConfirmationEnvelopeSchema.default({ confirmedByUser: false }),
+    forceDuplicate: z.boolean().default(false),
+  })
+  .refine((v) => Boolean(v.partyId || v.partyQuery), {
+    message: 'Either partyId or partyQuery is required.',
+  });
+
+export const ScheduleReminderInputSchema = z
+  .object({
+    requestId: z.string().uuid().optional(),
+    partyId: z.string().uuid().optional().nullable(),
+    partyQuery: z.string().optional().nullable(),
+    channel: z.literal('whatsapp').default('whatsapp'),
+    scheduledFor: z.string().datetime().optional().nullable(),
+    customMessage: z.string().max(300).optional().nullable(),
+    confirmation: ConfirmationEnvelopeSchema.default({ confirmedByUser: false }),
+  })
+  .refine((v) => Boolean(v.partyId || v.partyQuery), {
+    message: 'Either partyId or partyQuery is required.',
+  });
+
+export const UndoLastActionInputSchema = z.object({
+  requestId: z.string().uuid().optional(),
+  targetTxId: z.string().uuid().optional().nullable(),
+});
+
+export interface ToolSpec {
+  name: string;
+  executionMode: ExecutionMode;
+  schedulingPolicy: SchedulingPolicy;
+  allowedRoles: readonly UserRole[];
+  requiresConfirmation: boolean;
+  inputSchema: z.ZodTypeAny;
+}
+
+export const TOOL_REGISTRY = {
+  get_sales_summary: {
+    name: 'get_sales_summary',
+    executionMode: 'NON_BLOCKING',
+    schedulingPolicy: 'WHEN_IDLE',
+    allowedRoles: ['owner'],
+    requiresConfirmation: false,
+    inputSchema: GetSalesSummaryInputSchema,
+  },
+  resolve_sku: {
+    name: 'resolve_sku',
+    executionMode: 'NON_BLOCKING',
+    schedulingPolicy: 'SILENT',
+    allowedRoles: ['owner', 'staff'],
+    requiresConfirmation: false,
+    inputSchema: ResolveSkuInputSchema,
+  },
+  check_stock_all_locations: {
+    name: 'check_stock_all_locations',
+    executionMode: 'NON_BLOCKING',
+    schedulingPolicy: 'WHEN_IDLE',
+    allowedRoles: ['owner', 'staff'],
+    requiresConfirmation: false,
+    inputSchema: CheckStockAllLocationsInputSchema,
+  },
+  update_stock: {
+    name: 'update_stock',
+    executionMode: 'BLOCKING',
+    schedulingPolicy: 'BLOCKING',
+    allowedRoles: ['owner', 'staff'],
+    requiresConfirmation: true,
+    inputSchema: UpdateStockInputSchema,
+  },
+  transfer_stock: {
+    name: 'transfer_stock',
+    executionMode: 'BLOCKING',
+    schedulingPolicy: 'BLOCKING',
+    allowedRoles: ['owner'],
+    requiresConfirmation: true,
+    inputSchema: TransferStockInputSchema,
+  },
+  get_cashflow_briefing: {
+    name: 'get_cashflow_briefing',
+    executionMode: 'NON_BLOCKING',
+    schedulingPolicy: 'WHEN_IDLE',
+    allowedRoles: ['owner'],
+    requiresConfirmation: false,
+    inputSchema: GetCashflowBriefingInputSchema,
+  },
+  log_udhaar_transaction: {
+    name: 'log_udhaar_transaction',
+    executionMode: 'BLOCKING',
+    schedulingPolicy: 'BLOCKING',
+    allowedRoles: ['owner'],
+    requiresConfirmation: true,
+    inputSchema: LogUdhaarTransactionInputSchema,
+  },
+  schedule_reminder: {
+    name: 'schedule_reminder',
+    executionMode: 'BLOCKING',
+    schedulingPolicy: 'BLOCKING',
+    allowedRoles: ['owner'],
+    requiresConfirmation: true,
+    inputSchema: ScheduleReminderInputSchema,
+  },
+  undo_last_action: {
+    name: 'undo_last_action',
+    executionMode: 'BLOCKING',
+    schedulingPolicy: 'BLOCKING',
+    allowedRoles: ['owner', 'staff'],
+    requiresConfirmation: false,
+    inputSchema: UndoLastActionInputSchema,
+  },
+} as const satisfies Record<string, ToolSpec>;
+
+export type ToolName = keyof typeof TOOL_REGISTRY;
+
+export function formatDigitSpacedNumber(val: number): string {
+  const rounded = Number.isInteger(val) ? String(val) : val.toFixed(2).replace(/\.00$/, '');
+  if (rounded.length <= 1 || rounded.includes('.')) return rounded;
+  return `${rounded} (${rounded.split('').join('-')})`;
+}
+
+export interface LocationDTO {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+
+export interface StockBalanceCellDTO {
+  locationId: string;
+  locationName: string;
+  baseQty: number;
+  status: 'in_stock' | 'low' | 'critical';
+}
+
+export interface StockSkuDTO {
+  id: string;
+  canonicalName: string;
+  aliases: string[];
+  baseUnit: string;
+  unitMultipliers: Record<string, number>;
+  lowStockThreshold: number;
+  unitPriceInr?: number | null;
+  totalBaseQty: number;
+  locations: StockBalanceCellDTO[];
+}
+
+export interface VoiceLogRowDTO {
+  txId: string;
+  transferGroupId: string | null;
+  revertedTxId: string | null;
+  skuName: string;
+  locationName: string;
+  deltaQty: number;
+  spokenQty: number;
+  unit: string;
+  baseUnit: string;
+  actionType: string;
+  actorRole: string;
+  syncedToSheet: boolean;
+  createdAt: string;
+  canUndo: boolean;
+}
+
+export interface PartyDTO {
+  id: string;
+  name: string;
+  partyType: string;
+  phone: string | null;
+  currentBalanceInr: number;
+  earliestDueDate?: string | null;
+  isOverdue?: boolean;
+}
+
+export interface SalesSummaryDTO {
+  periodLabel: string;
+  startDate: string;
+  endDate: string;
+  totalSalesInr: number;
+  previousPeriodSalesInr: number | null;
+  changePct: number | null;
+  transactionCount: number;
+  paymentSplit: {
+    cashInr: number;
+    upiInr: number;
+    creditInr: number;
+    cashPct: number;
+    upiPct: number;
+  };
+  topMovingSkus: Array<{
+    skuId: string;
+    canonicalName: string;
+    unitsSold: number;
+    unitLabel: string;
+    revenueInr: number;
+  }>;
+}
+
+export interface CashflowBriefingDTO {
+  asOf: string;
+  totalOverdueReceivablesInr: number;
+  totalUpcomingPayablesInr: number;
+  overdueReceivables: Array<{
+    partyId: string;
+    partyName: string;
+    phone: string | null;
+    amountDueInr: number;
+    earliestDueDate: string;
+    overdueDays: number;
+  }>;
+  upcomingPayables: Array<{
+    entryId: string;
+    partyName: string;
+    category: string;
+    amountDueInr: number;
+    dueDate: string;
+    hoursUntilDue: number;
+  }>;
+}
+
+export interface PendingConfirmationDTO {
+  id: string;
+  toolName: string;
+  summaryHinglish: string;
+  spokenReadback: string;
+  payloadJson: Record<string, unknown>;
+  status: 'pending' | 'confirmed' | 'cancelled' | 'expired';
+  promptedAt: string;
+  expiresAt: string;
+}
+
+export interface ReceiptLogDTO {
+  id: string;
+  channel: string;
+  recipient: string;
+  messageText: string;
+  relatedTxId: string | null;
+  createdAt: string;
+}
+
+export interface ShopBootstrapDTO {
+  shop: {
+    id: string;
+    name: string;
+    ownerPhone: string;
+    sheetId: string | null;
+    sheetTitle: string | null;
+    morningBriefingTime: string;
+    eveningBriefingTime: string;
+    morningRoutineEnabled: boolean;
+    eveningRoutineEnabled: boolean;
+  };
+  user: {
+    uid: string;
+    email: string;
+    name: string;
+    activeRole: UserRole;
+  };
+  locations: LocationDTO[];
+  skus: StockSkuDTO[];
+  parties: PartyDTO[];
+  salesSummary: SalesSummaryDTO | null;
+  cashflowBriefing: CashflowBriefingDTO | null;
+  voiceLogs: VoiceLogRowDTO[];
+  receiptLogs: ReceiptLogDTO[];
+  pendingConfirmation: PendingConfirmationDTO | null;
+  unsyncedCount: number;
+}

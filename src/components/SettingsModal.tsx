@@ -1,0 +1,262 @@
+import React, { useState } from 'react';
+import {
+  ExternalLink,
+  FileSpreadsheet,
+  Lock,
+  LogOut,
+  RefreshCw,
+  ShieldCheck,
+  Upload,
+  X,
+} from 'lucide-react';
+import { UI_COPY, type AppLang } from '../lib/i18n';
+import type { ShopBootstrapDTO, UserRole } from '../shared/toolsContract';
+import { PWAInstallButton } from './PWAInstallButton';
+
+interface SettingsModalProps {
+  open: boolean;
+  lang: AppLang;
+  data: ShopBootstrapDTO | null;
+  activeRole: UserRole;
+  hasGoogleDriveToken: boolean;
+  syncBusy: boolean;
+  onClose: () => void;
+  onOpenExcelModal: () => void;
+  onOpenPinModal: () => void;
+  onSignOut: () => void;
+  onRefreshGoogleToken: () => Promise<void>;
+  onCreateGoogleSheet: () => Promise<void>;
+  onConnectExistingSheet: (sheetId: string) => Promise<void>;
+  onSyncUnsyncedRows: () => Promise<void>;
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  open,
+  lang,
+  data,
+  activeRole,
+  hasGoogleDriveToken,
+  syncBusy,
+  onClose,
+  onOpenExcelModal,
+  onOpenPinModal,
+  onSignOut,
+  onRefreshGoogleToken,
+  onCreateGoogleSheet,
+  onConnectExistingSheet,
+  onSyncUnsyncedRows,
+}) => {
+  const copy = UI_COPY[lang];
+  const sCopy = copy.settings;
+  const [manualSheetId, setManualSheetId] = useState('');
+  const [confirmSyncStep, setConfirmSyncStep] = useState(false);
+
+  if (!open) return null;
+
+  const sheetId = data?.shop.sheetId || null;
+  const unsyncedCount = data?.unsyncedCount ?? 0;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-label={sCopy.title}
+    >
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <h2 className="text-base font-bold text-slate-900">{sCopy.title}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50"
+            aria-label={sCopy.closeBtn}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-4">
+          {/* Excel Import Section */}
+          <section className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">{sCopy.excelTitle}</h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">{sCopy.excelDesc}</p>
+              </div>
+              <Upload className="h-5 w-5 shrink-0 text-[#F97316]" />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenExcelModal();
+              }}
+              className="mt-3 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#F97316] px-4 text-xs font-semibold text-white hover:bg-orange-600"
+            >
+              <Upload className="h-4 w-4" />
+              <span>{sCopy.uploadExcelBtn}</span>
+            </button>
+          </section>
+
+          {/* Google Sheets Section */}
+          <section className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">{sCopy.sheetsTitle}</h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">{sCopy.sheetsDesc}</p>
+              </div>
+              <FileSpreadsheet className="h-5 w-5 shrink-0 text-[#16A34A]" />
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {!hasGoogleDriveToken && (
+                <button
+                  type="button"
+                  disabled={syncBusy}
+                  onClick={onRefreshGoogleToken}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  {sCopy.authorizeSheets}
+                </button>
+              )}
+
+              {sheetId ? (
+                <>
+                  <a
+                    href={`https://docs.google.com/spreadsheets/d/${sheetId}/edit`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                  >
+                    <span>{sCopy.openSheet}</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                  <button
+                    type="button"
+                    disabled={syncBusy || unsyncedCount === 0}
+                    onClick={() => setConfirmSyncStep(true)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#F97316] px-3.5 text-xs font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncBusy ? 'animate-spin' : ''}`} />
+                    <span>{sCopy.appendRows(unsyncedCount)}</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={syncBusy}
+                  onClick={onCreateGoogleSheet}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#F97316] px-4 text-xs font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
+                >
+                  {sCopy.createSheet}
+                </button>
+              )}
+            </div>
+
+            {confirmSyncStep && sheetId && (
+              <div className="mt-3 rounded-xl border border-orange-200 bg-orange-50 p-3 text-xs text-slate-800">
+                <p className="font-semibold">
+                  {unsyncedCount} rows Google Sheet ({data?.shop.sheetTitle || sheetId}) ke
+                  Voice_Logs tab mein append karein?
+                </p>
+                <div className="mt-2.5 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmSyncStep(false)}
+                    className="min-h-[36px] flex-1 rounded-lg border border-slate-300 bg-white px-3 font-semibold text-slate-700"
+                  >
+                    {copy.counter.cancelBtn}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={syncBusy}
+                    onClick={async () => {
+                      setConfirmSyncStep(false);
+                      await onSyncUnsyncedRows();
+                    }}
+                    className="min-h-[36px] flex-1 rounded-lg bg-[#F97316] px-3 font-semibold text-white hover:bg-orange-600"
+                  >
+                    {copy.counter.confirmBtn}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!sheetId && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!manualSheetId.trim()) return;
+                  await onConnectExistingSheet(manualSheetId.trim());
+                  setManualSheetId('');
+                }}
+                className="mt-3 flex flex-col gap-2 border-t border-slate-100 pt-3 sm:flex-row"
+              >
+                <input
+                  type="text"
+                  value={manualSheetId}
+                  onChange={(e) => setManualSheetId(e.target.value)}
+                  placeholder={sCopy.connectSheetPlaceholder}
+                  className="min-h-[40px] flex-1 rounded-xl border border-slate-300 px-3 font-mono text-xs text-slate-900"
+                />
+                <button
+                  type="submit"
+                  className="min-h-[40px] rounded-xl border border-slate-300 px-4 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                >
+                  {sCopy.connectSheetBtn}
+                </button>
+              </form>
+            )}
+
+            {sheetId && (
+              <p className="mt-2.5 text-xs text-slate-500">
+                Connected: <strong className="text-slate-900">{data?.shop.sheetTitle || sheetId}</strong>
+                {' · '}
+                <span className="font-mono tabular-nums">{unsyncedCount} pending</span>
+              </p>
+            )}
+          </section>
+
+          {/* Role, Install & Sign Out */}
+          <section className="rounded-xl border border-slate-200 bg-white p-4">
+            <h3 className="text-sm font-bold text-slate-900">{sCopy.accountTitle}</h3>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenPinModal();
+                }}
+                className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                {activeRole === 'owner' ? (
+                  <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
+                ) : (
+                  <Lock className="h-4 w-4 text-[#F97316]" />
+                )}
+                <span>
+                  {activeRole === 'owner' ? copy.header.ownerMode : copy.header.staffMode} (
+                  {copy.header.switchRole})
+                </span>
+              </button>
+
+              <PWAInstallButton />
+
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onSignOut();
+                }}
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 text-xs font-semibold text-[#DC2626] hover:bg-red-100"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>{copy.header.signOut}</span>
+              </button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+};

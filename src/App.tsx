@@ -1,0 +1,1488 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  History,
+  IndianRupee,
+  Lock,
+  LogOut,
+  Mic,
+  Package,
+  Settings,
+  ShieldCheck,
+  WifiOff,
+} from 'lucide-react';
+import { CashflowView } from './components/CashflowView';
+import { ConfirmationDrawer } from './components/ConfirmationDrawer';
+import { ExcelUploadModal } from './components/ExcelUploadModal';
+import { PinModal } from './components/PinModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { SettingsModal } from './components/SettingsModal';
+import { StockView } from './components/StockView';
+import {
+  VoiceCounterView,
+  type TranscriptActionCard,
+  type TranscriptItem,
+} from './components/VoiceCounterView';
+import { VoiceLogsView } from './components/VoiceLogsView';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import {
+  getCachedGoogleAccessToken,
+  refreshGoogleDrivePermission,
+  signInWithGoogle,
+  signOutUser,
+  subscribeAuthState,
+} from './lib/firebase';
+import {
+  buildClientReadback,
+  cancelClientAction,
+  ClientGuardrailError,
+  confirmClientAction,
+  dispatchClientTool,
+  enforceRbac,
+  executeGeminiToolCallOnClient,
+  getUnsyncedVoiceLogs,
+  importExcelDataToFirestore,
+  loadShopBootstrap,
+  markLedgerSyncedInFirestore,
+  saveSheetConnectionInFirestore,
+  stageClientConfirmation,
+  switchRoleInFirestore,
+  toggleRoutineInFirestore,
+  triggerRoutinePreviewInFirestore,
+  type ClientExecContext,
+  type ExcelImportInput,
+} from './lib/firestoreStore';
+import { UI_COPY, type AppLang } from './lib/i18n';
+import { LiveAudioController } from './lib/liveAudio';
+import {
+  ERROR_CODES,
+  type PendingConfirmationDTO,
+  type ShopBootstrapDTO,
+  type ToolName,
+  type UserRole,
+} from './shared/toolsContract';
+
+type TabKey = 'counter' | 'stock' | 'cashflow' | 'logs';
+
+interface ToastMessage {
+  id: string;
+  tone: 'info' | 'success' | 'error';
+  text: string;
+}
+
+function nowTimeStr() {
+  return new Date().toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export default function App() {
+  const isOnline = useOnlineStatus();
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [signingIn, setSigningIn] = useState(false);
+
+  const [bootstrap, setBootstrap] = useState<ShopBootstrapDTO | null>(null);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<TabKey>('counter');
+  const [lang, setLang] = useState<AppLang>(() => {
+    try {
+      const saved = localStorage.getItem('voicemunim_ui_lang_v2');
+      return saved === 'en' ? 'en' : 'hinglish';
+    } catch {
+      return 'hinglish';
+    }
+  });
+
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [excelModalOpen, setExcelModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmationDTO | null>(null);
+  const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
+  const [confirmationBusy, setConfirmationBusy] = useState(false);
+
+  const [voiceMode, setVoiceMode] = useState<'ptt' | 'handsfree'>('ptt');
+  const [isMicActive, setIsMicActive] = useState(false);
+  const [isLiveConnected, setIsLiveConnected] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+  const [commandBusy, setCommandBusy] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [hasDriveToken, setHasDriveToken] = useState(false);
+  const [transcripts, setTranscripts] = useState<TranscriptItem[]>([]);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const audioRef = useRef<LiveAudioController | null>(null);
+  const audioPreBufferRef = useRef<string[]>([]);
+  const activeUserBubbleIdRef = useRef<string | null>(null);
+  const activeBotBubbleIdRef = useRef<string | null>(null);
+  const clientIdleTimerRef = useRef<number | null>(null);
+  const liveReadyRef = useRef(false);
+  const liveRunIdRef = useRef(0);
+  const bootstrapRef = useRef<ShopBootstrapDTO | null>(null);
+  bootstrapRef.current = bootstrap;
+
+  const handleChangeLang = (next: AppLang) => {
+    setLang(next);
+    try {
+      localStorage.setItem('voicemunim_ui_lang_v2', next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
+    const id = crypto.randomUUID();
+    setToast({ id, tone, text });
+    window.setTimeout(() => {
+      setToast((curr) => (curr?.id === id ? null : curr));
+    }, 4500);
+  }, []);
+
+  const appendTranscript = useCallback(
+    (role: TranscriptItem['role'], text: string, actionCard?: TranscriptActionCard) => {
+      const clean = text.trim();
+      if (!clean && !actionCard) return;
+      activeUserBubbleIdRef.current = null;
+      activeBotBubbleIdRef.current = null;
+      setTranscripts((prev) => [
+        ...prev.slice(-30),
+        { id: crypto.randomUUID(), role, text: clean, timestamp: nowTimeStr(), actionCard },
+      ]);
+    },
+    []
+  );
+
+  const appendStreamingTranscript = useCallback((role: 'user' | 'assistant', chunk: string) => {
+    if (!chunk || !chunk.trim()) return;
+    const targetRef = role === 'user' ? activeUserBubbleIdRef : activeBotBubbleIdRef;
+    if (role === 'user') {
+      activeBotBubbleIdRef.current = null;
+    } else {
+      activeUserBubbleIdRef.current = null;
+    }
+
+    setTranscripts((prev) => {
+      const existingId = targetRef.current;
+      if (existingId) {
+        const idx = prev.findIndex((item) => item.id === existingId);
+        if (idx >= 0) {
+          const next = [...prev];
+          const currentText = next[idx].text;
+          const merged =
+            currentText.length > 0 && chunk.startsWith(currentText)
+              ? chunk
+              : `${currentText}${chunk}`;
+          next[idx] = { ...next[idx], text: merged };
+          return next;
+        }
+      }
+      const newId = crypto.randomUUID();
+      targetRef.current = newId;
+      return [
+        ...prev.slice(-30),
+        { id: newId, role, text: chunk.trimStart(), timestamp: nowTimeStr() },
+      ];
+    });
+  }, []);
+
+  const upsertConfirmationCard = useCallback(
+    (conf: PendingConfirmationDTO) => {
+      const card: TranscriptActionCard = {
+        confirmationId: conf.id,
+        toolName: conf.toolName,
+        title: conf.summaryHinglish,
+        detail: conf.spokenReadback,
+        whatsappText: conf.summaryHinglish,
+        status: 'pending',
+      };
+      setTranscripts((prev) => {
+        const idx = prev.findIndex((item) => item.actionCard?.confirmationId === conf.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = { ...next[idx], actionCard: card };
+          return next;
+        }
+        return [
+          ...prev.slice(-30),
+          {
+            id: crypto.randomUUID(),
+            role: 'assistant',
+            text: conf.summaryHinglish,
+            timestamp: nowTimeStr(),
+            actionCard: card,
+          },
+        ];
+      });
+    },
+    []
+  );
+
+  const updateActionCardByConfirmation = useCallback(
+    (
+      confirmationId: string,
+      patch: Partial<TranscriptActionCard>,
+      fallbackTitle?: string
+    ) => {
+      setTranscripts((prev) => {
+        const idx = prev.findIndex((item) => item.actionCard?.confirmationId === confirmationId);
+        if (idx >= 0) {
+          const next = [...prev];
+          const existingCard = next[idx].actionCard!;
+          next[idx] = {
+            ...next[idx],
+            actionCard: { ...existingCard, ...patch },
+          };
+          return next;
+        }
+        if (!fallbackTitle) return prev;
+        return [
+          ...prev.slice(-30),
+          {
+            id: crypto.randomUUID(),
+            role: 'assistant',
+            text: fallbackTitle,
+            timestamp: nowTimeStr(),
+            actionCard: {
+              confirmationId,
+              toolName: patch.toolName || 'action',
+              title: fallbackTitle,
+              detail: patch.detail || fallbackTitle,
+              whatsappText: patch.whatsappText || fallbackTitle,
+              status: patch.status || 'confirmed',
+              txId: patch.txId,
+            },
+          },
+        ];
+      });
+    },
+    []
+  );
+
+  const authedFetch = useCallback(
+    async (url: string, init: RequestInit = {}, includeGoogleToken = false) => {
+      if (!user) throw new Error('Not signed in');
+      const idToken = await user.getIdToken();
+      const headers = new Headers(init.headers || {});
+      headers.set('Authorization', `Bearer ${idToken}`);
+      if (init.body && !headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+      }
+      if (includeGoogleToken) {
+        const gToken = getCachedGoogleAccessToken();
+        if (gToken) {
+          headers.set('x-google-access-token', gToken);
+        }
+      }
+      const res = await fetch(url, { ...init, headers });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const err = new Error(json?.error?.message || 'Request failed') as Error & {
+          code?: string;
+          voiceHint?: string;
+        };
+        err.code = json?.error?.code;
+        err.voiceHint = json?.error?.voiceHintHinglish;
+        throw err;
+      }
+      return json;
+    },
+    [user]
+  );
+
+  const refreshBootstrap = useCallback(async () => {
+    if (!user) return;
+    try {
+      setBootstrapError(null);
+      const data = await loadShopBootstrap(user);
+      setBootstrap(data);
+      setPendingConfirmation(data.pendingConfirmation);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load shop data';
+      setBootstrapError(msg);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    const unsub = subscribeAuthState((nextUser) => {
+      setUser(nextUser);
+      setHasDriveToken(Boolean(getCachedGoogleAccessToken()));
+      setAuthLoading(false);
+      if (!nextUser) {
+        setBootstrap(null);
+        setPendingConfirmation(null);
+        setTranscripts([]);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (user) {
+      void refreshBootstrap();
+    }
+  }, [user, refreshBootstrap]);
+
+  const stopLiveVoice = useCallback(async (reason?: string) => {
+    liveRunIdRef.current += 1;
+    liveReadyRef.current = false;
+    audioPreBufferRef.current = [];
+    activeUserBubbleIdRef.current = null;
+    activeBotBubbleIdRef.current = null;
+    if (clientIdleTimerRef.current) {
+      window.clearTimeout(clientIdleTimerRef.current);
+      clientIdleTimerRef.current = null;
+    }
+    const ws = wsRef.current;
+    wsRef.current = null;
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      try {
+        ws.close();
+      } catch {
+        // ignore close error
+      }
+    }
+    // Keep MediaStream + AudioContexts warm (mute/unmute instead of tearing down getUserMedia)
+    audioRef.current?.pauseMic();
+    setIsMicActive(false);
+    setIsLiveConnected(false);
+    setIsSpeaking(false);
+    setMicLevel(0);
+    if (reason) {
+      appendTranscript('system', reason);
+    }
+  }, [appendTranscript]);
+
+  useEffect(() => {
+    return () => {
+      void stopLiveVoice();
+      void audioRef.current?.stopAll();
+      audioRef.current = null;
+    };
+  }, [stopLiveVoice]);
+
+  const resetClientIdleTimer = useCallback(() => {
+    if (clientIdleTimerRef.current) {
+      window.clearTimeout(clientIdleTimerRef.current);
+    }
+    clientIdleTimerRef.current = window.setTimeout(() => {
+      void stopLiveVoice('20 second inactivity ke baad mic disconnect ho gaya.');
+    }, 20000);
+  }, [stopLiveVoice]);
+
+  const applyServerEvents = useCallback(
+    async (events: Array<{ type: string; payload: unknown }>) => {
+      let needsRefresh = false;
+      for (const ev of events) {
+        if (ev.type === 'confirmation:pending' && ev.payload) {
+          const conf = ev.payload as PendingConfirmationDTO;
+          setDuplicateWarning(null);
+          setPendingConfirmation(conf);
+          upsertConfirmationCard(conf);
+        } else if (ev.type === 'confirmation:cancelled') {
+          const p = (ev.payload || {}) as { confirmationId?: string };
+          if (p.confirmationId) {
+            updateActionCardByConfirmation(p.confirmationId, { status: 'cancelled' });
+          }
+          setPendingConfirmation(null);
+          setDuplicateWarning(null);
+        } else if (ev.type === 'state:updated') {
+          needsRefresh = true;
+          const p = (ev.payload || {}) as {
+            toolName?: string;
+            result?: Record<string, unknown>;
+          };
+          const res = p.result;
+          if (res) {
+            const receipt = typeof res.receiptPreview === 'string' ? res.receiptPreview : undefined;
+            const msgText = typeof res.messageText === 'string' ? res.messageText : undefined;
+            const txId =
+              typeof res.txId === 'string'
+                ? res.txId
+                : typeof res.txOutId === 'string'
+                ? res.txOutId
+                : undefined;
+            const summaryMsg = receipt || msgText || 'Update saved to ledger.';
+            showToast(summaryMsg, 'success');
+            if (p.toolName && p.toolName !== 'undo_last_action') {
+              setTranscripts((prev) => {
+                const pendingIdx = [...prev]
+                  .reverse()
+                  .findIndex((item) => item.actionCard?.status === 'pending');
+                if (pendingIdx >= 0) {
+                  const actualIdx = prev.length - 1 - pendingIdx;
+                  const next = [...prev];
+                  const oldCard = next[actualIdx].actionCard!;
+                  next[actualIdx] = {
+                    ...next[actualIdx],
+                    actionCard: {
+                      ...oldCard,
+                      status: 'confirmed',
+                      txId: txId || oldCard.txId,
+                      whatsappText: receipt || msgText || oldCard.whatsappText,
+                    },
+                  };
+                  return next;
+                }
+                return prev;
+              });
+            }
+          }
+        }
+      }
+      if (needsRefresh) {
+        await refreshBootstrap();
+      }
+    },
+    [refreshBootstrap, showToast, updateActionCardByConfirmation, upsertConfirmationCard]
+  );
+
+  const startLiveVoice = useCallback(async () => {
+    if (!user) return;
+    const runId = ++liveRunIdRef.current;
+    liveReadyRef.current = false;
+    audioPreBufferRef.current = [];
+    activeUserBubbleIdRef.current = null;
+    activeBotBubbleIdRef.current = null;
+    setIsMicActive(true);
+    setIsLiveConnected(false);
+    setIsSpeaking(false);
+
+    const audio = audioRef.current ?? new LiveAudioController();
+    audio.setOnSpeakingChange((speaking) => {
+      if (runId === liveRunIdRef.current) {
+        setIsSpeaking(speaking);
+      }
+    });
+    audioRef.current = audio;
+
+    try {
+      // Acquire/unmute warm mic inside user gesture and capture PCM into pre-buffer immediately
+      const started = await audio.startMic(
+        (base64Pcm, rms) => {
+          setMicLevel(rms);
+          if (!base64Pcm) return;
+          const activeWs = wsRef.current;
+          if (activeWs && activeWs.readyState === WebSocket.OPEN && liveReadyRef.current) {
+            resetClientIdleTimer();
+            activeWs.send(JSON.stringify({ type: 'audio', data: base64Pcm }));
+          } else if (audioPreBufferRef.current.length < 150) {
+            audioPreBufferRef.current.push(base64Pcm);
+          }
+        },
+        0.012,
+        voiceMode === 'handsfree'
+      );
+
+      if (!started || runId !== liveRunIdRef.current) {
+        return;
+      }
+
+      const idToken = await user.getIdToken();
+      if (runId !== liveRunIdRef.current) {
+        audio.pauseMic();
+        return;
+      }
+
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws/live?token=${encodeURIComponent(idToken)}`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (runId !== liveRunIdRef.current) {
+          ws.close();
+          return;
+        }
+        const curr = bootstrapRef.current;
+        ws.send(
+          JSON.stringify({
+            type: 'init',
+            role: curr?.user.activeRole || 'owner',
+            locations: curr?.locations || [],
+          })
+        );
+        resetClientIdleTimer();
+      };
+
+      ws.onmessage = async (event) => {
+        if (runId !== liveRunIdRef.current) return;
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'ready') {
+            // Flush every pre-buffered audio frame the instant setupComplete arrives
+            const bufferedFrames = audioPreBufferRef.current;
+            audioPreBufferRef.current = [];
+            for (const frame of bufferedFrames) {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'audio', data: frame }));
+              }
+            }
+            liveReadyRef.current = true;
+            setIsLiveConnected(true);
+            resetClientIdleTimer();
+          } else if (msg.type === 'audio' && msg.data) {
+            audio.playPcm24kChunk(msg.data);
+          } else if (msg.type === 'interrupted') {
+            audio.stopPlayback();
+            activeBotBubbleIdRef.current = null;
+          } else if (msg.type === 'turn_complete') {
+            activeUserBubbleIdRef.current = null;
+            activeBotBubbleIdRef.current = null;
+          } else if (msg.type === 'input_transcript' && msg.text) {
+            resetClientIdleTimer();
+            appendStreamingTranscript('user', msg.text);
+          } else if (msg.type === 'output_transcript' && msg.text) {
+            appendStreamingTranscript('assistant', msg.text);
+          } else if (msg.type === 'tool_call') {
+            resetClientIdleTimer();
+            activeUserBubbleIdRef.current = null;
+            activeBotBubbleIdRef.current = null;
+            const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+            const execCtx: ClientExecContext = {
+              shopId: user.uid,
+              uid: user.uid,
+              role: currRole,
+              source: 'voice',
+            };
+            const queuedEvents: Array<{ type: string; payload: unknown }> = [];
+            const response = await executeGeminiToolCallOnClient(
+              execCtx,
+              String(msg.name || ''),
+              (msg.args as Record<string, unknown>) || {},
+              (ev) => queuedEvents.push(ev)
+            );
+            if (queuedEvents.length > 0) {
+              await applyServerEvents(queuedEvents);
+            }
+            if (ws.readyState === WebSocket.OPEN && runId === liveRunIdRef.current) {
+              ws.send(
+                JSON.stringify({
+                  type: 'tool_response',
+                  callId: msg.callId,
+                  name: msg.name,
+                  response,
+                })
+              );
+            }
+          } else if (
+            msg.type === 'confirmation:pending' ||
+            msg.type === 'confirmation:cancelled' ||
+            msg.type === 'state:updated'
+          ) {
+            await applyServerEvents([{ type: msg.type, payload: msg.payload }]);
+          } else if (msg.type === 'idle_timeout') {
+            await stopLiveVoice('20 second inactivity ke baad live session band ho gaya.');
+          } else if (msg.type === 'error') {
+            showToast(msg.message || 'Live voice session error', 'error');
+            await stopLiveVoice();
+          }
+        } catch {
+          // ignore malformed WS frame
+        }
+      };
+
+      ws.onerror = () => {
+        if (runId === liveRunIdRef.current) {
+          showToast('Live voice connection error. Check network or API key.', 'error');
+        }
+      };
+
+      ws.onclose = () => {
+        if (runId === liveRunIdRef.current) {
+          void stopLiveVoice();
+        }
+      };
+    } catch (err) {
+      if (runId === liveRunIdRef.current) {
+        showToast(err instanceof Error ? err.message : 'Microphone permission denied', 'error');
+        await stopLiveVoice();
+      }
+    }
+  }, [appendStreamingTranscript, applyServerEvents, resetClientIdleTimer, showToast, stopLiveVoice, user, voiceMode]);
+
+  const handleToggleMic = async () => {
+    if (isMicActive) {
+      await stopLiveVoice();
+    } else {
+      await startLiveVoice();
+    }
+  };
+
+  const handleChangeVoiceMode = async (mode: 'ptt' | 'handsfree') => {
+    setVoiceMode(mode);
+    if (isMicActive) {
+      await stopLiveVoice();
+    }
+  };
+
+  const handleSendTextCommand = async (text: string) => {
+    if (!user) return;
+    setCommandBusy(true);
+    appendTranscript('user', text);
+    try {
+      const history = transcripts
+        .filter((t) => t.role === 'user' || t.role === 'assistant')
+        .slice(-6)
+        .map((t) => ({
+          role: t.role === 'user' ? ('user' as const) : ('model' as const),
+          parts: [{ text: t.text }],
+        }));
+
+      const contents: Array<Record<string, unknown>> = [
+        ...history,
+        { role: 'user', parts: [{ text }] },
+      ];
+
+      let finalReply = '';
+      for (let step = 0; step < 6; step++) {
+        const curr = bootstrapRef.current;
+        const currRole: UserRole = curr?.user.activeRole || 'owner';
+        const res = await authedFetch('/api/command', {
+          method: 'POST',
+          body: JSON.stringify({
+            role: currRole,
+            locations: curr?.locations || [],
+            contents,
+          }),
+        });
+
+        if (res.status === 'done') {
+          finalReply = res.reply || '';
+          break;
+        }
+
+        const calls = Array.isArray(res.functionCalls)
+          ? (res.functionCalls as Array<{ id: string; name: string; args: Record<string, unknown> }>)
+          : [];
+        if (calls.length === 0) {
+          finalReply = res.reply || 'Ji, request complete ho gayi.';
+          break;
+        }
+
+        if (res.modelContent) {
+          contents.push(res.modelContent);
+        } else {
+          contents.push({
+            role: 'model',
+            parts: calls.map((c) => ({ functionCall: { name: c.name, args: c.args } })),
+          });
+        }
+
+        const execCtx: ClientExecContext = {
+          shopId: user.uid,
+          uid: user.uid,
+          role: currRole,
+          source: 'voice',
+        };
+        const queuedEvents: Array<{ type: string; payload: unknown }> = [];
+        const responseParts: Array<Record<string, unknown>> = [];
+
+        for (const call of calls) {
+          const toolOut = await executeGeminiToolCallOnClient(
+            execCtx,
+            call.name,
+            call.args || {},
+            (ev) => queuedEvents.push(ev)
+          );
+          responseParts.push({
+            functionResponse: {
+              id: call.id,
+              name: call.name,
+              response: toolOut,
+            },
+          });
+        }
+
+        if (queuedEvents.length > 0) {
+          await applyServerEvents(queuedEvents);
+        }
+        contents.push({ role: 'user', parts: responseParts });
+      }
+
+      if (finalReply) {
+        appendTranscript('assistant', finalReply);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Command failed';
+      appendTranscript('system', msg);
+      showToast(msg, 'error');
+    } finally {
+      setCommandBusy(false);
+    }
+  };
+
+  const handleStageConfirmation = async (toolName: string, args: Record<string, unknown>) => {
+    if (!user) return;
+    try {
+      setDuplicateWarning(null);
+      const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+      const execCtx: ClientExecContext = {
+        shopId: user.uid,
+        uid: user.uid,
+        role: currRole,
+        source: 'ui',
+      };
+      enforceRbac(execCtx.role, toolName);
+      const { normalizedArgs, summaryHinglish, spokenReadback } = await buildClientReadback(
+        execCtx,
+        toolName as ToolName,
+        args
+      );
+      const staged = await stageClientConfirmation(
+        execCtx,
+        toolName as ToolName,
+        normalizedArgs,
+        summaryHinglish,
+        spokenReadback
+      );
+      setPendingConfirmation(staged);
+      upsertConfirmationCard(staged);
+    } catch (err) {
+      const msg =
+        err instanceof ClientGuardrailError
+          ? err.toolError.voiceHintHinglish || err.message
+          : err instanceof Error
+          ? err.message
+          : 'Could not stage confirmation';
+      showToast(msg, 'error');
+    }
+  };
+
+  const handleConfirmPending = async (id: string, forceDuplicate = false) => {
+    if (!user) return;
+    setConfirmationBusy(true);
+    try {
+      const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+      const execCtx: ClientExecContext = {
+        shopId: user.uid,
+        uid: user.uid,
+        role: currRole,
+        source: 'ui',
+      };
+      const out = await confirmClientAction(execCtx, id, forceDuplicate);
+      const res = (out.result || {}) as Record<string, unknown>;
+      const txId =
+        typeof res.txId === 'string'
+          ? res.txId
+          : typeof res.txOutId === 'string'
+          ? res.txOutId
+          : undefined;
+      const receiptText =
+        typeof res.receiptPreview === 'string'
+          ? res.receiptPreview
+          : typeof res.messageText === 'string'
+          ? res.messageText
+          : undefined;
+
+      setPendingConfirmation(null);
+      setDuplicateWarning(null);
+      updateActionCardByConfirmation(
+        id,
+        {
+          status: 'confirmed',
+          txId,
+          ...(receiptText ? { whatsappText: receiptText } : {}),
+        },
+        receiptText || 'Saved to store ledger'
+      );
+      showToast(receiptText || 'Ledger entry saved cleanly.', 'success');
+      await refreshBootstrap();
+    } catch (err) {
+      if (err instanceof ClientGuardrailError) {
+        if (err.toolError.code === ERROR_CODES.DUPLICATE_WRITE_DETECTED) {
+          setDuplicateWarning(err.toolError.voiceHintHinglish || err.message);
+        } else {
+          showToast(err.toolError.voiceHintHinglish || err.message, 'error');
+          if (err.toolError.code === ERROR_CODES.CONFIRMATION_EXPIRED) {
+            updateActionCardByConfirmation(id, { status: 'expired' });
+            setPendingConfirmation(null);
+            setDuplicateWarning(null);
+          }
+        }
+      } else {
+        showToast(err instanceof Error ? err.message : 'Confirmation failed', 'error');
+      }
+    } finally {
+      setConfirmationBusy(false);
+    }
+  };
+
+  const handleCancelPending = async (id: string) => {
+    if (!user) return;
+    setConfirmationBusy(true);
+    try {
+      const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+      await cancelClientAction(
+        { shopId: user.uid, uid: user.uid, role: currRole, source: 'ui' },
+        id
+      );
+      setPendingConfirmation(null);
+      setDuplicateWarning(null);
+      updateActionCardByConfirmation(id, { status: 'cancelled' });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Cancel failed', 'error');
+    } finally {
+      setConfirmationBusy(false);
+    }
+  };
+
+  const handleExpiredConfirmation = useCallback(() => {
+    setPendingConfirmation((prev) => {
+      if (prev) {
+        updateActionCardByConfirmation(prev.id, { status: 'expired' });
+      }
+      return null;
+    });
+    setDuplicateWarning(null);
+  }, [updateActionCardByConfirmation]);
+
+  const handleSwitchRole = async (targetRole: UserRole, pin: string) => {
+    if (!user) return;
+    await switchRoleInFirestore(user.uid, targetRole, pin);
+    showToast(`Switched to ${targetRole === 'owner' ? 'Owner' : 'Staff'} mode.`, 'success');
+    await refreshBootstrap();
+  };
+
+  const handleUndoLatest = async () => {
+    const latest = bootstrap?.voiceLogs.find((l) => l.canUndo);
+    if (!latest) return;
+    await handleUndoTx(latest.txId);
+  };
+
+  const handleUndoTx = async (txId: string) => {
+    if (!user) return;
+    try {
+      const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+      await dispatchClientTool(
+        { shopId: user.uid, uid: user.uid, role: currRole, source: 'undo' },
+        'undo_last_action',
+        { targetTxId: txId }
+      );
+      setTranscripts((prev) =>
+        prev.map((item) =>
+          item.actionCard?.txId === txId
+            ? { ...item, actionCard: { ...item.actionCard, status: 'reverted' } }
+            : item
+        )
+      );
+      showToast('Transaction reversed cleanly in ledger.', 'success');
+      appendTranscript('system', 'Action reversed via 5-minute Undo.');
+      await refreshBootstrap();
+    } catch (err) {
+      const msg =
+        err instanceof ClientGuardrailError
+          ? err.toolError.voiceHintHinglish || err.message
+          : err instanceof Error
+          ? err.message
+          : 'Undo window expired';
+      showToast(msg, 'error');
+    }
+  };
+
+  const handleImportExcel = async (payload: ExcelImportInput) => {
+    if (!user) {
+      throw new Error('Sign in required');
+    }
+    const result = await importExcelDataToFirestore(user.uid, user.uid, payload);
+    showToast(result.summaryText, 'success');
+    appendTranscript('assistant', result.summaryText, {
+      toolName: 'excel_import',
+      title: `Excel Synced: ${payload.fileName}`,
+      detail: result.summaryText,
+      whatsappText: result.summaryText,
+      status: 'confirmed',
+    });
+    await refreshBootstrap();
+    return result;
+  };
+
+  const handleSimulateWhatsappUndo = async () => {
+    if (!user) return;
+    try {
+      const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+      await dispatchClientTool(
+        { shopId: user.uid, uid: user.uid, role: currRole, source: 'whatsapp' },
+        'undo_last_action',
+        { targetTxId: null }
+      );
+      showToast('WhatsApp UNDO reply processed & entry reversed.', 'success');
+      await refreshBootstrap();
+    } catch (err) {
+      const msg =
+        err instanceof ClientGuardrailError
+          ? err.toolError.voiceHintHinglish || err.message
+          : err instanceof Error
+          ? err.message
+          : 'Nothing recent to undo';
+      showToast(msg, 'error');
+    }
+  };
+
+  const handleToggleRoutine = async (slot: 'morning' | 'evening', enabled: boolean) => {
+    if (!user) return;
+    try {
+      await toggleRoutineInFirestore(user.uid, slot, enabled);
+      await refreshBootstrap();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update routine', 'error');
+    }
+  };
+
+  const handleTriggerRoutine = async (slot: 'morning' | 'evening') => {
+    if (!user) return;
+    try {
+      const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+      const message = await triggerRoutinePreviewInFirestore(
+        { shopId: user.uid, uid: user.uid, role: currRole, source: 'ui' },
+        slot
+      );
+      showToast(message || 'Briefing preview logged.', 'success');
+      await refreshBootstrap();
+    } catch (err) {
+      const msg =
+        err instanceof ClientGuardrailError
+          ? err.toolError.voiceHintHinglish || err.message
+          : err instanceof Error
+          ? err.message
+          : 'Failed to trigger briefing';
+      showToast(msg, 'error');
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setSigningIn(true);
+    try {
+      const { googleAccessToken } = await signInWithGoogle();
+      setHasDriveToken(Boolean(googleAccessToken));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Google Sign-In failed', 'error');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleRefreshGoogleToken = async () => {
+    try {
+      const tok = await refreshGoogleDrivePermission();
+      setHasDriveToken(Boolean(tok));
+      showToast('Google Sheets access authorized.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Google permission cancelled', 'error');
+    }
+  };
+
+  const handleCreateGoogleSheet = async () => {
+    if (!user) return;
+    setSyncBusy(true);
+    try {
+      let token = getCachedGoogleAccessToken();
+      if (!token) {
+        token = await refreshGoogleDrivePermission();
+        setHasDriveToken(Boolean(token));
+      }
+      const res = await authedFetch(
+        '/api/sheets/create',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            shopName: bootstrapRef.current?.shop.name || 'Kirana Store',
+            skus: bootstrapRef.current?.skus || [],
+          }),
+        },
+        true
+      );
+      await saveSheetConnectionInFirestore(user.uid, res.sheetId, res.sheetTitle);
+      showToast('Created VoiceMunim Google Sheet with Voice_Logs tab.', 'success');
+      await refreshBootstrap();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to create Google Sheet', 'error');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleConnectExistingSheet = async (sheetId: string) => {
+    if (!user) return;
+    setSyncBusy(true);
+    try {
+      await saveSheetConnectionInFirestore(user.uid, sheetId, 'Connected Sheet');
+      showToast('Google Sheet connected.', 'success');
+      await refreshBootstrap();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to connect sheet', 'error');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleSyncUnsyncedRows = async () => {
+    if (!user) return;
+    setSyncBusy(true);
+    try {
+      let token = getCachedGoogleAccessToken();
+      if (!token) {
+        token = await refreshGoogleDrivePermission();
+        setHasDriveToken(Boolean(token));
+      }
+      const sheetId = bootstrapRef.current?.shop.sheetId;
+      if (!sheetId) {
+        throw new Error('No Google Sheet connected yet. Create or connect a sheet first.');
+      }
+      const rows = await getUnsyncedVoiceLogs(user.uid);
+      if (rows.length === 0) {
+        showToast('All ledger rows are already synced to Voice_Logs.', 'info');
+        return;
+      }
+      const res = await authedFetch(
+        '/api/sheets/sync',
+        {
+          method: 'POST',
+          body: JSON.stringify({ sheetId, rows }),
+        },
+        true
+      );
+      const syncedIds = Array.isArray(res.appendedTxIds) ? (res.appendedTxIds as string[]) : [];
+      if (syncedIds.length > 0) {
+        await markLedgerSyncedInFirestore(user.uid, syncedIds);
+      }
+      showToast(`Appended ${res.appendedCount ?? 0} rows to Voice_Logs.`, 'success');
+      await refreshBootstrap();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Sheet sync failed', 'error');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  if (authLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] text-sm font-medium text-slate-600">
+        Loading VoiceMunim...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] px-4 py-10">
+        <div className="mx-auto flex max-w-md flex-col justify-center pt-8">
+          <div className="flex items-center justify-between">
+            <span className="text-lg font-extrabold tracking-tight text-slate-900">VoiceMunim</span>
+            <PWAInstallButton />
+          </div>
+
+          <main className="mt-8 rounded-2xl border border-slate-200 bg-white p-7 shadow-xs">
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+              Voice Operations &amp; Kirana Ledger Copilot
+            </h1>
+            <p className="mt-2.5 text-sm leading-relaxed text-slate-600">
+              Speak naturally in Hinglish at the counter to check weekly sales, adjust multi-branch
+              stock, settle customer udhaar, and append immutable delta rows to Google Sheets.
+            </p>
+
+            <ul className="mt-5 space-y-2 border-t border-slate-100 pt-4 text-xs text-slate-600">
+              <li>• Zero LLM math — deterministic Firestore balances &amp; WoW splits</li>
+              <li>• 25-second digit-spaced read-back before any inventory write</li>
+              <li>• Owner PIN (<span className="font-mono font-semibold">1234</span>) protection for financial &amp; udhaar tools</li>
+            </ul>
+
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={handleGoogleSignIn}
+              className="mt-6 flex min-h-[46px] w-full items-center justify-center gap-3 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 shadow-xs hover:bg-slate-50 disabled:opacity-50"
+            >
+              <svg className="h-5 w-5" viewBox="0 0 48 48" aria-hidden="true">
+                <path
+                  fill="#EA4335"
+                  d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                />
+                <path
+                  fill="#4285F4"
+                  d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                />
+              </svg>
+              <span>{signingIn ? 'Signing in...' : 'Sign in with Google'}</span>
+            </button>
+          </main>
+        </div>
+      </div>
+    );
+  }
+
+  const copy = UI_COPY[lang];
+  const navItems: Array<{ key: TabKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { key: 'counter', label: copy.nav.counter, icon: Mic },
+    { key: 'stock', label: copy.nav.stock, icon: Package },
+    { key: 'cashflow', label: copy.nav.cashflow, icon: IndianRupee },
+    { key: 'logs', label: copy.nav.logs, icon: History },
+  ];
+
+  const activeRole = bootstrap?.user.activeRole || 'owner';
+
+  return (
+    <div className="min-h-screen overflow-x-hidden bg-[#F8FAFC] text-slate-900">
+      {/* Offline Indicator */}
+      {!isOnline && (
+        <div className="flex items-center justify-center gap-2 bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white">
+          <WifiOff className="h-3.5 w-3.5" />
+          <span>Offline — Read-only view active. Voice writes require connection.</span>
+        </div>
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          className={`fixed top-14 right-4 z-50 max-w-[calc(100vw-2rem)] sm:max-w-sm rounded-xl border px-4 py-3 text-xs font-semibold shadow-lg lg:top-16 ${
+            toast.tone === 'error'
+              ? 'border-red-200 bg-red-50 text-[#DC2626]'
+              : toast.tone === 'success'
+              ? 'border-green-200 bg-green-50 text-[#16A34A]'
+              : 'border-slate-200 bg-white text-slate-800'
+          }`}
+          role="status"
+        >
+          {toast.text}
+        </div>
+      )}
+
+      {/* Desktop Left Sidebar (lg+) */}
+      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:flex lg:w-60 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white lg:p-4">
+        <div className="px-2 pt-1 pb-4">
+          <p className="text-base font-extrabold tracking-tight text-[#F97316]">VoiceMunim</p>
+          <p className="mt-0.5 truncate text-xs text-slate-500">
+            {bootstrap?.shop.name || 'Kirana Operations'}
+          </p>
+        </div>
+
+        <nav className="flex-1 space-y-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setActiveTab(item.key)}
+                className={`flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 text-sm font-semibold transition-colors ${
+                  active
+                    ? 'bg-[#F97316] text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-orange-50 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="space-y-2 border-t border-slate-200 pt-4">
+          <PWAInstallButton />
+          <button
+            type="button"
+            onClick={() => setPinModalOpen(true)}
+            className="flex min-h-[40px] w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              {activeRole === 'owner' ? (
+                <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
+              ) : (
+                <Lock className="h-4 w-4 text-[#F97316]" />
+              )}
+              {activeRole === 'owner' ? copy.header.ownerMode : copy.header.staffMode}
+            </span>
+            <span className="text-slate-500">{copy.header.switchRole}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void signOutUser()}
+            className="flex min-h-[40px] w-full items-center gap-2 rounded-xl px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+          >
+            <LogOut className="h-4 w-4" />
+            <span>{copy.header.signOut}</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Desktop Top Header Bar (lg+) */}
+      <header className="hidden lg:sticky lg:top-0 lg:z-30 lg:ml-60 lg:flex lg:h-14 lg:items-center lg:justify-between lg:border-b lg:border-slate-200 lg:bg-white/95 lg:px-8 lg:backdrop-blur-xs">
+        <div className="flex min-w-0 items-center gap-2 text-xs text-slate-500">
+          <span className="truncate font-semibold text-slate-900">
+            {bootstrap?.shop.name || 'Gupta Kirana & General Store'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          {/* Hinglish | EN Toggle */}
+          <div
+            className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 p-0.5"
+            role="group"
+            aria-label="Language toggle"
+          >
+            <button
+              type="button"
+              onClick={() => handleChangeLang('hinglish')}
+              className={`min-h-[30px] rounded-full px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                lang === 'hinglish'
+                  ? 'bg-[#F97316] text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Hinglish
+            </button>
+            <button
+              type="button"
+              onClick={() => handleChangeLang('en')}
+              className={`min-h-[30px] rounded-full px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                lang === 'en'
+                  ? 'bg-[#F97316] text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              EN
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setPinModalOpen(true)}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap shrink-0"
+          >
+            {activeRole === 'owner' ? (
+              <ShieldCheck className="h-3.5 w-3.5 text-[#16A34A]" />
+            ) : (
+              <Lock className="h-3.5 w-3.5 text-[#F97316]" />
+            )}
+            <span>{activeRole === 'owner' ? copy.header.ownerShort : copy.header.staffShort}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsModalOpen(true)}
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+            aria-label={copy.header.settings}
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Mobile Compact Header (<lg, Store Name + Language Toggle + Owner Badge + Settings Gear) */}
+      <header className="sticky top-0 z-30 flex h-12 items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 backdrop-blur-xs lg:hidden">
+        <div className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-extrabold text-slate-900">
+            {bootstrap?.shop.name || 'VoiceMunim'}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div
+            className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 p-0.5"
+            role="group"
+            aria-label="Language toggle"
+          >
+            <button
+              type="button"
+              onClick={() => handleChangeLang('hinglish')}
+              className={`rounded-full px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                lang === 'hinglish' ? 'bg-[#F97316] text-white' : 'text-slate-600'
+              }`}
+            >
+              Hi
+            </button>
+            <button
+              type="button"
+              onClick={() => handleChangeLang('en')}
+              className={`rounded-full px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                lang === 'en' ? 'bg-[#F97316] text-white' : 'text-slate-600'
+              }`}
+            >
+              EN
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setPinModalOpen(true)}
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0"
+          >
+            {activeRole === 'owner' ? (
+              <ShieldCheck className="h-3.5 w-3.5 text-[#16A34A]" />
+            ) : (
+              <Lock className="h-3.5 w-3.5 text-[#F97316]" />
+            )}
+            <span>{activeRole === 'owner' ? copy.header.ownerShort : copy.header.staffShort}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsModalOpen(true)}
+            className="flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 shrink-0"
+            aria-label={copy.header.settings}
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Workspace */}
+      <main className="mx-auto max-w-6xl px-3.5 py-4 pb-24 sm:px-4 sm:py-5 lg:ml-60 lg:px-8 lg:py-6 lg:pb-10">
+        {bootstrapError && (
+          <div className="mb-5 flex items-center justify-between gap-2 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-[#DC2626]">
+            <span>{bootstrapError}</span>
+            <button
+              type="button"
+              onClick={() => void refreshBootstrap()}
+              className="rounded-lg bg-[#DC2626] px-3 py-1.5 text-xs font-semibold text-white shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {!bootstrap ? (
+          <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+            Syncing kirana ledger...
+          </div>
+        ) : (
+          <>
+            {activeTab === 'counter' && (
+              <VoiceCounterView
+                data={bootstrap}
+                lang={lang}
+                isLiveConnected={isLiveConnected}
+                isMicActive={isMicActive}
+                isSpeaking={isSpeaking}
+                voiceMode={voiceMode}
+                micLevel={micLevel}
+                transcripts={transcripts}
+                commandBusy={commandBusy}
+                confirmationBusy={confirmationBusy}
+                pendingConfirmationId={pendingConfirmation?.id ?? null}
+                onChangeVoiceMode={handleChangeVoiceMode}
+                onToggleMic={handleToggleMic}
+                onSendTextCommand={handleSendTextCommand}
+                onConfirmAction={(id) => handleConfirmPending(id, Boolean(duplicateWarning))}
+                onCancelAction={handleCancelPending}
+                onUndoTx={handleUndoTx}
+                onUndoLatest={handleUndoLatest}
+                onOpenPinModal={() => setPinModalOpen(true)}
+              />
+            )}
+
+            {activeTab === 'stock' && (
+              <StockView
+                data={bootstrap}
+                lang={lang}
+                onStageConfirmation={handleStageConfirmation}
+                onOpenPinModal={() => setPinModalOpen(true)}
+              />
+            )}
+
+            {activeTab === 'cashflow' && (
+              <CashflowView
+                data={bootstrap}
+                lang={lang}
+                onOpenPinModal={() => setPinModalOpen(true)}
+                onStageConfirmation={handleStageConfirmation}
+                onToggleRoutine={handleToggleRoutine}
+                onTriggerRoutine={handleTriggerRoutine}
+              />
+            )}
+
+            {activeTab === 'logs' && (
+              <VoiceLogsView
+                data={bootstrap}
+                lang={lang}
+                onUndoTx={handleUndoTx}
+                onSimulateWhatsappUndo={handleSimulateWhatsappUndo}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Mobile Bottom Thumb Tab Bar (<lg, 60px height) */}
+      <nav
+        className="fixed inset-x-0 bottom-0 z-30 grid h-[60px] grid-cols-4 border-t border-slate-200 bg-white lg:hidden"
+        aria-label="Primary navigation"
+      >
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setActiveTab(item.key)}
+              className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${
+                active ? 'text-[#F97316]' : 'text-slate-500'
+              }`}
+            >
+              <Icon className={`h-4 w-4 ${active ? 'text-[#F97316]' : 'text-slate-400'}`} />
+              <span className="max-w-full truncate px-1">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Read-Back Confirmation Drawer */}
+      <ConfirmationDrawer
+        confirmation={pendingConfirmation}
+        duplicateWarning={duplicateWarning}
+        busy={confirmationBusy}
+        onConfirm={handleConfirmPending}
+        onCancel={handleCancelPending}
+        onExpired={handleExpiredConfirmation}
+      />
+
+      {/* Owner/Staff PIN Switch Modal */}
+      <PinModal
+        open={pinModalOpen}
+        currentRole={activeRole}
+        onClose={() => setPinModalOpen(false)}
+        onSwitchRole={handleSwitchRole}
+      />
+
+      {/* Excel (.xlsx / .csv) Upload & Live Import Modal */}
+      <ExcelUploadModal
+        open={excelModalOpen}
+        onClose={() => setExcelModalOpen(false)}
+        onImport={handleImportExcel}
+      />
+
+      {/* Settings Modal (Excel Upload + Google Sheets Setup + Account) */}
+      <SettingsModal
+        open={settingsModalOpen}
+        lang={lang}
+        data={bootstrap}
+        activeRole={activeRole}
+        hasGoogleDriveToken={hasDriveToken}
+        syncBusy={syncBusy}
+        onClose={() => setSettingsModalOpen(false)}
+        onOpenExcelModal={() => setExcelModalOpen(true)}
+        onOpenPinModal={() => setPinModalOpen(true)}
+        onSignOut={() => void signOutUser()}
+        onRefreshGoogleToken={handleRefreshGoogleToken}
+        onCreateGoogleSheet={handleCreateGoogleSheet}
+        onConnectExistingSheet={handleConnectExistingSheet}
+        onSyncUnsyncedRows={handleSyncUnsyncedRows}
+      />
+    </div>
+  );
+}

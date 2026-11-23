@@ -1,0 +1,6 @@
+{
+  "name": "VoiceMunim",
+  "description": "Hinglish voice operations and ledger copilot for Indian retail shopkeepers with deterministic multi-location inventory, sales analytics, cash flow reminders, and append-only Google Sheets sync.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

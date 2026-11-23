@@ -1,0 +1,272 @@
+{
+  "entities": {
+    "Shop": {
+      "title": "Shop",
+      "description": "Root kirana store profile, RBAC role state, Google Sheet linkage, and routine preferences.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerPhone": { "type": "string", "minLength": 5, "maxLength": 24 },
+        "activeRole": { "type": "string", "enum": ["owner", "staff"] },
+        "ownerPinHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "staffPinHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "sheetId": { "type": "string", "maxLength": 200 },
+        "sheetTitle": { "type": "string", "maxLength": 200 },
+        "morningBriefingTime": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$" },
+        "eveningBriefingTime": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$" },
+        "morningRoutineEnabled": { "type": "boolean" },
+        "eveningRoutineEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "email",
+        "ownerName",
+        "name",
+        "ownerPhone",
+        "activeRole",
+        "ownerPinHash",
+        "staffPinHash",
+        "morningBriefingTime",
+        "eveningBriefingTime",
+        "morningRoutineEnabled",
+        "eveningRoutineEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Location": {
+      "title": "Location",
+      "description": "Branch or storage location belonging to a shop (Main Store, Godown, Branch 2).",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "name", "isDefault", "createdAt"]
+    },
+    "Sku": {
+      "title": "Sku",
+      "description": "Catalog SKU with Hinglish aliases, base unit, and deterministic unit conversion multipliers.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "canonicalName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "aliases": { "type": "array", "description": "Bounded list (<=10) of Hinglish aliases." },
+        "baseUnit": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "unitMultipliers": { "type": "object" },
+        "lowStockThreshold": { "type": "number" },
+        "unitPriceInr": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "canonicalName", "aliases", "baseUnit", "unitMultipliers", "lowStockThreshold", "createdAt"]
+    },
+    "StockBalance": {
+      "title": "StockBalance",
+      "description": "Current deterministic base-unit balance for one SKU at one location.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "skuId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "locationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "baseQty": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "skuId", "locationId", "baseQty", "updatedAt"]
+    },
+    "Party": {
+      "title": "Party",
+      "description": "Customer or supplier udhaar party profile.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "partyType": { "type": "string", "enum": ["customer", "supplier"] },
+        "phone": { "type": "string", "maxLength": 24 },
+        "currentBalanceInr": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "name", "partyType", "currentBalanceInr", "createdAt"]
+    },
+    "InventoryLedgerEntry": {
+      "title": "InventoryLedgerEntry",
+      "description": "Append-only immutable inventory mutation row synced to Voice_Logs.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "skuId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "skuName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "locationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "locationName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "deltaQty": { "type": "number" },
+        "spokenQty": { "type": "number" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "baseUnit": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "actionType": { "type": "string", "enum": ["add", "deduct", "transfer_out", "transfer_in", "undo_reversal"] },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorRole": { "type": "string", "enum": ["owner", "staff"] },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "transferGroupId": { "type": "string", "maxLength": 128 },
+        "revertedTxId": { "type": "string", "maxLength": 128 },
+        "syncedToSheet": { "type": "boolean" },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shopId",
+        "skuId",
+        "skuName",
+        "locationId",
+        "locationName",
+        "deltaQty",
+        "spokenQty",
+        "unit",
+        "baseUnit",
+        "actionType",
+        "actorUid",
+        "actorRole",
+        "idempotencyKey",
+        "syncedToSheet",
+        "createdAtMs",
+        "createdAt"
+      ]
+    },
+    "SalesLedgerEntry": {
+      "title": "SalesLedgerEntry",
+      "description": "Deterministic sales transaction for weekly/monthly analytics and Cash vs UPI split.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "skuId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "qtyBase": { "type": "number" },
+        "totalAmountInr": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["cash", "upi", "credit"] },
+        "soldAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "skuId", "qtyBase", "totalAmountInr", "paymentMode", "soldAtMs", "createdAt"]
+    },
+    "CashflowLedgerEntry": {
+      "title": "CashflowLedgerEntry",
+      "description": "Append-only cashflow, udhaar receivable, payable, and split-settlement line.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "partyId": { "type": "string", "maxLength": 128 },
+        "partyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "entryType": { "type": "string", "enum": ["receivable", "payable", "payment_received", "new_credit_given", "payable_paid"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "amountInr": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["open", "settled", "logged"] },
+        "paymentMode": { "type": "string", "maxLength": 30 },
+        "note": { "type": "string", "maxLength": 200 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shopId",
+        "partyName",
+        "entryType",
+        "category",
+        "amountInr",
+        "status",
+        "actorUid",
+        "createdAt"
+      ]
+    },
+    "PendingConfirmation": {
+      "title": "PendingConfirmation",
+      "description": "25-second TTL confirmation envelope staged prior to any stock, udhaar, or reminder commit.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toolName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "summaryHinglish": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "spokenReadback": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "payloadJson": { "type": "object" },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "cancelled", "expired"] },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shopId",
+        "actorUid",
+        "toolName",
+        "summaryHinglish",
+        "spokenReadback",
+        "payloadJson",
+        "status",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReceiptLog": {
+      "title": "ReceiptLog",
+      "description": "WhatsApp 1-line receipt previews and daily cashflow routine briefing logs.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "channel": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "recipient": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "messageText": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "relatedTxId": { "type": "string", "maxLength": 128 },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "channel", "recipient", "messageText", "createdAtMs", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/Shop" },
+      "description": "Owner-isolated kirana shop configuration and active counter role."
+    },
+    "/shops/{shopId}/locations/{locationId}": {
+      "schema": { "$ref": "#/entities/Location" },
+      "description": "Shop branch locations (Main Store, Godown, Branch 2)."
+    },
+    "/shops/{shopId}/skus/{skuId}": {
+      "schema": { "$ref": "#/entities/Sku" },
+      "description": "Catalog SKUs with unit multipliers and low-stock thresholds."
+    },
+    "/shops/{shopId}/stock_balances/{balanceId}": {
+      "schema": { "$ref": "#/entities/StockBalance" },
+      "description": "Live stock balance per SKU and branch location."
+    },
+    "/shops/{shopId}/parties/{partyId}": {
+      "schema": { "$ref": "#/entities/Party" },
+      "description": "Udhaar parties and current receivable balances."
+    },
+    "/shops/{shopId}/inventory_ledger/{txId}": {
+      "schema": { "$ref": "#/entities/InventoryLedgerEntry" },
+      "description": "Append-only stock mutation ledger and Google Sheets Voice_Logs sync status."
+    },
+    "/shops/{shopId}/sales_ledger/{saleId}": {
+      "schema": { "$ref": "#/entities/SalesLedgerEntry" },
+      "description": "Deterministic sales ledger rows."
+    },
+    "/shops/{shopId}/cashflow_ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/CashflowLedgerEntry" },
+      "description": "Receivables, payables, and split-payment settlements."
+    },
+    "/shops/{shopId}/pending_confirmations/{confId}": {
+      "schema": { "$ref": "#/entities/PendingConfirmation" },
+      "description": "25-second read-back confirmation staging records."
+    },
+    "/shops/{shopId}/receipt_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ReceiptLog" },
+      "description": "WhatsApp receipt previews and routine briefings."
+    }
+  }
+}

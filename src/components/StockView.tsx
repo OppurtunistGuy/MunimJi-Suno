@@ -1,0 +1,442 @@
+import React, { useState } from 'react';
+import {
+  AlertOctagon,
+  AlertTriangle,
+  ArrowLeftRight,
+  CheckCircle2,
+  Plus,
+  Search,
+} from 'lucide-react';
+import { UI_COPY, type AppLang } from '../lib/i18n';
+import type { ShopBootstrapDTO, StockSkuDTO } from '../shared/toolsContract';
+
+interface StockViewProps {
+  data: ShopBootstrapDTO;
+  lang: AppLang;
+  onStageConfirmation: (toolName: string, args: Record<string, unknown>) => Promise<void>;
+  onOpenPinModal: () => void;
+}
+
+function StatusLabel({ status }: { status: 'in_stock' | 'low' | 'critical' }) {
+  if (status === 'critical') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-semibold text-[#DC2626]">
+        <AlertOctagon className="h-3.5 w-3.5" />
+        Critical
+      </span>
+    );
+  }
+  if (status === 'low') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-700">
+        <AlertTriangle className="h-3.5 w-3.5" />
+        Low
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#16A34A]">
+      <CheckCircle2 className="h-3.5 w-3.5" />
+      In Stock
+    </span>
+  );
+}
+
+function qtyColorClass(status: 'in_stock' | 'low' | 'critical'): string {
+  if (status === 'critical') return 'text-[#DC2626]';
+  if (status === 'low') return 'text-amber-700';
+  return 'text-[#16A34A]';
+}
+
+export const StockView: React.FC<StockViewProps> = ({
+  data,
+  lang,
+  onStageConfirmation,
+  onOpenPinModal,
+}) => {
+  const copy = UI_COPY[lang].stock;
+  const [search, setSearch] = useState('');
+  const [filterMode, setFilterMode] = useState<'all' | 'alerts'>('all');
+  const [adjustTarget, setAdjustTarget] = useState<StockSkuDTO | null>(null);
+  const [transferTarget, setTransferTarget] = useState<StockSkuDTO | null>(null);
+
+  const [locationId, setLocationId] = useState(data.locations[0]?.id || '');
+  const [qty, setQty] = useState('10');
+  const [unit, setUnit] = useState('');
+  const [actionType, setActionType] = useState<'add' | 'deduct'>('add');
+
+  const [srcLocId, setSrcLocId] = useState(data.locations[1]?.id || data.locations[0]?.id || '');
+  const [dstLocId, setDstLocId] = useState(data.locations[0]?.id || '');
+
+  const filteredSkus = data.skus.filter((sku) => {
+    const q = search.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      sku.canonicalName.toLowerCase().includes(q) ||
+      sku.aliases.some((a) => a.toLowerCase().includes(q));
+    if (!matchesSearch) return false;
+    if (filterMode === 'alerts') {
+      return sku.locations.some((l) => l.status === 'low' || l.status === 'critical');
+    }
+    return true;
+  });
+
+  const openAdjust = (sku: StockSkuDTO) => {
+    setAdjustTarget(sku);
+    setLocationId(data.locations[0]?.id || '');
+    const firstAltUnit = Object.keys(sku.unitMultipliers)[0] || sku.baseUnit;
+    setUnit(firstAltUnit);
+    setQty('10');
+    setActionType('add');
+  };
+
+  const openTransfer = (sku: StockSkuDTO) => {
+    if (data.user.activeRole !== 'owner') {
+      onOpenPinModal();
+      return;
+    }
+    setTransferTarget(sku);
+    const godown = data.locations.find((l) => l.name.toLowerCase().includes('godown'));
+    const main = data.locations[0];
+    setSrcLocId(godown?.id || main?.id || '');
+    setDstLocId(data.locations[2]?.id || main?.id || '');
+    setUnit(sku.baseUnit);
+    setQty('10');
+  };
+
+  const submitAdjust = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjustTarget) return;
+    await onStageConfirmation('update_stock', {
+      skuId: adjustTarget.id,
+      locationId,
+      deltaQty: Number(qty),
+      unit: unit || adjustTarget.baseUnit,
+      actionType,
+    });
+    setAdjustTarget(null);
+  };
+
+  const submitTransfer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transferTarget) return;
+    await onStageConfirmation('transfer_stock', {
+      skuId: transferTarget.id,
+      sourceLocationId: srcLocId,
+      destinationLocationId: dstLocId,
+      qty: Number(qty),
+      unit: unit || transferTarget.baseUnit,
+    });
+    setTransferTarget(null);
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+        <div className="min-w-0">
+          <h2 className="text-base font-bold text-slate-900 sm:text-lg">{copy.title}</h2>
+          <p className="mt-0.5 truncate text-xs text-slate-500">
+            {data.skus.length} SKUs · {data.locations.map((l) => l.name).join(' · ')}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-0 flex-1 sm:w-56 sm:flex-initial">
+            <Search className="pointer-events-none absolute top-3 left-3 h-4 w-4 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={copy.searchPlaceholder}
+              className="min-h-[40px] w-full rounded-xl border border-slate-300 bg-white pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:outline-none"
+            />
+          </div>
+          <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => setFilterMode('all')}
+              className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                filterMode === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              {copy.allItems}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMode('alerts')}
+              className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                filterMode === 'alerts' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              {copy.lowAlerts}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {filteredSkus.length === 0 ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+          {copy.emptyState}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {filteredSkus.map((sku) => (
+            <article key={sku.id} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="truncate text-base font-bold text-slate-900">{sku.canonicalName}</h3>
+                  <p className="mt-0.5 truncate text-xs text-slate-500">
+                    {sku.aliases.slice(0, 2).join(', ')} · {sku.baseUnit}
+                    {typeof sku.unitPriceInr === 'number' && sku.unitPriceInr > 0
+                      ? ` · ${copy.priceLabel}: ₹${sku.unitPriceInr.toLocaleString('en-IN')}`
+                      : ''}
+                  </p>
+                </div>
+                <span className="font-mono text-sm font-bold text-slate-900 tabular-nums shrink-0">
+                  {sku.totalBaseQty} {sku.baseUnit}
+                </span>
+              </div>
+
+              <div className="mt-4 divide-y divide-slate-100 border-t border-slate-100">
+                {sku.locations.map((cell) => (
+                  <div
+                    key={cell.locationId}
+                    className="flex items-center justify-between gap-2 py-2.5 text-sm"
+                  >
+                    <span className="min-w-0 truncate font-medium text-slate-700">
+                      {cell.locationName}
+                    </span>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <StatusLabel status={cell.status} />
+                      <span
+                        className={`min-w-[4.5rem] text-right font-mono font-bold tabular-nums ${qtyColorClass(
+                          cell.status
+                        )}`}
+                      >
+                        {cell.baseQty} {sku.baseUnit}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3">
+                <button
+                  type="button"
+                  onClick={() => openAdjust(sku)}
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  <Plus className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
+                  <span className="truncate">{copy.adjustBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openTransfer(sku)}
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
+                  <span className="truncate">{copy.transferBtn}</span>
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {/* Adjust Stock Modal */}
+      {adjustTarget && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={submitAdjust}
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+          >
+            <h3 className="text-base font-bold text-slate-900">
+              {copy.adjustBtn} · {adjustTarget.canonicalName}
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Stages a 25-second read-back confirmation before saving.
+            </p>
+            <div className="mt-4 space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActionType('add')}
+                  className={`min-h-[40px] rounded-xl border text-xs font-semibold ${
+                    actionType === 'add'
+                      ? 'border-[#F97316] bg-[#F97316] text-white'
+                      : 'border-slate-300 text-slate-700'
+                  }`}
+                >
+                  Add Stock (+)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActionType('deduct')}
+                  className={`min-h-[40px] rounded-xl border text-xs font-semibold ${
+                    actionType === 'deduct'
+                      ? 'border-[#F97316] bg-[#F97316] text-white'
+                      : 'border-slate-300 text-slate-700'
+                  }`}
+                >
+                  Deduct Stock (-)
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">Branch</label>
+                <select
+                  value={locationId}
+                  onChange={(e) => setLocationId(e.target.value)}
+                  className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                >
+                  {data.locations.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">Quantity</label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="any"
+                    value={qty}
+                    onChange={(e) => setQty(e.target.value)}
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 font-mono text-sm"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">Unit</label>
+                  <select
+                    value={unit}
+                    onChange={(e) => setUnit(e.target.value)}
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                  >
+                    <option value={adjustTarget.baseUnit}>{adjustTarget.baseUnit} (1x)</option>
+                    {Object.entries(adjustTarget.unitMultipliers).map(([u, m]) => (
+                      <option key={u} value={u}>
+                        {u} ({m}x {adjustTarget.baseUnit})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 flex gap-3">
+              <button
+                type="button"
+                onClick={() => setAdjustTarget(null)}
+                className="min-h-[44px] flex-1 rounded-xl border border-slate-300 text-sm font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] flex-1 rounded-xl bg-[#F97316] text-sm font-semibold text-white hover:bg-orange-600"
+              >
+                Stage Read-Back
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Transfer Stock Modal */}
+      {transferTarget && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={submitTransfer}
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+          >
+            <h3 className="text-base font-bold text-slate-900">
+              {copy.transferBtn} · {transferTarget.canonicalName}
+            </h3>
+            <div className="mt-4 space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">From</label>
+                  <select
+                    value={srcLocId}
+                    onChange={(e) => setSrcLocId(e.target.value)}
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                  >
+                    {data.locations.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">To</label>
+                  <select
+                    value={dstLocId}
+                    onChange={(e) => setDstLocId(e.target.value)}
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                  >
+                    {data.locations.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">Quantity</label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="any"
+                    value={qty}
+                    onChange={(e) => setQty(e.target.value)}
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 font-mono text-sm"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">Unit</label>
+                  <select
+                    value={unit}
+                    onChange={(e) => setUnit(e.target.value)}
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                  >
+                    <option value={transferTarget.baseUnit}>{transferTarget.baseUnit} (1x)</option>
+                    {Object.entries(transferTarget.unitMultipliers).map(([u, m]) => (
+                      <option key={u} value={u}>
+                        {u} ({m}x)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 flex gap-3">
+              <button
+                type="button"
+                onClick={() => setTransferTarget(null)}
+                className="min-h-[44px] flex-1 rounded-xl border border-slate-300 text-sm font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] flex-1 rounded-xl bg-[#F97316] text-sm font-semibold text-white hover:bg-orange-600"
+              >
+                Stage Transfer
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};
