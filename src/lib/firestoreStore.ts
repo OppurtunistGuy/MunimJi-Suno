@@ -646,7 +646,7 @@ async function seedSingleStore(accountUid: string, bp: SeedStoreBlueprint): Prom
     shop_id: bp.shopId,
     channel: 'whatsapp_preview',
     recipient: bp.ownerPhone,
-    messageText: `VoiceMunim ready for ${bp.name} (${bp.city}). Owner PIN: 1234 · Staff PIN: 0000.`,
+    messageText: `Munim Ji ready for ${bp.name} (${bp.city}). Owner PIN: 1234 · Staff PIN: 0000.`,
     createdAtMs: now,
     createdAt: serverTimestamp(),
   });
@@ -2341,7 +2341,7 @@ async function scheduleReminderTool(
     resolvePartyStrict(ctx.uid, ctx.shopId, args.partyId, args.partyQuery, lang),
     getDoc(storeDocRef(ctx.uid, ctx.shopId)),
   ]);
-  const shopName = storeSnap.exists() ? String(storeSnap.data()?.name || 'VoiceMunim Store') : 'VoiceMunim Store';
+  const shopName = storeSnap.exists() ? String(storeSnap.data()?.name || 'Munim Ji Store') : 'Munim Ji Store';
   const bal = Number(party.currentBalanceInr);
   const messageText = args.customMessage?.trim() || lc.whatsappReminder(party.name, bal, shopName);
 
@@ -3439,9 +3439,9 @@ function buildSeedIvrLogs(currentShopName: string): Array<{
       guardrailStatus: 'normal',
       transcriptLines: [
         'User: गोदाम में 10 कार्टन फॉर्च्यून तेल जोड़ दो।',
-        'VoiceMunim: गोदाम में 10 (1-0) कार्टन Fortune Sunlite Refined Oil 1L (120 pouch) जोड़ें? पक्का बताएं।',
+        'Munim Ji: गोदाम में 10 (1-0) कार्टन Fortune Sunlite Refined Oil 1L (120 pouch) जोड़ें? पक्का बताएं।',
         'User: हाँ पक्का कर दो।',
-        'VoiceMunim: सेव हो गया! गोदाम में अब Fortune Oil का स्टॉक अपडेट हो गया है।',
+        'Munim Ji: सेव हो गया! गोदाम में अब Fortune Oil का स्टॉक अपडेट हो गया है।',
       ],
       hasSampleAudio: true,
       createdAtMs: now - 25 * min,
@@ -3457,7 +3457,7 @@ function buildSeedIvrLogs(currentShopName: string): Array<{
       guardrailStatus: 'normal',
       transcriptLines: [
         'User: मेन स्टोअर आणि गोडाऊनमध्ये वाघ बकरी चहा किती आहे?',
-        'VoiceMunim: Wagh Bakri Tea 500g चा स्टॉक: Main Store मध्ये 18 pack, Godown मध्ये 45 pack आणि Branch 2 मध्ये 3 pack उपलब्ध आहेत.',
+        'Munim Ji: Wagh Bakri Tea 500g चा स्टॉक: Main Store मध्ये 18 pack, Godown मध्ये 45 pack आणि Branch 2 मध्ये 3 pack उपलब्ध आहेत.',
       ],
       hasSampleAudio: true,
       createdAtMs: now - 95 * min,
@@ -3473,9 +3473,9 @@ function buildSeedIvrLogs(currentShopName: string): Array<{
       guardrailStatus: 'normal',
       transcriptLines: [
         'User: શર્મા ટ્રેડર્સનું કેટલું ઉધાર બાકી છે અને રિમાઇન્ડર મોકલો.',
-        'VoiceMunim: Sharma Traders પર ₹15,000 (1-5-0-0-0) બાકી છે. શું હું WhatsApp રિમાઇન્ડર મોકલું?',
+        'Munim Ji: Sharma Traders પર ₹15,000 (1-5-0-0-0) બાકી છે. શું હું WhatsApp રિમાઇન્ડર મોકલું?',
         'User: હા મોકલી દો.',
-        'VoiceMunim: WhatsApp પેમેન્ટ રિમાઇન્ડર Sharma Traders ને મોકલાઈ ગયું છે.',
+        'Munim Ji: WhatsApp પેમેન્ટ રિમાઇન્ડર Sharma Traders ને મોકલાઈ ગયું છે.',
       ],
       hasSampleAudio: true,
       createdAtMs: now - 3 * 60 * min,
@@ -3491,7 +3491,7 @@ function buildSeedIvrLogs(currentShopName: string): Array<{
       guardrailStatus: 'out_of_scope_refused',
       transcriptLines: [
         'User: ఈరోజు ఇండియా క్రికెట్ మ్యాచ్ స్కోర్ ఎంత అయింది?',
-        'VoiceMunim: క్షమించండి, నేను కేవలం మీ దుకాణం సేల్స్, స్టాక్ మరియు ఉధార్ ఖాతాలో మాత్రమే సహాయం చేయగలను. మీకు ఏదైనా ఐటమ్ స్టాక్ చెక్ చేయాలా?',
+        'Munim Ji: క్షమించండి, నేను కేవలం మీ దుకాణం సేల్స్, స్టాక్ మరియు ఉధార్ ఖాతాలో మాత్రమే సహాయం చేయగలను. మీకు ఏదైనా ఐటమ్ స్టాక్ చెక్ చేయాలా?',
       ],
       hasSampleAudio: true,
       createdAtMs: now - 6 * 60 * min,
@@ -3507,7 +3507,7 @@ function buildSeedIvrLogs(currentShopName: string): Array<{
       guardrailStatus: 'out_of_scope_refused',
       transcriptLines: [
         'User: कल नागपुर का मौसम कैसा रहेगा और कोई बढ़िया जोक सुनाओ।',
-        'VoiceMunim: माफ़ कीजिए, मैं सिर्फ़ आपकी दुकान की बिक्री, स्टॉक, रीस्टॉकिंग और कैश फ्लो में मदद कर सकता हूँ। क्या आपको कोई स्टॉक या हिसाब चेक करना है?',
+        'Munim Ji: माफ़ कीजिए, मैं सिर्फ़ आपकी दुकान की बिक्री, स्टॉक, रीस्टॉकिंग और कैश फ्लो में मदद कर सकता हूँ। क्या आपको कोई स्टॉक या हिसाब चेक करना है?',
       ],
       hasSampleAudio: true,
       createdAtMs: now - 11 * 60 * min,

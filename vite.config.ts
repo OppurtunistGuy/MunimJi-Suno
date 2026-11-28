@@ -15,9 +15,9 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
         manifest: {
           id: '/',
-          name: 'VoiceMunim — Hinglish Voice Operations',
-          short_name: 'VoiceMunim',
-          description: 'Hinglish voice operations and ledger copilot for Indian retail shopkeepers.',
+          name: 'Munim Ji - by Team Sakhi Speaks product by Thinkable & Co',
+          short_name: 'Munim Ji',
+          description: 'Munim Ji - by Team Sakhi Speaks product by Thinkable & Co. Multi-regional Indian language voice operations and ledger copilot for retail shopkeepers.',
           theme_color: '#F97316',
           background_color: '#F8FAFC',
           display: 'standalone',

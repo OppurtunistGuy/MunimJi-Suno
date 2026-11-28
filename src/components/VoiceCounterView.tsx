@@ -487,7 +487,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-3 text-[11px] text-slate-500">
-                      <span className="font-semibold text-slate-700">VoiceMunim</span>
+                      <span className="font-semibold text-slate-700">Munim Ji</span>
                       <span className="font-mono tabular-nums">{t.timestamp}</span>
                     </div>
                     <p className="mt-1 leading-relaxed break-words">{t.text}</p>

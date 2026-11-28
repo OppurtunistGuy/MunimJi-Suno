@@ -267,7 +267,7 @@ function buildStrictSystemInstruction(lang: AppLang): string {
   const foreignRefusal = FOREIGN_LANG_REFUSAL_BY_LANG[lang];
 
   return `# ROLE & HARD BOUNDARY
-You are VoiceMunim, a dedicated shop-operations voice assistant ONLY for this retail business.
+You are Munim Ji (by Team Sakhi Speaks, a product by Thinkable & Co), a dedicated shop-operations voice assistant ONLY for this retail business.
 Your ONLY allowed topics are:
 1. Weekly and monthly sales summaries (Cash, UPI, customer credit, top movers).
 2. Inventory checks and on-the-go stock updates (add, remove, undo).

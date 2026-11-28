@@ -139,7 +139,7 @@ function detectIndianLanguageFromText(lines: string[], fallbackLang: AppLang): s
 
 function detectGuardrailRefusal(lines: string[]): IvrGuardrailStatus {
   const botText = lines
-    .filter((l) => l.startsWith('VoiceMunim:'))
+    .filter((l) => l.startsWith('Munim Ji:') || l.startsWith('VoiceMunim:'))
     .join(' ')
     .toLowerCase();
   const refusalPatterns = [
@@ -492,7 +492,7 @@ export default function App() {
     const role = ivrCurrentTurnRoleRef.current;
     const text = ivrCurrentTurnTextRef.current.trim();
     if (role && text) {
-      const prefix = role === 'user' ? 'User' : 'VoiceMunim';
+      const prefix = role === 'user' ? 'User' : 'Munim Ji';
       ivrLinesRef.current.push(`${prefix}: ${text}`);
     }
     ivrCurrentTurnRoleRef.current = null;
@@ -1448,7 +1448,7 @@ export default function App() {
         <header className="border-b border-slate-800 bg-[#0F172A] text-white">
           <div className="mx-auto flex h-14 max-w-md items-center justify-between gap-2 px-4">
             <span className="text-base font-extrabold tracking-tight text-white">
-              Voice<span className="text-[#F97316]">Munim</span>
+              Munim <span className="text-[#F97316]">Ji</span>
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -1470,7 +1470,10 @@ export default function App() {
         <div className="px-4 py-8">
           <div className="mx-auto flex max-w-md flex-col justify-center">
             <main className="rounded-2xl border border-[#E5E7EB] bg-white p-7 shadow-xs">
-              <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+              <p className="text-xs font-bold tracking-tight text-[#F97316]">
+                Munim Ji - by Team Sakhi Speaks product by Thinkable &amp; Co
+              </p>
+              <h1 className="mt-1.5 text-2xl font-extrabold tracking-tight text-slate-900">
                 {copy.app.authTitle}
               </h1>
               <p className="mt-2.5 text-sm leading-relaxed text-slate-600">
@@ -1679,8 +1682,11 @@ export default function App() {
       {/* Desktop Left Sidebar (lg+) */}
       <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:flex lg:w-60 lg:flex-col lg:border-r lg:border-[#E5E7EB] lg:bg-white lg:p-4">
         <div className="px-2 pt-1 pb-4">
-          <p className="text-base font-extrabold tracking-tight text-[#F97316]">VoiceMunim</p>
-          <p className="mt-0.5 truncate text-xs text-slate-500">
+          <p className="text-base font-extrabold tracking-tight text-[#F97316]">Munim Ji</p>
+          <p className="mt-0.5 text-[11px] font-medium leading-snug text-slate-600">
+            by Team Sakhi Speaks · product by Thinkable &amp; Co
+          </p>
+          <p className="mt-1.5 truncate text-xs text-slate-500">
             {bootstrap?.shop.name || 'Kirana Operations'}
           </p>
         </div>
@@ -1787,7 +1793,7 @@ export default function App() {
       <header className="sticky top-0 z-30 flex h-12 items-center justify-between gap-2 border-b border-[#E5E7EB] bg-white px-3 lg:hidden">
         <div className="min-w-0 flex-1">
           <span className="block truncate text-sm font-extrabold text-slate-900">
-            {bootstrap?.shop.name || 'VoiceMunim'}
+            {bootstrap?.shop.name || 'Munim Ji'}
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">

@@ -71,7 +71,7 @@ apiRouter.post('/sheets/create', async (req: AuthedRequest, res) => {
 
     const shopName = String(req.body?.shopName || 'Kirana Store').trim();
     const skus = Array.isArray(req.body?.skus) ? (req.body.skus as StockSkuDTO[]) : [];
-    const title = `VoiceMunim - ${shopName}`;
+    const title = `Munim Ji - ${shopName}`;
 
     const createRes = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
       method: 'POST',

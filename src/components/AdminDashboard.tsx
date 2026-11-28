@@ -63,7 +63,7 @@ function getPlanBadgeClass(tier: AdminPlanTier): string {
 }
 
 function buildInviteWhatsappUrl(invite: ShopInviteDTO): string {
-  const text = `Namaste! Welcome to VoiceMunim (${invite.shopName}). Aapka 48-hour Invite Code: ${invite.inviteCode} (${ADMIN_PLAN_CONFIG[invite.planTier].label} plan). App open karke Settings -> Switch Shop / Invite Code mein enter karein.`;
+  const text = `Namaste! Welcome to Munim Ji - by Team Sakhi Speaks product by Thinkable & Co (${invite.shopName}). Aapka 48-hour Invite Code: ${invite.inviteCode} (${ADMIN_PLAN_CONFIG[invite.planTier].label} plan). App open karke Settings -> Switch Shop / Invite Code mein enter karein.`;
   const digits = invite.ownerContact.replace(/\D/g, '');
   if (digits.length >= 10 && !invite.ownerContact.includes('@')) {
     const waNum = digits.length === 10 ? `91${digits}` : digits;
@@ -223,10 +223,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </span>
             <div className="min-w-0">
               <h1 className="truncate text-sm font-extrabold tracking-tight text-white sm:text-base">
-                VoiceMunim Admin Panel
+                Munim Ji - by Team Sakhi Speaks product by Thinkable &amp; Co
               </h1>
               <p className="hidden text-[11px] text-slate-400 sm:block">
-                Multi-shop quota monitoring, invite onboarding &amp; IVR session audit
+                Admin Panel · Multi-shop quota monitoring, SaaS estimator &amp; IVR session audit
               </p>
             </div>
           </div>
@@ -295,7 +295,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         / {metrics.totalShopsCount}
                       </span>
                     </p>
-                    <p className="mt-1 text-xs text-slate-500">Stores live on VoiceMunim</p>
+                    <p className="mt-1 text-xs text-slate-500">Stores live on Munim Ji</p>
                   </div>
 
                   <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 transition-transform duration-150 hover:-translate-y-0.5">

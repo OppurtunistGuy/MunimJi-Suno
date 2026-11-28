@@ -499,7 +499,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       sheetsDesc:
         'आपका Master टैब सुरक्षित रहता है। हर नया बदलाव केवल Voice_Logs टैब में जुड़ता है।',
       authorizeSheets: 'Google Sheets अनुमति दें',
-      createSheet: 'नया VoiceMunim Sheet बनाएं',
+      createSheet: 'नया Munim Ji Sheet बनाएं',
       openSheet: 'Sheet खोलें',
       appendRows: (count) => `${count} बाकी पंक्तियां भेजें`,
       confirmSyncPrompt: (count, sheetName) =>
@@ -562,7 +562,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       importBtn: 'प्रीव्यू और अपलोड करें',
     },
     shopLogin: {
-      headerTitle: 'VoiceMunim · दुकान लॉगिन और बदलाव',
+      headerTitle: 'Munim Ji · दुकान लॉगिन और बदलाव',
       signedInAs: (email) => `${email} से लॉग इन · अलग shop_id डेटा सुरक्षा`,
       backToShop: 'दुकान पर लौटें',
       signOut: 'लॉग आउट',
@@ -581,7 +581,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       openShopBtn: 'दुकान खोलें',
     },
     app: {
-      loading: 'VoiceMunim लोड हो रहा है...',
+      loading: 'Munim Ji लोड हो रहा है...',
       syncingLedger: 'दुकान का खाता सिंक हो रहा है...',
       retry: 'फिर से कोशिश करें',
       offlineBanner: 'ऑफ़लाइन — केवल देखने का मोड। वॉइस बदलाव के लिए इंटरनेट ज़रूरी है।',
@@ -811,7 +811,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       sheetsDesc:
         'तुमचा Master टॅब सुरक्षित राहतो. प्रत्येक नवीन नोंद फक्त Voice_Logs टॅबमध्ये जोडली जाते.',
       authorizeSheets: 'Google Sheets परवानगी द्या',
-      createSheet: 'नवीन VoiceMunim Sheet तयार करा',
+      createSheet: 'नवीन Munim Ji Sheet तयार करा',
       openSheet: 'Sheet उघडा',
       appendRows: (count) => `${count} बाकी ओळी पाठवा`,
       confirmSyncPrompt: (count, sheetName) =>
@@ -874,7 +874,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       importBtn: 'पहा आणि अपलोड करा',
     },
     shopLogin: {
-      headerTitle: 'VoiceMunim · दुकान लॉगिन आणि बदल',
+      headerTitle: 'Munim Ji · दुकान लॉगिन आणि बदल',
       signedInAs: (email) => `${email} ने लॉग इन · वेगळे shop_id संरक्षण`,
       backToShop: 'दुकानाकडे परत',
       signOut: 'बाहेर पडा',
@@ -893,7 +893,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       openShopBtn: 'दुकान उघडा',
     },
     app: {
-      loading: 'VoiceMunim लोड होत आहे...',
+      loading: 'Munim Ji लोड होत आहे...',
       syncingLedger: 'दुकानाचे खाते सिंक होत आहे...',
       retry: 'पुन्हा प्रयत्न करा',
       offlineBanner: 'ऑफलाइन — फक्त पाहण्यासाठी मोड. व्हॉइस बदलासाठी इंटरनेट आवश्यक आहे.',
@@ -1123,7 +1123,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       sheetsDesc:
         'તમારી Master ટેબ સુરક્ષિત રહે છે. દરેક નવો ફેરફાર ફક્ત Voice_Logs ટેબમાં જ ઉમેરાય છે.',
       authorizeSheets: 'Google Sheets મંજૂરી આપો',
-      createSheet: 'નવી VoiceMunim Sheet બનાવો',
+      createSheet: 'નવી Munim Ji Sheet બનાવો',
       openSheet: 'Sheet ખોલો',
       appendRows: (count) => `${count} બાકી હરોળ મોકલો`,
       confirmSyncPrompt: (count, sheetName) =>
@@ -1186,7 +1186,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       importBtn: 'જુઓ અને અપલોડ કરો',
     },
     shopLogin: {
-      headerTitle: 'VoiceMunim · દુકાન લૉગિન અને બદલાવ',
+      headerTitle: 'Munim Ji · દુકાન લૉગિન અને બદલાવ',
       signedInAs: (email) => `${email} થી લૉગ ઇન · અલગ shop_id સુરક્ષા`,
       backToShop: 'દુકાન પર પાછા જાઓ',
       signOut: 'લૉગ આઉટ',
@@ -1205,7 +1205,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       openShopBtn: 'દુકાન ખોલો',
     },
     app: {
-      loading: 'VoiceMunim લોડ થઈ રહ્યું છે...',
+      loading: 'Munim Ji લોડ થઈ રહ્યું છે...',
       syncingLedger: 'દુકાનનો હિસાબ સિંક થઈ રહ્યો છે...',
       retry: 'ફરી પ્રયાસ કરો',
       offlineBanner: 'ઓફલાઇન — માત્ર જોવા માટેનો મોડ. વૉઇસ ફેરફાર માટે ઇન્ટરનેટ જરૂરી છે.',
@@ -1435,7 +1435,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       sheetsDesc:
         'మీ Master ట్యాబ్ సురక్షితంగా ఉంటుంది. కొత్త మార్పులు Voice_Logs ట్యాబ్‌లో మాత్రమే చేరతాయి.',
       authorizeSheets: 'Google Sheets అనుమతి ఇవ్వండి',
-      createSheet: 'కొత్త VoiceMunim Sheet సృష్టించండి',
+      createSheet: 'కొత్త Munim Ji Sheet సృష్టించండి',
       openSheet: 'Sheet తెరవండి',
       appendRows: (count) => `${count} పెండింగ్ వరుసలు పంపండి`,
       confirmSyncPrompt: (count, sheetName) =>
@@ -1498,7 +1498,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       importBtn: 'సరిచూసి అప్‌లోడ్ చేయండి',
     },
     shopLogin: {
-      headerTitle: 'VoiceMunim · దుకాణం లాగిన్ మరియు మార్పు',
+      headerTitle: 'Munim Ji · దుకాణం లాగిన్ మరియు మార్పు',
       signedInAs: (email) => `${email} ద్వారా సైన్ ఇన్ · ప్రత్యేక shop_id భద్రత`,
       backToShop: 'దుకాణానికి వెళ్ళండి',
       signOut: 'సైన్ అవుట్',
@@ -1517,7 +1517,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       openShopBtn: 'దుకాణం తెరవండి',
     },
     app: {
-      loading: 'VoiceMunim లోడ్ అవుతోంది...',
+      loading: 'Munim Ji లోడ్ అవుతోంది...',
       syncingLedger: 'దుకాణం ఖాతా సింక్ అవుతోంది...',
       retry: 'మళ్లీ ప్రయత్నించండి',
       offlineBanner: 'ఆఫ్‌లైన్ — చూడటానికి మాత్రమే. వాయిస్ మార్పులకు ఇంటర్నెట్ అవసరం.',
@@ -1747,7 +1747,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       sheetsDesc:
         'ನಿಮ್ಮ Master ಟ್ಯಾಬ್ ಸುರಕ್ಷಿತವಾಗಿರುತ್ತದೆ. ಹೊಸ ಬದಲಾವಣೆಗಳು Voice_Logs ಟ್ಯಾಬ್‌ಗೆ ಮಾತ್ರ ಸೇರುತ್ತವೆ.',
       authorizeSheets: 'Google Sheets ಅನುಮತಿ ನೀಡಿ',
-      createSheet: 'ಹೊಸ VoiceMunim Sheet ರಚಿಸಿ',
+      createSheet: 'ಹೊಸ Munim Ji Sheet ರಚಿಸಿ',
       openSheet: 'Sheet ತೆರೆಯಿರಿ',
       appendRows: (count) => `${count} ಬಾಕಿ ಸಾಲು ಕಳುಹಿಸಿ`,
       confirmSyncPrompt: (count, sheetName) =>
@@ -1810,7 +1810,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       importBtn: 'ಪರಿಶೀಲಿಸಿ ಅಪ್‌ಲೋಡ್ ಮಾಡಿ',
     },
     shopLogin: {
-      headerTitle: 'VoiceMunim · ಅಂಗಡಿ ಲಾಗಿನ್ ಮತ್ತು ಬದಲಾವಣೆ',
+      headerTitle: 'Munim Ji · ಅಂಗಡಿ ಲಾಗಿನ್ ಮತ್ತು ಬದಲಾವಣೆ',
       signedInAs: (email) => `${email} ಮೂಲಕ ಲಾಗಿನ್ · ಪ್ರತ್ಯೇಕ shop_id ಭದ್ರತೆ`,
       backToShop: 'ಅಂಗಡಿಗೆ ಹಿಂತಿರುಗಿ',
       signOut: 'ಸೈನ್ ಔಟ್',
@@ -1829,7 +1829,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       openShopBtn: 'ಅಂಗಡಿ ತೆರೆಯಿರಿ',
     },
     app: {
-      loading: 'VoiceMunim ಲೋಡ್ ಆಗುತ್ತಿದೆ...',
+      loading: 'Munim Ji ಲೋಡ್ ಆಗುತ್ತಿದೆ...',
       syncingLedger: 'ಅಂಗಡಿ ಖಾತೆ ಸಿಂಕ್ ಆಗುತ್ತಿದೆ...',
       retry: 'ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ',
       offlineBanner: 'ಆಫ್‌ಲೈನ್ — ನೋಡಲು ಮಾತ್ರ. ಧ್ವನಿ ಬದಲಾವಣೆಗೆ ಇಂಟರ್ನೆಟ್ ಅಗತ್ಯವಿದೆ.',
@@ -2059,7 +2059,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       sheetsDesc:
         'আপনার Master ট্যাব সুরক্ষিত থাকে। প্রতিটি নতুন আপডেট শুধু Voice_Logs ট্যাবে যোগ হয়।',
       authorizeSheets: 'Google Sheets অনুমতি দিন',
-      createSheet: 'নতুন VoiceMunim Sheet তৈরি করুন',
+      createSheet: 'নতুন Munim Ji Sheet তৈরি করুন',
       openSheet: 'Sheet খুলুন',
       appendRows: (count) => `${count} টি বাকি সারি পাঠান`,
       confirmSyncPrompt: (count, sheetName) =>
@@ -2122,7 +2122,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       importBtn: 'দেখে আপলোড করুন',
     },
     shopLogin: {
-      headerTitle: 'VoiceMunim · দোকান লগইন ও পরিবর্তন',
+      headerTitle: 'Munim Ji · দোকান লগইন ও পরিবর্তন',
       signedInAs: (email) => `${email} দিয়ে লগ ইন · আলাদা shop_id সুরক্ষা`,
       backToShop: 'দোকানে ফিরুন',
       signOut: 'সাইন আউট',
@@ -2141,7 +2141,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       openShopBtn: 'দোকান খুলুন',
     },
     app: {
-      loading: 'VoiceMunim লোড হচ্ছে...',
+      loading: 'Munim Ji লোড হচ্ছে...',
       syncingLedger: 'দোকানের খাতা সিঙ্ক হচ্ছে...',
       retry: 'আবার চেষ্টা করুন',
       offlineBanner: 'অফলাইন — শুধু দেখার মোড। ভয়েস পরিবর্তনের জন্য ইন্টারনেট দরকার।',
@@ -2371,7 +2371,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       sheetsDesc:
         'உங்கள் Master தாவல் பாதுகாப்பாக இருக்கும். புதிய மாற்றங்கள் Voice_Logs தாவலில் மட்டுமே சேரும்.',
       authorizeSheets: 'Google Sheets அனுமதி கொடு',
-      createSheet: 'புதிய VoiceMunim Sheet உருவாக்கு',
+      createSheet: 'புதிய Munim Ji Sheet உருவாக்கு',
       openSheet: 'Sheet திற',
       appendRows: (count) => `${count} நிலுவை வரிசைகளை அனுப்பு`,
       confirmSyncPrompt: (count, sheetName) =>
@@ -2434,7 +2434,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       importBtn: 'பார்த்துப் பதிவேற்று',
     },
     shopLogin: {
-      headerTitle: 'VoiceMunim · கடை உள்நுழைவு & மாற்றம்',
+      headerTitle: 'Munim Ji · கடை உள்நுழைவு & மாற்றம்',
       signedInAs: (email) => `${email} மூலம் உள்நுழைவு · தனி shop_id பாதுகாப்பு`,
       backToShop: 'கடைக்குத் திரும்பு',
       signOut: 'வெளியேறு',
@@ -2453,7 +2453,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       openShopBtn: 'கடையைத் திற',
     },
     app: {
-      loading: 'VoiceMunim ஏற்றப்படுகிறது...',
+      loading: 'Munim Ji ஏற்றப்படுகிறது...',
       syncingLedger: 'கடை கணக்கு ஒத்திசைக்கப்படுகிறது...',
       retry: 'மீண்டும் முயற்சி செய்',
       offlineBanner: 'ஆஃப்லைன் — பார்வை மட்டும். குரல் மாற்றங்களுக்கு இணையம் தேவை.',
@@ -2683,9 +2683,9 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       uploadExcelBtn: 'Upload Excel (.xlsx / .csv)',
       sheetsTitle: 'Google Sheets Sync',
       sheetsDesc:
-        'VoiceMunim never overwrites your Master tab. Updates append cleanly to Voice_Logs.',
+        'Munim Ji never overwrites your Master tab. Updates append cleanly to Voice_Logs.',
       authorizeSheets: 'Authorize Google Sheets Access',
-      createSheet: 'Create VoiceMunim Google Sheet',
+      createSheet: 'Create Munim Ji Google Sheet',
       openSheet: 'Open Sheet',
       appendRows: (count) => `Append ${count} Unsynced Rows`,
       confirmSyncPrompt: (count, sheetName) =>
@@ -2729,7 +2729,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       title: 'Upload .xlsx / .csv',
       subtitle: 'Supports multi-tab templates (SKU_Master, Inventory_Live, Sales_Ledger, Udhaar_Ledger) or any simple stock sheet',
       dropTitle: 'Choose .xlsx, .xls, or .csv file',
-      dropSub: 'Auto-detects columns (Item Name, Qty, Price, Location) or canonical VoiceMunim tabs',
+      dropSub: 'Auto-detects columns (Item Name, Qty, Price, Location) or canonical Munim Ji tabs',
       multiTabDetected: 'Multi-Tab Workbook Detected',
       autoDetected: (count) => `Auto-Detected Columns (${count} rows)`,
       sheetPrefix: 'Sheet:',
@@ -2748,7 +2748,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       importBtn: 'Preview & Import',
     },
     shopLogin: {
-      headerTitle: 'VoiceMunim · Shop Login & Switcher',
+      headerTitle: 'Munim Ji · Shop Login & Switcher',
       signedInAs: (email) => `Signed in as ${email} · Strict shop_id tenant isolation`,
       backToShop: 'Back to Shop',
       signOut: 'Sign Out',
@@ -2767,7 +2767,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       openShopBtn: 'Open Shop',
     },
     app: {
-      loading: 'Loading VoiceMunim...',
+      loading: 'Loading Munim Ji...',
       syncingLedger: 'Syncing store ledger...',
       retry: 'Retry',
       offlineBanner: 'Offline — Read-only view active. Voice writes require connection.',
@@ -2786,7 +2786,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       whatsappUndoProcessed: 'WhatsApp UNDO reply processed & entry reversed.',
       briefingLogged: 'Briefing preview logged.',
       sheetAuthorized: 'Google Sheets access authorized.',
-      sheetCreated: 'Created VoiceMunim Google Sheet with Voice_Logs tab.',
+      sheetCreated: 'Created Munim Ji Google Sheet with Voice_Logs tab.',
       sheetConnected: 'Google Sheet connected.',
       allSynced: 'All ledger rows are already synced to Voice_Logs.',
       rowsAppended: (count) => `Appended ${count} rows to Voice_Logs.`,

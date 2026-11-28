@@ -439,7 +439,8 @@ export function buildFormattedEstimateText(
   };
 
   const lines = [
-    'VOICEMUNIM — SAAS REVENUE, COST-LOWERING & TAX ESTIMATE (FY 2026-27)',
+    'MUNIM JI - BY TEAM SAKHI SPEAKS PRODUCT BY THINKABLE & CO',
+    'SAAS REVENUE, COST-LOWERING & TAX ESTIMATE (FY 2026-27)',
     '====================================================================',
     `Scale & Timeline : ${input.activeShops} Active Shops | ${timelineLabel}`,
     '',

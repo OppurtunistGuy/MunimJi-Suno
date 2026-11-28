@@ -231,7 +231,7 @@ export const RevenueEstimatorView: React.FC<RevenueEstimatorViewProps> = ({ live
     const csv = buildEstimatorCsv(input, result);
     triggerFileDownload(
       csv,
-      `voicemunim-saas-estimate-${input.activeShops}shops.csv`,
+      `munim-ji-saas-estimate-${input.activeShops}shops.csv`,
       'text/csv;charset=utf-8;'
     );
   };
@@ -239,7 +239,7 @@ export const RevenueEstimatorView: React.FC<RevenueEstimatorViewProps> = ({ live
   const handleDownloadSummary = () => {
     triggerFileDownload(
       formattedEstimate,
-      `voicemunim-financial-estimate-${input.activeShops}shops.txt`,
+      `munim-ji-financial-estimate-${input.activeShops}shops.txt`,
       'text/plain;charset=utf-8;'
     );
   };

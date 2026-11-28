@@ -162,17 +162,17 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     duplicateWrite: (qty, unit, sec) => `${qty} ${unit} अभी ${sec} सेकंड पहले ही जोड़ा गया था — क्या एक बार और जोड़ें?`,
     insufficientStock: (loc, avail, unit) => `${loc} में केवल ${avail} ${unit} उपलब्ध हैं।`,
     stockReceiptFull: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim अपडेट: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · नया कुल: ${total} ${bUnit}। वापस लेने के लिए 5 मिनट के भीतर UNDO लिखें।`,
+      `Munim Ji अपडेट: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · नया कुल: ${total} ${bUnit}। वापस लेने के लिए 5 मिनट के भीतर UNDO लिखें।`,
     stockReceiptShort: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim अपडेट: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · नया कुल: ${total} ${bUnit}।`,
+      `Munim Ji अपडेट: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · नया कुल: ${total} ${bUnit}।`,
     differentBranchesRequired: 'भेजने और पाने वाली शाखा अलग-अलग होनी चाहिए।',
     transferInsufficientHint: (alt, avail, unit) => ` लेकिन ${alt} में ${avail} ${unit} उपलब्ध हैं — क्या ${alt} से भेजें?`,
     transferInsufficient: (src, qty, unit, hint) => `${src} में केवल ${qty} ${unit} बचे हैं।${hint}`,
     transferReceipt: (qty, rUnit, item, src, srcQty, dst, dstQty) =>
-      `VoiceMunim ट्रांसफर: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty})।`,
+      `Munim Ji ट्रांसफर: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty})।`,
     udhaarReceipt: (party, breakdown, bal) => `उधार अपडेट | ${party}: ${breakdown}। शेष बकाया: ${fmtInr(bal)}।`,
     whatsappReminder: (party, bal, shop) =>
-      `नमस्ते ${party}, आपका ${fmtInr(bal)} का भुगतान बाकी है। कृपया जल्द जमा करें। - ${shop} (VoiceMunim)`,
+      `नमस्ते ${party}, आपका ${fmtInr(bal)} का भुगतान बाकी है। कृपया जल्द जमा करें। - ${shop} (Munim Ji)`,
     nothingToUndo: 'वापस लेने के लिए कोई हालिया बदलाव नहीं मिला।',
     undoExpired: '5 मिनट से ज़्यादा समय हो गया है, अब कृपया स्टॉक सुधार अलग से दर्ज करें।',
     undoSummary: (qty, unit, sku, loc) => `${qty} ${unit} ${sku} (${loc}) वापस लिया गया`,
@@ -207,9 +207,9 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     inviteWrongContact: (expected) => `यह आमंत्रण कोड केवल ${expected} के लिए मान्य है।`,
     excelSummary: (file, skus, stock, sales, parties) =>
       `Excel आयात (${file}): ${skus} सामान, ${stock} स्टॉक पंक्तियां, ${sales} बिक्री, ${parties} उधार खाते लाइव स्टोर में जुड़े।`,
-    welcomeSeedReceipt: (shop, city) => `VoiceMunim ${shop} (${city}) के लिए तैयार है। मालिक PIN: 1234 · स्टाफ PIN: 0000।`,
+    welcomeSeedReceipt: (shop, city) => `Munim Ji ${shop} (${city}) के लिए तैयार है। मालिक PIN: 1234 · स्टाफ PIN: 0000।`,
     welcomeInviteReceipt: (shop, plan, code) =>
-      `${shop} के लिए VoiceMunim तैयार है! प्लान: ${plan} (कोड: ${code})।`,
+      `${shop} के लिए Munim Ji तैयार है! प्लान: ${plan} (कोड: ${code})।`,
     paymentModeLabel: (m) => PAYMENT_MODES.hi[m] || m,
   },
   mr: {
@@ -233,17 +233,17 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     duplicateWrite: (qty, unit, sec) => `${qty} ${unit} आत्ताच ${sec} सेकंदांपूर्वी जोडले होते — पुन्हा एकदा जोडू का?`,
     insufficientStock: (loc, avail, unit) => `${loc} मध्ये फक्त ${avail} ${unit} उपलब्ध आहेत.`,
     stockReceiptFull: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim अपडेट: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · नवीन एकूण: ${total} ${bUnit}. परत घेण्यासाठी 5 मिनिटांत UNDO लिहा.`,
+      `Munim Ji अपडेट: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · नवीन एकूण: ${total} ${bUnit}. परत घेण्यासाठी 5 मिनिटांत UNDO लिहा.`,
     stockReceiptShort: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim अपडेट: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · नवीन एकूण: ${total} ${bUnit}.`,
+      `Munim Ji अपडेट: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · नवीन एकूण: ${total} ${bUnit}.`,
     differentBranchesRequired: 'पाठवणारी आणि मिळवणारी शाखा वेगवेगळी असायला हवी.',
     transferInsufficientHint: (alt, avail, unit) => ` पण ${alt} मध्ये ${avail} ${unit} आहेत — ${alt} मधून पाठवू का?`,
     transferInsufficient: (src, qty, unit, hint) => `${src} मध्ये फक्त ${qty} ${unit} शिल्लक आहेत.${hint}`,
     transferReceipt: (qty, rUnit, item, src, srcQty, dst, dstQty) =>
-      `VoiceMunim ट्रान्सफर: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty}).`,
+      `Munim Ji ट्रान्सफर: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty}).`,
     udhaarReceipt: (party, breakdown, bal) => `उधार अपडेट | ${party}: ${breakdown}. शिल्लक बाकी: ${fmtInr(bal)}.`,
     whatsappReminder: (party, bal, shop) =>
-      `नमस्कार ${party}, तुमचे ${fmtInr(bal)} देणे बाकी आहे. कृपया लवकर जमा करा. - ${shop} (VoiceMunim)`,
+      `नमस्कार ${party}, तुमचे ${fmtInr(bal)} देणे बाकी आहे. कृपया लवकर जमा करा. - ${shop} (Munim Ji)`,
     nothingToUndo: 'मागे घेण्यासाठी कोणतीही अलीकडील नोंद सापडली नाही.',
     undoExpired: '5 मिनिटांपेक्षा जास्त वेळ झाला आहे, कृपया स्टॉक बदल वेगळा नोंदवा.',
     undoSummary: (qty, unit, sku, loc) => `${qty} ${unit} ${sku} (${loc}) परत घेतले`,
@@ -278,9 +278,9 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     inviteWrongContact: (expected) => `हा निमंत्रण कोड फक्त ${expected} साठी वैध आहे.`,
     excelSummary: (file, skus, stock, sales, parties) =>
       `Excel आयात (${file}): ${skus} वस्तू, ${stock} स्टॉक नोंदी, ${sales} विक्री, ${parties} उधार खाती थेट स्टोअरमध्ये जोडली.`,
-    welcomeSeedReceipt: (shop, city) => `VoiceMunim ${shop} (${city}) साठी सज्ज आहे. मालक PIN: 1234 · स्टाफ PIN: 0000.`,
+    welcomeSeedReceipt: (shop, city) => `Munim Ji ${shop} (${city}) साठी सज्ज आहे. मालक PIN: 1234 · स्टाफ PIN: 0000.`,
     welcomeInviteReceipt: (shop, plan, code) =>
-      `${shop} साठी VoiceMunim सज्ज आहे! प्लान: ${plan} (कोड: ${code}).`,
+      `${shop} साठी Munim Ji सज्ज आहे! प्लान: ${plan} (कोड: ${code}).`,
     paymentModeLabel: (m) => PAYMENT_MODES.mr[m] || m,
   },
   gu: {
@@ -304,17 +304,17 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     duplicateWrite: (qty, unit, sec) => `${qty} ${unit} હમણાં જ ${sec} સેકન્ડ પહેલાં ઉમેર્યું હતું — ફરી એકવાર ઉમેરું?`,
     insufficientStock: (loc, avail, unit) => `${loc} માં માત્ર ${avail} ${unit} ઉપલબ્ધ છે.`,
     stockReceiptFull: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim અપડેટ: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · નવું કુલ: ${total} ${bUnit}. પાછું લેવા માટે 5 મિનિટમાં UNDO લખો.`,
+      `Munim Ji અપડેટ: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · નવું કુલ: ${total} ${bUnit}. પાછું લેવા માટે 5 મિનિટમાં UNDO લખો.`,
     stockReceiptShort: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim અપડેટ: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · નવું કુલ: ${total} ${bUnit}.`,
+      `Munim Ji અપડેટ: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · નવું કુલ: ${total} ${bUnit}.`,
     differentBranchesRequired: 'મોકલનાર અને મેળવનાર શાખા અલગ હોવી જોઈએ.',
     transferInsufficientHint: (alt, avail, unit) => ` પરંતુ ${alt} માં ${avail} ${unit} છે — શું ${alt} થી મોકલું?`,
     transferInsufficient: (src, qty, unit, hint) => `${src} માં માત્ર ${qty} ${unit} બાકી છે.${hint}`,
     transferReceipt: (qty, rUnit, item, src, srcQty, dst, dstQty) =>
-      `VoiceMunim ટ્રાન્સફર: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty}).`,
+      `Munim Ji ટ્રાન્સફર: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty}).`,
     udhaarReceipt: (party, breakdown, bal) => `ઉધાર અપડેટ | ${party}: ${breakdown}. બાકી રકમ: ${fmtInr(bal)}.`,
     whatsappReminder: (party, bal, shop) =>
-      `નમસ્તે ${party}, તમારું ${fmtInr(bal)} પેમેન્ટ બાકી છે. કૃપા કરીને જલ્દી જમા કરાવો. - ${shop} (VoiceMunim)`,
+      `નમસ્તે ${party}, તમારું ${fmtInr(bal)} પેમેન્ટ બાકી છે. કૃપા કરીને જલ્દી જમા કરાવો. - ${shop} (Munim Ji)`,
     nothingToUndo: 'પાછું લેવા માટે કોઈ તાજેતરની નોંધ મળી નથી.',
     undoExpired: '5 મિનિટથી વધુ સમય થઈ ગયો છે, હવે કૃપા કરીને સ્ટોક ફેરફાર અલગથી નોંધો.',
     undoSummary: (qty, unit, sku, loc) => `${qty} ${unit} ${sku} (${loc}) પાછું લીધું`,
@@ -349,9 +349,9 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     inviteWrongContact: (expected) => `આ આમંત્રણ કોડ માત્ર ${expected} માટે જ માન્ય છે.`,
     excelSummary: (file, skus, stock, sales, parties) =>
       `Excel આયાત (${file}): ${skus} વસ્તુઓ, ${stock} સ્ટોક, ${sales} વેચાણ, ${parties} ઉધાર ખાતા લાઈવ સ્ટોરમાં ઉમેરાયા.`,
-    welcomeSeedReceipt: (shop, city) => `VoiceMunim ${shop} (${city}) માટે તૈયાર છે. માલિક PIN: 1234 · સ્ટાફ PIN: 0000.`,
+    welcomeSeedReceipt: (shop, city) => `Munim Ji ${shop} (${city}) માટે તૈયાર છે. માલિક PIN: 1234 · સ્ટાફ PIN: 0000.`,
     welcomeInviteReceipt: (shop, plan, code) =>
-      `${shop} માટે VoiceMunim તૈયાર છે! પ્લાન: ${plan} (કોડ: ${code}).`,
+      `${shop} માટે Munim Ji તૈયાર છે! પ્લાન: ${plan} (કોડ: ${code}).`,
     paymentModeLabel: (m) => PAYMENT_MODES.gu[m] || m,
   },
   te: {
@@ -375,17 +375,17 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     duplicateWrite: (qty, unit, sec) => `${qty} ${unit} ఇప్పుడే ${sec} సెకన్ల క్రితం జోడించాము — మళ్లీ జోడించాలా?`,
     insufficientStock: (loc, avail, unit) => `${loc} లో కేవలం ${avail} ${unit} మాత్రమే ఉన్నాయి.`,
     stockReceiptFull: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim అప్‌డేట్: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · కొత్త మొత్తం: ${total} ${bUnit}. వెనక్కి తీసుకోవడానికి 5 నిమిషాల్లో UNDO రాయండి.`,
+      `Munim Ji అప్‌డేట్: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · కొత్త మొత్తం: ${total} ${bUnit}. వెనక్కి తీసుకోవడానికి 5 నిమిషాల్లో UNDO రాయండి.`,
     stockReceiptShort: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim అప్‌డేట్: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · కొత్త మొత్తం: ${total} ${bUnit}.`,
+      `Munim Ji అప్‌డేట్: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · కొత్త మొత్తం: ${total} ${bUnit}.`,
     differentBranchesRequired: 'పంపే బ్రాంచ్ మరియు పొందే బ్రాంచ్ వేర్వేరుగా ఉండాలి.',
     transferInsufficientHint: (alt, avail, unit) => ` కానీ ${alt} లో ${avail} ${unit} ఉన్నాయి — ${alt} నుండి పంపాలా?`,
     transferInsufficient: (src, qty, unit, hint) => `${src} లో కేవలం ${qty} ${unit} మాత్రమే ఉన్నాయి.${hint}`,
     transferReceipt: (qty, rUnit, item, src, srcQty, dst, dstQty) =>
-      `VoiceMunim బదిలీ: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty}).`,
+      `Munim Ji బదిలీ: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty}).`,
     udhaarReceipt: (party, breakdown, bal) => `ఉధార్ అప్‌డేట్ | ${party}: ${breakdown}. మిగిలిన బకాయి: ${fmtInr(bal)}.`,
     whatsappReminder: (party, bal, shop) =>
-      `నమస్కారం ${party}, మీ ${fmtInr(bal)} బకాయి ఉంది. దయచేసి త్వరగా చెల్లించండి. - ${shop} (VoiceMunim)`,
+      `నమస్కారం ${party}, మీ ${fmtInr(bal)} బకాయి ఉంది. దయచేసి త్వరగా చెల్లించండి. - ${shop} (Munim Ji)`,
     nothingToUndo: 'వెనక్కి తీసుకోవడానికి ఇటీవలి మార్పు ఏదీ లేదు.',
     undoExpired: '5 నిమిషాలు దాటిపోయింది, దయచేసి స్టాక్ మార్పును విడిగా నమోదు చేయండి.',
     undoSummary: (qty, unit, sku, loc) => `${qty} ${unit} ${sku} (${loc}) వెనక్కి తీసుకోబడింది`,
@@ -420,9 +420,9 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     inviteWrongContact: (expected) => `ఈ ఆహ్వాన కోడ్ కేవలం ${expected} కు మాత్రమే చెల్లుతుంది.`,
     excelSummary: (file, skus, stock, sales, parties) =>
       `Excel దిగుమతి (${file}): ${skus} వస్తువులు, ${stock} స్టాక్ వరుసలు, ${sales} అమ్మకాలు, ${parties} ఉధార్ ఖాతాలు లైవ్ స్టోర్‌లో చేర్చబడ్డాయి.`,
-    welcomeSeedReceipt: (shop, city) => `VoiceMunim ${shop} (${city}) కోసం సిద్ధంగా ఉంది. యజమాని PIN: 1234 · స్టాఫ్ PIN: 0000.`,
+    welcomeSeedReceipt: (shop, city) => `Munim Ji ${shop} (${city}) కోసం సిద్ధంగా ఉంది. యజమాని PIN: 1234 · స్టాఫ్ PIN: 0000.`,
     welcomeInviteReceipt: (shop, plan, code) =>
-      `${shop} కోసం VoiceMunim సిద్ధంగా ఉంది! ప్లాన్: ${plan} (కోడ్: ${code}).`,
+      `${shop} కోసం Munim Ji సిద్ధంగా ఉంది! ప్లాన్: ${plan} (కోడ్: ${code}).`,
     paymentModeLabel: (m) => PAYMENT_MODES.te[m] || m,
   },
   kn: {
@@ -446,17 +446,17 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     duplicateWrite: (qty, unit, sec) => `${qty} ${unit} ಈಗತಾನೆ ${sec} ಸೆಕೆಂಡುಗಳ ಹಿಂದೆ ಸೇರಿಸಲಾಗಿದೆ — ಮತ್ತೊಮ್ಮೆ ಸೇರಿಸಲೇ?`,
     insufficientStock: (loc, avail, unit) => `${loc} ನಲ್ಲಿ ಕೇವಲ ${avail} ${unit} ಮಾತ್ರ ಲಭ್ಯವಿದೆ.`,
     stockReceiptFull: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim ಅಪ್‌ಡೇಟ್: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · ಹೊಸ ಒಟ್ಟು: ${total} ${bUnit}. ಹಿಂಪಡೆಯಲು 5 ನಿಮಿಷಗಳಲ್ಲಿ UNDO ಬರೆಯಿರಿ.`,
+      `Munim Ji ಅಪ್‌ಡೇಟ್: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · ಹೊಸ ಒಟ್ಟು: ${total} ${bUnit}. ಹಿಂಪಡೆಯಲು 5 ನಿಮಿಷಗಳಲ್ಲಿ UNDO ಬರೆಯಿರಿ.`,
     stockReceiptShort: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim ಅಪ್‌ಡೇಟ್: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · ಹೊಸ ಒಟ್ಟು: ${total} ${bUnit}.`,
+      `Munim Ji ಅಪ್‌ಡೇಟ್: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · ಹೊಸ ಒಟ್ಟು: ${total} ${bUnit}.`,
     differentBranchesRequired: 'ಕಳುಹಿಸುವ ಮತ್ತು ಪಡೆಯುವ ಶಾಖೆಗಳು ಬೇರೆ ಬೇರೆಯಾಗಿರಬೇಕು.',
     transferInsufficientHint: (alt, avail, unit) => ` ಆದರೆ ${alt} ನಲ್ಲಿ ${avail} ${unit} ಇವೆ — ${alt} ನಿಂದ ಕಳುಹಿಸಲೇ?`,
     transferInsufficient: (src, qty, unit, hint) => `${src} ನಲ್ಲಿ ಕೇವಲ ${qty} ${unit} ಮಾತ್ರ ಉಳಿದಿವೆ.${hint}`,
     transferReceipt: (qty, rUnit, item, src, srcQty, dst, dstQty) =>
-      `VoiceMunim ವರ್ಗಾವಣೆ: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty}).`,
+      `Munim Ji ವರ್ಗಾವಣೆ: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty}).`,
     udhaarReceipt: (party, breakdown, bal) => `ಉಧಾರ್ ಅಪ್‌ಡೇಟ್ | ${party}: ${breakdown}. ಉಳಿದ ಬಾಕಿ: ${fmtInr(bal)}.`,
     whatsappReminder: (party, bal, shop) =>
-      `ನಮಸ್ಕಾರ ${party}, ನಿಮ್ಮ ${fmtInr(bal)} ಪಾವತಿ ಬಾಕಿ ಇದೆ. ದಯವಿಟ್ಟು ಬೇಗ ಪಾವತಿಸಿ. - ${shop} (VoiceMunim)`,
+      `ನಮಸ್ಕಾರ ${party}, ನಿಮ್ಮ ${fmtInr(bal)} ಪಾವತಿ ಬಾಕಿ ಇದೆ. ದಯವಿಟ್ಟು ಬೇಗ ಪಾವತಿಸಿ. - ${shop} (Munim Ji)`,
     nothingToUndo: 'ಹಿಂಪಡೆಯಲು ಇತ್ತೀಚಿನ ಯಾವುದೇ ದಾಖಲೆ ಕಂಡುಬಂದಿಲ್ಲ.',
     undoExpired: '5 ನಿಮಿಷಗಳು ಮೀರಿದೆ, ದಯವಿಟ್ಟು ಸ್ಟಾಕ್ ಬದಲಾವಣೆಯನ್ನು ಪ್ರತ್ಯೇಕವಾಗಿ ನಮೂದಿಸಿ.',
     undoSummary: (qty, unit, sku, loc) => `${qty} ${unit} ${sku} (${loc}) ಹಿಂಪಡೆಯಲಾಗಿದೆ`,
@@ -491,9 +491,9 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     inviteWrongContact: (expected) => `ಈ ಆಹ್ವಾನ ಕೋಡ್ ಕೇವಲ ${expected} ಗಾಗಿ ಮಾತ್ರ ಮಾನ್ಯವಾಗಿದೆ.`,
     excelSummary: (file, skus, stock, sales, parties) =>
       `Excel ಆಮದು (${file}): ${skus} ವಸ್ತುಗಳು, ${stock} ಸ್ಟಾಕ್ ಸಾಲುಗಳು, ${sales} ಮಾರಾಟ, ${parties} ಉಧಾರ್ ಖಾತೆಗಳು ಲೈವ್ ಸ್ಟೋರ್‌ಗೆ ಸೇರಿವೆ.`,
-    welcomeSeedReceipt: (shop, city) => `VoiceMunim ${shop} (${city}) ಗಾಗಿ ಸಿದ್ಧವಾಗಿದೆ. ಮಾಲೀಕ PIN: 1234 · ಸಿಬ್ಬಂದಿ PIN: 0000.`,
+    welcomeSeedReceipt: (shop, city) => `Munim Ji ${shop} (${city}) ಗಾಗಿ ಸಿದ್ಧವಾಗಿದೆ. ಮಾಲೀಕ PIN: 1234 · ಸಿಬ್ಬಂದಿ PIN: 0000.`,
     welcomeInviteReceipt: (shop, plan, code) =>
-      `${shop} ಗಾಗಿ VoiceMunim ಸಿದ್ಧವಾಗಿದೆ! ಪ್ಲಾನ್: ${plan} (ಕೋಡ್: ${code}).`,
+      `${shop} ಗಾಗಿ Munim Ji ಸಿದ್ಧವಾಗಿದೆ! ಪ್ಲಾನ್: ${plan} (ಕೋಡ್: ${code}).`,
     paymentModeLabel: (m) => PAYMENT_MODES.kn[m] || m,
   },
   bn: {
@@ -517,17 +517,17 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     duplicateWrite: (qty, unit, sec) => `${qty} ${unit} মাত্র ${sec} সেকেন্ড আগে যোগ হয়েছে — আবার যোগ করব?`,
     insufficientStock: (loc, avail, unit) => `${loc}-এ মাত্র ${avail} ${unit} মজুত আছে।`,
     stockReceiptFull: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim আপডেট: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · নতুন মোট: ${total} ${bUnit}। ফেরত নিতে 5 মিনিটের মধ্যে UNDO লিখুন।`,
+      `Munim Ji আপডেট: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · নতুন মোট: ${total} ${bUnit}। ফেরত নিতে 5 মিনিটের মধ্যে UNDO লিখুন।`,
     stockReceiptShort: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim আপডেট: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · নতুন মোট: ${total} ${bUnit}।`,
+      `Munim Ji আপডেট: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · নতুন মোট: ${total} ${bUnit}।`,
     differentBranchesRequired: 'প্রেরক এবং প্রাপক শাখা আলাদা হতে হবে।',
     transferInsufficientHint: (alt, avail, unit) => ` তবে ${alt}-এ ${avail} ${unit} আছে — ${alt} থেকে পাঠাব?`,
     transferInsufficient: (src, qty, unit, hint) => `${src}-এ মাত্র ${qty} ${unit} বাকি আছে।${hint}`,
     transferReceipt: (qty, rUnit, item, src, srcQty, dst, dstQty) =>
-      `VoiceMunim ট্রান্সফার: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty})।`,
+      `Munim Ji ট্রান্সফার: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty})।`,
     udhaarReceipt: (party, breakdown, bal) => `উধার আপডেট | ${party}: ${breakdown}। বাকি বকেয়া: ${fmtInr(bal)}।`,
     whatsappReminder: (party, bal, shop) =>
-      `নমস্কার ${party}, আপনার ${fmtInr(bal)} পেমেন্ট বাকি আছে। অনুগ্রহ করে দ্রুত পরিশোধ করুন। - ${shop} (VoiceMunim)`,
+      `নমস্কার ${party}, আপনার ${fmtInr(bal)} পেমেন্ট বাকি আছে। অনুগ্রহ করে দ্রুত পরিশোধ করুন। - ${shop} (Munim Ji)`,
     nothingToUndo: 'ফেরত নেওয়ার মতো সাম্প্রতিক কোনো এন্ট্রি পাওয়া যায়নি।',
     undoExpired: '5 মিনিটের বেশি হয়ে গেছে, এখন অনুগ্রহ করে আলাদাভাবে স্টক পরিবর্তন করুন।',
     undoSummary: (qty, unit, sku, loc) => `${qty} ${unit} ${sku} (${loc}) ফেরত নেওয়া হয়েছে`,
@@ -562,9 +562,9 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     inviteWrongContact: (expected) => `এই আমন্ত্রণ কোড শুধুমাত্র ${expected}-এর জন্য বৈধ।`,
     excelSummary: (file, skus, stock, sales, parties) =>
       `Excel আমদানি (${file}): ${skus} পণ্য, ${stock} স্টক, ${sales} বিক্রি, ${parties} উধার খাতা লাইভ স্টোরে যুক্ত হয়েছে।`,
-    welcomeSeedReceipt: (shop, city) => `VoiceMunim ${shop} (${city})-এর জন্য প্রস্তুত। মালিক PIN: 1234 · স্টাফ PIN: 0000।`,
+    welcomeSeedReceipt: (shop, city) => `Munim Ji ${shop} (${city})-এর জন্য প্রস্তুত। মালিক PIN: 1234 · স্টাফ PIN: 0000।`,
     welcomeInviteReceipt: (shop, plan, code) =>
-      `${shop}-এর জন্য VoiceMunim প্রস্তুত! প্ল্যান: ${plan} (কোড: ${code})।`,
+      `${shop}-এর জন্য Munim Ji প্রস্তুত! প্ল্যান: ${plan} (কোড: ${code})।`,
     paymentModeLabel: (m) => PAYMENT_MODES.bn[m] || m,
   },
   ta: {
@@ -588,17 +588,17 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     duplicateWrite: (qty, unit, sec) => `${qty} ${unit} இப்போதுதான் ${sec} வினாடிகளுக்கு முன் சேர்க்கப்பட்டது — மீண்டும் சேர்க்கட்டுமா?`,
     insufficientStock: (loc, avail, unit) => `${loc} இல் ${avail} ${unit} மட்டுமே உள்ளன.`,
     stockReceiptFull: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim புதுப்பிப்பு: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · புதிய மொத்தம்: ${total} ${bUnit}. திரும்பப் பெற 5 நிமிடத்தில் UNDO என அனுப்பவும்.`,
+      `Munim Ji புதுப்பிப்பு: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · புதிய மொத்தம்: ${total} ${bUnit}. திரும்பப் பெற 5 நிமிடத்தில் UNDO என அனுப்பவும்.`,
     stockReceiptShort: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim புதுப்பிப்பு: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · புதிய மொத்தம்: ${total} ${bUnit}.`,
+      `Munim Ji புதுப்பிப்பு: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} · ${loc} · புதிய மொத்தம்: ${total} ${bUnit}.`,
     differentBranchesRequired: 'அனுப்பும் மற்றும் பெறும் கிளைகள் வெவ்வேறாக இருக்க வேண்டும்.',
     transferInsufficientHint: (alt, avail, unit) => ` ஆனால் ${alt} இல் ${avail} ${unit} உள்ளன — ${alt} இலிருந்து அனுப்பவா?`,
     transferInsufficient: (src, qty, unit, hint) => `${src} இல் ${qty} ${unit} மட்டுமே உள்ளன.${hint}`,
     transferReceipt: (qty, rUnit, item, src, srcQty, dst, dstQty) =>
-      `VoiceMunim மாற்றம்: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty}).`,
+      `Munim Ji மாற்றம்: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty}).`,
     udhaarReceipt: (party, breakdown, bal) => `கடன் புதுப்பிப்பு | ${party}: ${breakdown}. மீதி நிலுவை: ${fmtInr(bal)}.`,
     whatsappReminder: (party, bal, shop) =>
-      `வணக்கம் ${party}, உங்கள் ${fmtInr(bal)} நிலுவையில் உள்ளது. தயவுசெய்து விரைவில் செலுத்தவும். - ${shop} (VoiceMunim)`,
+      `வணக்கம் ${party}, உங்கள் ${fmtInr(bal)} நிலுவையில் உள்ளது. தயவுசெய்து விரைவில் செலுத்தவும். - ${shop} (Munim Ji)`,
     nothingToUndo: 'திரும்பப் பெற சமீபத்திய பதிவு எதுவும் இல்லை.',
     undoExpired: '5 நிமிடங்கள் கடந்துவிட்டன, தயவுசெய்து கைமுறையாக சரிசெய்யவும்.',
     undoSummary: (qty, unit, sku, loc) => `${qty} ${unit} ${sku} (${loc}) திரும்பப் பெறப்பட்டது`,
@@ -633,9 +633,9 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     inviteWrongContact: (expected) => `இந்த அழைப்புக் குறியீடு ${expected} க்கு மட்டுமே செல்லுபடியாகும்.`,
     excelSummary: (file, skus, stock, sales, parties) =>
       `Excel இறக்குமதி (${file}): ${skus} பொருட்கள், ${stock} இருப்பு, ${sales} விற்பனை, ${parties} கடன் கணக்குகள் சேர்க்கப்பட்டன.`,
-    welcomeSeedReceipt: (shop, city) => `${shop} (${city}) க்காக VoiceMunim தயாராக உள்ளது. உரிமையாளர் PIN: 1234 · ஊழியர் PIN: 0000.`,
+    welcomeSeedReceipt: (shop, city) => `${shop} (${city}) க்காக Munim Ji தயாராக உள்ளது. உரிமையாளர் PIN: 1234 · ஊழியர் PIN: 0000.`,
     welcomeInviteReceipt: (shop, plan, code) =>
-      `${shop} க்காக VoiceMunim தயாராக உள்ளது! திட்டம்: ${plan} (குறியீடு: ${code}).`,
+      `${shop} க்காக Munim Ji தயாராக உள்ளது! திட்டம்: ${plan} (குறியீடு: ${code}).`,
     paymentModeLabel: (m) => PAYMENT_MODES.ta[m] || m,
   },
   en: {
@@ -659,17 +659,17 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     duplicateWrite: (qty, unit, sec) => `${qty} ${unit} was just logged ${sec}s ago — log one more time?`,
     insufficientStock: (loc, avail, unit) => `Only ${avail} ${unit} available at ${loc}.`,
     stockReceiptFull: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim Update: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} at ${loc} · New Total: ${total} ${bUnit}. Reply UNDO within 5 mins to revert.`,
+      `Munim Ji Update: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} at ${loc} · New Total: ${total} ${bUnit}. Reply UNDO within 5 mins to revert.`,
     stockReceiptShort: (sign, dq, rUnit, bAbs, bUnit, item, loc, total) =>
-      `VoiceMunim Update: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} at ${loc} · New Total: ${total} ${bUnit}.`,
+      `Munim Ji Update: ${sign}${dq} ${rUnit} (${sign}${bAbs} ${bUnit}) | ${item} at ${loc} · New Total: ${total} ${bUnit}.`,
     differentBranchesRequired: 'Source and destination branches must be different.',
     transferInsufficientHint: (alt, avail, unit) => ` However, ${alt} has ${avail} ${unit} — transfer from ${alt}?`,
     transferInsufficient: (src, qty, unit, hint) => `Only ${qty} ${unit} remaining at ${src}.${hint}`,
     transferReceipt: (qty, rUnit, item, src, srcQty, dst, dstQty) =>
-      `VoiceMunim Transfer: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty}).`,
+      `Munim Ji Transfer: ${qty} ${rUnit} | ${item} · ${src} (${srcQty}) -> ${dst} (${dstQty}).`,
     udhaarReceipt: (party, breakdown, bal) => `Credit Update | ${party}: ${breakdown}. Remaining Balance: ${fmtInr(bal)}.`,
     whatsappReminder: (party, bal, shop) =>
-      `Hello ${party}, you have a pending payment of ${fmtInr(bal)}. Please settle soon. - ${shop} (VoiceMunim)`,
+      `Hello ${party}, you have a pending payment of ${fmtInr(bal)}. Please settle soon. - ${shop} (Munim Ji)`,
     nothingToUndo: 'No recent entry found to undo.',
     undoExpired: 'More than 5 minutes have passed; please log a manual stock adjustment instead.',
     undoSummary: (qty, unit, sku, loc) => `Reverted ${qty} ${unit} ${sku} (${loc})`,
@@ -704,9 +704,9 @@ export const LEDGER_COPY: Record<AppLang, LedgerCopy> = {
     inviteWrongContact: (expected) => `This invite code is only valid for ${expected}.`,
     excelSummary: (file, skus, stock, sales, parties) =>
       `Excel Import (${file}): ${skus} SKUs, ${stock} stock rows, ${sales} sales, ${parties} credit entries synced to live store.`,
-    welcomeSeedReceipt: (shop, city) => `VoiceMunim ready for ${shop} (${city}). Owner PIN: 1234 · Staff PIN: 0000.`,
+    welcomeSeedReceipt: (shop, city) => `Munim Ji ready for ${shop} (${city}). Owner PIN: 1234 · Staff PIN: 0000.`,
     welcomeInviteReceipt: (shop, plan, code) =>
-      `Welcome to VoiceMunim, ${shop}! Activated with ${plan} plan via invite ${code}.`,
+      `Welcome to Munim Ji, ${shop}! Activated with ${plan} plan via invite ${code}.`,
     paymentModeLabel: (m) => PAYMENT_MODES.en[m] || m,
   },
 };
