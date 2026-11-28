@@ -18,6 +18,7 @@ import {
 import { formatClockTime, formatFriendlyDate } from '../lib/formatters';
 import { UI_COPY, type AppLang } from '../lib/i18n';
 import type { ShopBootstrapDTO } from '../shared/toolsContract';
+import { InlineAnalyticsCard, type InlineAnalyticsPayload } from './InlineAnalyticsCard';
 
 export interface TranscriptActionCard {
   confirmationId?: string;
@@ -35,6 +36,7 @@ export interface TranscriptItem {
   text: string;
   timestamp: string;
   actionCard?: TranscriptActionCard;
+  analyticsCard?: InlineAnalyticsPayload;
 }
 
 interface VoiceCounterViewProps {
@@ -57,6 +59,7 @@ interface VoiceCounterViewProps {
   onUndoTx: (txId: string) => Promise<void>;
   onUndoLatest: () => Promise<void>;
   onOpenPinModal: () => void;
+  onOpenAnalytics: () => void;
 }
 
 const QUICK_PROMPTS = [
@@ -100,6 +103,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
   onUndoTx,
   onUndoLatest,
   onOpenPinModal,
+  onOpenAnalytics,
 }) => {
   const copy = UI_COPY[lang].counter;
   const [inputText, setInputText] = useState('');
@@ -167,18 +171,18 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
       {/* Left / Voice-First Counter & Structured Conversation */}
       <section className="min-w-0 space-y-5 lg:col-span-7">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="min-w-0">
               <h2 className="text-base font-bold text-slate-900 sm:text-lg">{copy.title}</h2>
               <p className="mt-0.5 text-xs text-slate-500">{copy.subtitle}</p>
             </div>
 
-            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+            <div className="flex items-center gap-1 rounded-lg bg-[#FAF9F6] p-1 border border-[#E5E7EB]">
               <button
                 type="button"
                 onClick={() => onChangeVoiceMode('ptt')}
-                className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
                   voiceMode === 'ptt'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -189,7 +193,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeVoiceMode('handsfree')}
-                className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
                   voiceMode === 'handsfree'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -217,7 +221,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
           )}
 
           {/* Centered Animated Saffron Voice Mic Orb */}
-          <div className="mt-4 flex flex-col items-center justify-center rounded-2xl border border-orange-100 bg-gradient-to-b from-orange-50/50 to-[#F8FAFC] px-4 py-6">
+          <div className="mt-4 flex flex-col items-center justify-center rounded-2xl border border-[#E5E7EB] bg-[#FAF9F6] px-4 py-6">
             <div className="relative flex h-36 w-36 items-center justify-center">
               {/* Soft pulse animation when actively listening */}
               {!isShopPaused && orbState === 'listening' && (
@@ -247,7 +251,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                 type="button"
                 disabled={isShopPaused}
                 onClick={onToggleMic}
-                className={`relative flex h-28 w-28 items-center justify-center rounded-full shadow-lg transition-all active:scale-95 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none ${
+                className={`relative flex h-28 w-28 items-center justify-center rounded-full shadow-lg transition-all duration-150 active:scale-[0.96] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none ${
                   isShopPaused
                     ? ''
                     : orbState === 'speaking'
@@ -315,7 +319,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                     type="button"
                     disabled={commandBusy}
                     onClick={() => onSendTextCommand(prompt)}
-                    className="inline-flex min-h-[38px] max-w-full items-center gap-1.5 rounded-xl border border-orange-200 bg-white px-3 py-1.5 text-left text-xs font-semibold text-slate-800 shadow-2xs transition-colors hover:border-[#F97316] hover:bg-orange-50/50 disabled:opacity-50"
+                    className="inline-flex min-h-[38px] max-w-full items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 py-1.5 text-left text-xs font-semibold text-slate-800 shadow-2xs transition-all duration-150 active:scale-[0.98] hover:border-[#F97316] hover:bg-orange-50/50 disabled:opacity-50"
                   >
                     <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
                     <span className="truncate sm:whitespace-normal">{prompt}</span>
@@ -332,12 +336,12 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               placeholder={copy.inputPlaceholder}
-              className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:outline-none"
+              className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:bg-white focus:outline-none"
             />
             <button
               type="submit"
               disabled={commandBusy || !inputText.trim()}
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#F97316] px-3.5 text-sm font-semibold text-white hover:bg-orange-600 disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#F97316] px-3.5 text-sm font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Send className="h-4 w-4" />
               <span className="hidden sm:inline">{commandBusy ? copy.working : copy.send}</span>
@@ -345,8 +349,8 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
           </form>
         </div>
 
-        {/* Counter Conversation: User on Right (light orange), Bot on Left (white), Merged Chunks */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+        {/* Counter Conversation: User on Right (light orange), Bot on Left (white) */}
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Volume2 className="h-4 w-4 text-[#F97316]" />
@@ -356,7 +360,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
               <button
                 type="button"
                 onClick={onUndoLatest}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-semibold text-[#DC2626] hover:bg-red-100 whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-semibold text-[#DC2626] transition-transform active:scale-[0.98] hover:bg-red-100 whitespace-nowrap shrink-0"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 {copy.undoLast} ({latestUndoable.spokenQty} {latestUndoable.unit})
@@ -364,7 +368,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
             )}
           </div>
 
-          <div className="mt-3 max-h-96 space-y-2.5 overflow-y-auto pr-1">
+          <div className="mt-3 max-h-[28rem] space-y-2.5 overflow-y-auto pr-1">
             {transcripts.length === 0 ? (
               <p className="py-7 text-center text-xs text-slate-500">{copy.conversationEmpty}</p>
             ) : (
@@ -386,7 +390,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                           ? 'border-orange-300 bg-orange-50/70'
                           : card.status === 'confirmed'
                           ? 'border-green-200 bg-green-50/60'
-                          : 'border-slate-200 bg-slate-50'
+                          : 'border-[#E5E7EB] bg-[#FAF9F6]'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -412,7 +416,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                               type="button"
                               disabled={confirmationBusy}
                               onClick={() => onConfirmAction(card.confirmationId!)}
-                              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#F97316] px-3 text-xs font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
+                              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#F97316] px-3 text-xs font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600 disabled:opacity-50"
                             >
                               <Check className="h-3.5 w-3.5" />
                               {copy.confirmBtn}
@@ -421,7 +425,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                               type="button"
                               disabled={confirmationBusy}
                               onClick={() => onCancelAction(card.confirmationId!)}
-                              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-slate-700 transition-transform active:scale-[0.98] hover:bg-slate-50 disabled:opacity-50"
                             >
                               <X className="h-3.5 w-3.5" />
                               {copy.cancelBtn}
@@ -433,7 +437,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onUndoTx(card.txId!)}
-                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-red-200 bg-white px-3 text-xs font-semibold text-[#DC2626] hover:bg-red-50"
+                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-red-200 bg-white px-3 text-xs font-semibold text-[#DC2626] transition-transform active:scale-[0.98] hover:bg-red-50"
                           >
                             <RotateCcw className="h-3.5 w-3.5" />
                             {copy.undoBtn}
@@ -444,7 +448,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                           href={buildWhatsappHref(card.whatsappText)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="ml-auto inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-green-300 bg-white px-2.5 text-xs font-semibold text-[#16A34A] hover:bg-green-50"
+                          className="ml-auto inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-green-300 bg-white px-2.5 text-xs font-semibold text-[#16A34A] transition-transform active:scale-[0.98] hover:bg-green-50"
                           aria-label="Share on WhatsApp"
                         >
                           <MessageCircle className="h-3.5 w-3.5" />
@@ -484,13 +488,22 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                 return (
                   <div
                     key={t.id}
-                    className="mr-auto max-w-[85%] rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 shadow-2xs"
+                    className={`mr-auto rounded-2xl rounded-bl-sm border border-[#E5E7EB] bg-white px-3.5 py-2.5 text-sm text-slate-800 shadow-2xs ${
+                      t.analyticsCard ? 'w-full max-w-[94%]' : 'max-w-[85%]'
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-3 text-[11px] text-slate-500">
                       <span className="font-semibold text-slate-700">VoiceMunim</span>
                       <span className="font-mono tabular-nums">{t.timestamp}</span>
                     </div>
                     <p className="mt-1 leading-relaxed break-words">{t.text}</p>
+                    {t.analyticsCard && (
+                      <InlineAnalyticsCard
+                        payload={t.analyticsCard}
+                        lang={lang}
+                        onOpenAnalytics={onOpenAnalytics}
+                      />
+                    )}
                   </div>
                 );
               })
@@ -502,7 +515,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
       {/* Right Column: Plain-Language Weekly Sales + Compact Collapsible Today's Receipts */}
       <aside className="min-w-0 space-y-5 lg:col-span-5">
         {data.user.activeRole === 'owner' && data.salesSummary ? (
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+          <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
             <div className="flex items-baseline justify-between gap-2">
               <h3 className="text-sm font-bold text-slate-900">{copy.thisWeeksSales}</h3>
               <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
@@ -571,7 +584,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
             )}
           </div>
         ) : (
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+          <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
             <div className="flex items-center gap-2 text-slate-900">
               <Lock className="h-4 w-4 text-[#F97316]" />
               <h3 className="text-sm font-bold">{copy.staffLockTitle}</h3>
@@ -580,7 +593,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
             <button
               type="button"
               onClick={onOpenPinModal}
-              className="mt-3 min-h-[40px] rounded-xl border border-[#F97316] px-3.5 text-xs font-semibold text-[#F97316] hover:bg-orange-50"
+              className="mt-3 min-h-[40px] rounded-xl border border-[#F97316] px-3.5 text-xs font-semibold text-[#F97316] transition-transform active:scale-[0.98] hover:bg-orange-50"
             >
               {copy.unlockOwnerPin}
             </button>
@@ -588,11 +601,11 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
         )}
 
         {/* Compact Collapsible Today's Receipts Strip */}
-        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+        <div className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white">
           <button
             type="button"
             onClick={() => setReceiptsOpen((v) => !v)}
-            className="flex min-h-[52px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-slate-50"
+            className="flex min-h-[52px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[#FAF9F6]"
             aria-expanded={receiptsOpen}
           >
             <div className="flex min-w-0 items-center gap-2.5">
@@ -608,18 +621,18 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                 )}
               </div>
             </div>
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#E5E7EB] bg-white text-slate-600">
               {receiptsOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
             </span>
           </button>
 
           {receiptsOpen && (
-            <div className="max-h-80 space-y-2.5 overflow-y-auto border-t border-slate-100 bg-[#F8FAFC] p-4">
+            <div className="max-h-80 space-y-2.5 overflow-y-auto border-t border-slate-100 bg-[#FAF9F6] p-4">
               {todaysReceipts.length === 0 ? (
                 <p className="py-2 text-center text-xs text-slate-500">{copy.noReceiptsYet}</p>
               ) : (
                 todaysReceipts.map((r) => (
-                  <div key={r.id} className="rounded-xl border border-slate-200 bg-white p-3">
+                  <div key={r.id} className="rounded-xl border border-[#E5E7EB] bg-white p-3">
                     <div className="flex items-center justify-between text-[11px] text-slate-500">
                       <span className="font-semibold text-slate-700">{r.recipient}</span>
                       <span className="font-mono tabular-nums">{formatClockTime(r.createdAt)}</span>
@@ -630,7 +643,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                         href={buildWhatsappHref(r.messageText)}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-green-300 bg-white px-3 text-xs font-semibold text-[#16A34A] hover:bg-green-50"
+                        className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-green-300 bg-white px-3 text-xs font-semibold text-[#16A34A] transition-transform active:scale-[0.98] hover:bg-green-50"
                       >
                         <MessageCircle className="h-3.5 w-3.5" />
                         <span>{copy.shareOnWhatsapp}</span>

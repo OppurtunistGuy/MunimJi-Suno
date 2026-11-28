@@ -1482,6 +1482,7 @@ export async function getShopBootstrap(ctx: ExecutionContext, email: string, nam
       name,
       activeRole: ctx.role,
     },
+    availableShops: [],
     locations: sortedLocs.map((l) => ({ id: l.id, name: l.name, isDefault: l.isDefault })),
     skus: skuDTOs,
     parties: shopParties.map((p) => ({
@@ -1493,6 +1494,24 @@ export async function getShopBootstrap(ctx: ExecutionContext, email: string, nam
     })),
     salesSummary,
     cashflowBriefing,
+    analyticsReport: {
+      weeklyTrend: [],
+      paymentModeSplit: {
+        upiInr: salesSummary?.paymentSplit.upiInr ?? 0,
+        cashInr: salesSummary?.paymentSplit.cashInr ?? 0,
+        creditInr: salesSummary?.paymentSplit.creditInr ?? 0,
+        totalInr: salesSummary?.totalSalesInr ?? 0,
+      },
+      topFastMoving: salesSummary?.topMovingSkus ?? [],
+      slowOrDeadStock: [],
+      branchInventoryValues: [],
+      stockHealthCounts: {
+        inStock: 0,
+        low: 0,
+        critical: 0,
+        totalCells: 0,
+      },
+    },
     voiceLogs,
     receiptLogs: recentReceipts.map((r) => ({
       id: r.id,

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  BarChart3,
   History,
   IndianRupee,
   Lock,
@@ -13,12 +14,15 @@ import {
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AdminPinModal } from './components/AdminPinModal';
+import { AnalyticsView } from './components/AnalyticsView';
 import { CashflowView } from './components/CashflowView';
 import { ConfirmationDrawer } from './components/ConfirmationDrawer';
 import { ExcelUploadModal } from './components/ExcelUploadModal';
+import { type InlineAnalyticsKind, type InlineAnalyticsPayload } from './components/InlineAnalyticsCard';
 import { PinModal } from './components/PinModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
+import { ShopLoginGate } from './components/ShopLoginGate';
 import { StockView } from './components/StockView';
 import {
   VoiceCounterView,
@@ -35,10 +39,12 @@ import {
   subscribeAuthState,
 } from './lib/firebase';
 import {
+  activateShopWithInvite,
   buildClientReadback,
   cancelClientAction,
   ClientGuardrailError,
   confirmClientAction,
+  createShopInvite,
   dispatchClientTool,
   enforceRbac,
   executeGeminiToolCallOnClient,
@@ -50,6 +56,7 @@ import {
   saveSheetConnectionInFirestore,
   seedAndLoadAdminState,
   stageClientConfirmation,
+  switchActiveShop,
   switchRoleInFirestore,
   toggleAdminShopStatus,
   toggleRoutineInFirestore,
@@ -70,11 +77,26 @@ import {
   type IvrLogDTO,
   type PendingConfirmationDTO,
   type ShopBootstrapDTO,
+  type ShopInviteDTO,
   type ToolName,
   type UserRole,
 } from './shared/toolsContract';
 
-type TabKey = 'counter' | 'stock' | 'cashflow' | 'logs';
+type TabKey = 'counter' | 'stock' | 'cashflow' | 'analytics' | 'logs';
+
+function inferAnalyticsKindFromTool(
+  toolName: string,
+  current: InlineAnalyticsKind | null
+): InlineAnalyticsKind | null {
+  if (toolName === 'get_sales_summary') return 'sales';
+  if (toolName === 'get_cashflow_briefing') {
+    return current === 'sales' ? 'sales' : 'cashflow';
+  }
+  if (toolName === 'check_stock_all_locations') {
+    return current || 'stock';
+  }
+  return current;
+}
 
 interface ToastMessage {
   id: string;
@@ -148,6 +170,8 @@ export default function App() {
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminShops, setAdminShops] = useState<AdminShopDTO[]>([]);
   const [adminIvrLogs, setAdminIvrLogs] = useState<IvrLogDTO[]>([]);
+  const [adminInvites, setAdminInvites] = useState<ShopInviteDTO[]>([]);
+  const [shopLoginOpen, setShopLoginOpen] = useState(false);
   const [excelModalOpen, setExcelModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmationDTO | null>(null);
@@ -170,6 +194,7 @@ export default function App() {
   const audioPreBufferRef = useRef<string[]>([]);
   const activeUserBubbleIdRef = useRef<string | null>(null);
   const activeBotBubbleIdRef = useRef<string | null>(null);
+  const liveAnalyticsKindRef = useRef<InlineAnalyticsKind | null>(null);
   const clientIdleTimerRef = useRef<number | null>(null);
   const liveReadyRef = useRef(false);
   const liveRunIdRef = useRef(0);
@@ -203,14 +228,26 @@ export default function App() {
   }, []);
 
   const appendTranscript = useCallback(
-    (role: TranscriptItem['role'], text: string, actionCard?: TranscriptActionCard) => {
+    (
+      role: TranscriptItem['role'],
+      text: string,
+      actionCard?: TranscriptActionCard,
+      analyticsCard?: InlineAnalyticsPayload
+    ) => {
       const clean = text.trim();
-      if (!clean && !actionCard) return;
+      if (!clean && !actionCard && !analyticsCard) return;
       activeUserBubbleIdRef.current = null;
       activeBotBubbleIdRef.current = null;
       setTranscripts((prev) => [
         ...prev.slice(-30),
-        { id: crypto.randomUUID(), role, text: clean, timestamp: nowTimeStr(), actionCard },
+        {
+          id: crypto.randomUUID(),
+          role,
+          text: clean,
+          timestamp: nowTimeStr(),
+          actionCard,
+          analyticsCard,
+        },
       ]);
     },
     []
@@ -371,13 +408,15 @@ export default function App() {
     setAdminLoading(true);
     try {
       const curr = bootstrapRef.current;
-      const { shops, ivrLogs } = await seedAndLoadAdminState(
+      const { shops, ivrLogs, invites } = await seedAndLoadAdminState(
         user.uid,
+        curr?.shop.id || 'shop_gupta',
         curr?.shop.name || 'Gupta Kirana & General Store',
         curr?.receiptLogs.length || 0
       );
       setAdminShops(shops);
       setAdminIvrLogs(ivrLogs);
+      setAdminInvites(invites);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to load Admin dashboard', 'error');
     } finally {
@@ -396,6 +435,8 @@ export default function App() {
         setTranscripts([]);
         setAdminUnlocked(false);
         setAdminPinModalOpen(false);
+        setShopLoginOpen(false);
+        setAdminInvites([]);
       }
     });
     return () => unsub();
@@ -424,6 +465,7 @@ export default function App() {
     audioPreBufferRef.current = [];
     activeUserBubbleIdRef.current = null;
     activeBotBubbleIdRef.current = null;
+    liveAnalyticsKindRef.current = null;
     if (clientIdleTimerRef.current) {
       window.clearTimeout(clientIdleTimerRef.current);
       clientIdleTimerRef.current = null;
@@ -470,6 +512,7 @@ export default function App() {
 
       if (lines.length > 0 || toolsTriggered.length > 0 || recordedAudioUrl || durationSeconds >= 2) {
         void recordLiveIvrSession(user.uid, {
+          tenantShopId: currShop?.shop.id || 'shop_gupta',
           shopName: currShop?.shop.name || 'Gupta Kirana & General Store',
           actorRole,
           language,
@@ -582,6 +625,7 @@ export default function App() {
     audioPreBufferRef.current = [];
     activeUserBubbleIdRef.current = null;
     activeBotBubbleIdRef.current = null;
+    liveAnalyticsKindRef.current = null;
     ivrActiveRef.current = false;
     ivrStartMsRef.current = Date.now();
     ivrRoleRef.current = bootstrapRef.current?.user.activeRole || 'owner';
@@ -677,6 +721,30 @@ export default function App() {
             activeBotBubbleIdRef.current = null;
             flushIvrTurn();
           } else if (msg.type === 'turn_complete') {
+            const pendingKind = liveAnalyticsKindRef.current;
+            const targetBotId = activeBotBubbleIdRef.current;
+            const currBootstrap = bootstrapRef.current;
+            if (pendingKind && currBootstrap?.analyticsReport) {
+              const cardPayload: InlineAnalyticsPayload = {
+                kind: pendingKind,
+                analytics: currBootstrap.analyticsReport,
+                cashflow: currBootstrap.cashflowBriefing,
+              };
+              setTranscripts((prev) => {
+                let idx = targetBotId ? prev.findIndex((t) => t.id === targetBotId) : -1;
+                if (idx < 0) {
+                  const revIdx = [...prev]
+                    .reverse()
+                    .findIndex((t) => t.role === 'assistant' && !t.actionCard);
+                  if (revIdx >= 0) idx = prev.length - 1 - revIdx;
+                }
+                if (idx < 0) return prev;
+                const next = [...prev];
+                next[idx] = { ...next[idx], analyticsCard: cardPayload };
+                return next;
+              });
+            }
+            liveAnalyticsKindRef.current = null;
             activeUserBubbleIdRef.current = null;
             activeBotBubbleIdRef.current = null;
             flushIvrTurn();
@@ -711,10 +779,15 @@ export default function App() {
             const toolNameStr = String(msg.name || '');
             if (toolNameStr) {
               ivrToolsRef.current.push(toolNameStr);
+              liveAnalyticsKindRef.current = inferAnalyticsKindFromTool(
+                toolNameStr,
+                liveAnalyticsKindRef.current
+              );
             }
+            const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
             const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
             const execCtx: ClientExecContext = {
-              shopId: user.uid,
+              shopId: currShopId,
               uid: user.uid,
               role: currRole,
               source: 'voice',
@@ -819,9 +892,11 @@ export default function App() {
       ];
 
       let finalReply = '';
+      let inlineKind: InlineAnalyticsKind | null = null;
       for (let step = 0; step < 6; step++) {
         const curr = bootstrapRef.current;
         const currRole: UserRole = curr?.user.activeRole || 'owner';
+        const currShopId = curr?.shop.id || 'shop_gupta';
         const res = await authedFetch('/api/command', {
           method: 'POST',
           body: JSON.stringify({
@@ -854,7 +929,7 @@ export default function App() {
         }
 
         const execCtx: ClientExecContext = {
-          shopId: user.uid,
+          shopId: currShopId,
           uid: user.uid,
           role: currRole,
           source: 'voice',
@@ -863,6 +938,7 @@ export default function App() {
         const responseParts: Array<Record<string, unknown>> = [];
 
         for (const call of calls) {
+          inlineKind = inferAnalyticsKindFromTool(call.name, inlineKind);
           const toolOut = await executeGeminiToolCallOnClient(
             execCtx,
             call.name,
@@ -885,7 +961,16 @@ export default function App() {
       }
 
       if (finalReply) {
-        appendTranscript('assistant', finalReply);
+        const currAfter = bootstrapRef.current;
+        const analyticsCard: InlineAnalyticsPayload | undefined =
+          inlineKind && currAfter?.analyticsReport
+            ? {
+                kind: inlineKind,
+                analytics: currAfter.analyticsReport,
+                cashflow: currAfter.cashflowBriefing,
+              }
+            : undefined;
+        appendTranscript('assistant', finalReply, undefined, analyticsCard);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Command failed';
@@ -901,8 +986,9 @@ export default function App() {
     try {
       setDuplicateWarning(null);
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       const execCtx: ClientExecContext = {
-        shopId: user.uid,
+        shopId: currShopId,
         uid: user.uid,
         role: currRole,
         source: 'ui',
@@ -938,8 +1024,9 @@ export default function App() {
     setConfirmationBusy(true);
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       const execCtx: ClientExecContext = {
-        shopId: user.uid,
+        shopId: currShopId,
         uid: user.uid,
         role: currRole,
         source: 'ui',
@@ -997,8 +1084,9 @@ export default function App() {
     setConfirmationBusy(true);
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       await cancelClientAction(
-        { shopId: user.uid, uid: user.uid, role: currRole, source: 'ui' },
+        { shopId: currShopId, uid: user.uid, role: currRole, source: 'ui' },
         id
       );
       setPendingConfirmation(null);
@@ -1038,8 +1126,9 @@ export default function App() {
     if (!user) return;
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       await dispatchClientTool(
-        { shopId: user.uid, uid: user.uid, role: currRole, source: 'undo' },
+        { shopId: currShopId, uid: user.uid, role: currRole, source: 'undo' },
         'undo_last_action',
         { targetTxId: txId }
       );
@@ -1068,7 +1157,8 @@ export default function App() {
     if (!user) {
       throw new Error('Sign in required');
     }
-    const result = await importExcelDataToFirestore(user.uid, user.uid, payload);
+    const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+    const result = await importExcelDataToFirestore(user.uid, currShopId, payload);
     showToast(result.summaryText, 'success');
     appendTranscript('assistant', result.summaryText, {
       toolName: 'excel_import',
@@ -1085,8 +1175,9 @@ export default function App() {
     if (!user) return;
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       await dispatchClientTool(
-        { shopId: user.uid, uid: user.uid, role: currRole, source: 'whatsapp' },
+        { shopId: currShopId, uid: user.uid, role: currRole, source: 'whatsapp' },
         'undo_last_action',
         { targetTxId: null }
       );
@@ -1106,7 +1197,8 @@ export default function App() {
   const handleToggleRoutine = async (slot: 'morning' | 'evening', enabled: boolean) => {
     if (!user) return;
     try {
-      await toggleRoutineInFirestore(user.uid, slot, enabled);
+      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+      await toggleRoutineInFirestore(user.uid, currShopId, slot, enabled);
       await refreshBootstrap();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to update routine', 'error');
@@ -1117,8 +1209,9 @@ export default function App() {
     if (!user) return;
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       const message = await triggerRoutinePreviewInFirestore(
-        { shopId: user.uid, uid: user.uid, role: currRole, source: 'ui' },
+        { shopId: currShopId, uid: user.uid, role: currRole, source: 'ui' },
         slot
       );
       showToast(message || 'Briefing preview logged.', 'success');
@@ -1176,7 +1269,8 @@ export default function App() {
         },
         true
       );
-      await saveSheetConnectionInFirestore(user.uid, res.sheetId, res.sheetTitle);
+      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+      await saveSheetConnectionInFirestore(user.uid, currShopId, res.sheetId, res.sheetTitle);
       showToast('Created VoiceMunim Google Sheet with Voice_Logs tab.', 'success');
       await refreshBootstrap();
     } catch (err) {
@@ -1190,7 +1284,8 @@ export default function App() {
     if (!user) return;
     setSyncBusy(true);
     try {
-      await saveSheetConnectionInFirestore(user.uid, sheetId, 'Connected Sheet');
+      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+      await saveSheetConnectionInFirestore(user.uid, currShopId, sheetId, 'Connected Sheet');
       showToast('Google Sheet connected.', 'success');
       await refreshBootstrap();
     } catch (err) {
@@ -1213,7 +1308,8 @@ export default function App() {
       if (!sheetId) {
         throw new Error('No Google Sheet connected yet. Create or connect a sheet first.');
       }
-      const rows = await getUnsyncedVoiceLogs(user.uid);
+      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+      const rows = await getUnsyncedVoiceLogs(user.uid, currShopId);
       if (rows.length === 0) {
         showToast('All ledger rows are already synced to Voice_Logs.', 'info');
         return;
@@ -1228,7 +1324,7 @@ export default function App() {
       );
       const syncedIds = Array.isArray(res.appendedTxIds) ? (res.appendedTxIds as string[]) : [];
       if (syncedIds.length > 0) {
-        await markLedgerSyncedInFirestore(user.uid, syncedIds);
+        await markLedgerSyncedInFirestore(user.uid, currShopId, syncedIds);
       }
       showToast(`Appended ${res.appendedCount ?? 0} rows to Voice_Logs.`, 'success');
       await refreshBootstrap();
@@ -1241,7 +1337,7 @@ export default function App() {
 
   if (authLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] text-sm font-medium text-slate-600">
+      <div className="flex min-h-screen items-center justify-center bg-[#FAF9F6] text-sm font-medium text-slate-600">
         Loading VoiceMunim...
       </div>
     );
@@ -1249,55 +1345,60 @@ export default function App() {
 
   if (!user) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] px-4 py-10">
-        <div className="mx-auto flex max-w-md flex-col justify-center pt-8">
-          <div className="flex items-center justify-between">
-            <span className="text-lg font-extrabold tracking-tight text-slate-900">VoiceMunim</span>
+      <div className="min-h-screen bg-[#FAF9F6]">
+        <header className="border-b border-slate-800 bg-[#0F172A] text-white">
+          <div className="mx-auto flex h-14 max-w-md items-center justify-between px-4">
+            <span className="text-base font-extrabold tracking-tight text-white">
+              Voice<span className="text-[#F97316]">Munim</span>
+            </span>
             <PWAInstallButton />
           </div>
+        </header>
+        <div className="px-4 py-8">
+          <div className="mx-auto flex max-w-md flex-col justify-center">
+            <main className="rounded-2xl border border-[#E5E7EB] bg-white p-7 shadow-xs">
+              <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+                Voice Operations &amp; Kirana Ledger Copilot
+              </h1>
+              <p className="mt-2.5 text-sm leading-relaxed text-slate-600">
+                Speak naturally in Hinglish at the counter to check weekly sales, adjust multi-branch
+                stock, settle customer udhaar, and append immutable delta rows to Google Sheets.
+              </p>
 
-          <main className="mt-8 rounded-2xl border border-slate-200 bg-white p-7 shadow-xs">
-            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
-              Voice Operations &amp; Kirana Ledger Copilot
-            </h1>
-            <p className="mt-2.5 text-sm leading-relaxed text-slate-600">
-              Speak naturally in Hinglish at the counter to check weekly sales, adjust multi-branch
-              stock, settle customer udhaar, and append immutable delta rows to Google Sheets.
-            </p>
+              <ul className="mt-5 space-y-2 border-t border-slate-100 pt-4 text-xs text-slate-600">
+                <li>• Zero LLM math — deterministic Firestore balances &amp; WoW splits</li>
+                <li>• 25-second digit-spaced read-back before any inventory write</li>
+                <li>• Owner PIN (<span className="font-mono font-semibold">1234</span>) protection for financial &amp; udhaar tools</li>
+              </ul>
 
-            <ul className="mt-5 space-y-2 border-t border-slate-100 pt-4 text-xs text-slate-600">
-              <li>• Zero LLM math — deterministic Firestore balances &amp; WoW splits</li>
-              <li>• 25-second digit-spaced read-back before any inventory write</li>
-              <li>• Owner PIN (<span className="font-mono font-semibold">1234</span>) protection for financial &amp; udhaar tools</li>
-            </ul>
-
-            <button
-              type="button"
-              disabled={signingIn}
-              onClick={handleGoogleSignIn}
-              className="mt-6 flex min-h-[46px] w-full items-center justify-center gap-3 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 shadow-xs hover:bg-slate-50 disabled:opacity-50"
-            >
-              <svg className="h-5 w-5" viewBox="0 0 48 48" aria-hidden="true">
-                <path
-                  fill="#EA4335"
-                  d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                />
-                <path
-                  fill="#4285F4"
-                  d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                />
-              </svg>
-              <span>{signingIn ? 'Signing in...' : 'Sign in with Google'}</span>
-            </button>
-          </main>
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={handleGoogleSignIn}
+                className="mt-6 flex min-h-[46px] w-full items-center justify-center gap-3 rounded-xl border border-[#E5E7EB] bg-white px-4 text-sm font-semibold text-slate-800 shadow-xs transition-transform active:scale-[0.98] hover:bg-slate-50 disabled:opacity-50"
+              >
+                <svg className="h-5 w-5" viewBox="0 0 48 48" aria-hidden="true">
+                  <path
+                    fill="#EA4335"
+                    d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                  />
+                  <path
+                    fill="#4285F4"
+                    d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                  />
+                </svg>
+                <span>{signingIn ? 'Signing in...' : 'Sign in with Google'}</span>
+              </button>
+            </main>
+          </div>
         </div>
       </div>
     );
@@ -1346,15 +1447,73 @@ export default function App() {
     }
   };
 
+  const handleCreateShopInvite = async (input: {
+    shopName: string;
+    ownerContact: string;
+    planTier: AdminPlanTier;
+  }): Promise<ShopInviteDTO> => {
+    if (!user) throw new Error('Sign in required');
+    const invite = await createShopInvite(user.uid, input);
+    await loadAdminWorkspace();
+    showToast(`Invite ${invite.inviteCode} created for ${invite.shopName}.`, 'success');
+    return invite;
+  };
+
+  const handleActivateInvite = async (input: { inviteCode: string; ownerContact: string }) => {
+    if (!user) return;
+    if (isMicActive) {
+      await stopLiveVoice();
+    }
+    const res = await activateShopWithInvite(user.uid, input);
+    setTranscripts([]);
+    setPendingConfirmation(null);
+    setDuplicateWarning(null);
+    setShopLoginOpen(false);
+    setActiveTab('counter');
+    await refreshBootstrap();
+    showToast(`${res.shopName} activated with isolated shop_id!`, 'success');
+  };
+
+  const handleSwitchShop = async (shopId: string) => {
+    if (!user) return;
+    if (isMicActive) {
+      await stopLiveVoice();
+    }
+    await switchActiveShop(user.uid, shopId);
+    setTranscripts([]);
+    setPendingConfirmation(null);
+    setDuplicateWarning(null);
+    setShopLoginOpen(false);
+    setActiveTab('counter');
+    await refreshBootstrap();
+    showToast('Switched to isolated shop workspace.', 'success');
+  };
+
   if (adminUnlocked) {
     return (
       <AdminDashboard
         shops={adminShops}
         ivrLogs={adminIvrLogs}
+        invites={adminInvites}
         loading={adminLoading}
         onExitAdmin={handleExitAdmin}
         onChangePlan={handleAdminChangePlan}
         onToggleStatus={handleAdminToggleStatus}
+        onCreateInvite={handleCreateShopInvite}
+      />
+    );
+  }
+
+  if (shopLoginOpen && bootstrap) {
+    return (
+      <ShopLoginGate
+        currentShopId={bootstrap.shop.id}
+        availableShops={bootstrap.availableShops}
+        userEmail={bootstrap.user.email}
+        onActivateInvite={handleActivateInvite}
+        onSwitchShop={handleSwitchShop}
+        onBackToShop={() => setShopLoginOpen(false)}
+        onSignOut={() => void signOutUser()}
       />
     );
   }
@@ -1364,13 +1523,14 @@ export default function App() {
     { key: 'counter', label: copy.nav.counter, icon: Mic },
     { key: 'stock', label: copy.nav.stock, icon: Package },
     { key: 'cashflow', label: copy.nav.cashflow, icon: IndianRupee },
+    { key: 'analytics', label: copy.nav.analytics, icon: BarChart3 },
     { key: 'logs', label: copy.nav.logs, icon: History },
   ];
 
   const activeRole = bootstrap?.user.activeRole || 'owner';
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-[#F8FAFC] text-slate-900">
+    <div className="min-h-screen overflow-x-hidden bg-[#FAF9F6] text-slate-900">
       {/* Offline Indicator */}
       {!isOnline && (
         <div className="flex items-center justify-center gap-2 bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white">
@@ -1387,7 +1547,7 @@ export default function App() {
               ? 'border-red-200 bg-red-50 text-[#DC2626]'
               : toast.tone === 'success'
               ? 'border-green-200 bg-green-50 text-[#16A34A]'
-              : 'border-slate-200 bg-white text-slate-800'
+              : 'border-[#E5E7EB] bg-white text-slate-800'
           }`}
           role="status"
         >
@@ -1396,7 +1556,7 @@ export default function App() {
       )}
 
       {/* Desktop Left Sidebar (lg+) */}
-      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:flex lg:w-60 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white lg:p-4">
+      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:flex lg:w-60 lg:flex-col lg:border-r lg:border-[#E5E7EB] lg:bg-white lg:p-4">
         <div className="px-2 pt-1 pb-4">
           <p className="text-base font-extrabold tracking-tight text-[#F97316]">VoiceMunim</p>
           <p className="mt-0.5 truncate text-xs text-slate-500">
@@ -1456,7 +1616,7 @@ export default function App() {
       </aside>
 
       {/* Desktop Top Header Bar (lg+) */}
-      <header className="hidden lg:sticky lg:top-0 lg:z-30 lg:ml-60 lg:flex lg:h-14 lg:items-center lg:justify-between lg:border-b lg:border-slate-200 lg:bg-white/95 lg:px-8 lg:backdrop-blur-xs">
+      <header className="hidden lg:sticky lg:top-0 lg:z-30 lg:ml-60 lg:flex lg:h-14 lg:items-center lg:justify-between lg:border-b lg:border-[#E5E7EB] lg:bg-white lg:px-8">
         <div className="flex min-w-0 items-center gap-2 text-xs text-slate-500">
           <span className="truncate font-semibold text-slate-900">
             {bootstrap?.shop.name || 'Gupta Kirana & General Store'}
@@ -1519,7 +1679,7 @@ export default function App() {
       </header>
 
       {/* Mobile Compact Header (<lg, Store Name + Language Toggle + Owner Badge + Settings Gear) */}
-      <header className="sticky top-0 z-30 flex h-12 items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 backdrop-blur-xs lg:hidden">
+      <header className="sticky top-0 z-30 flex h-12 items-center justify-between gap-2 border-b border-[#E5E7EB] bg-white px-3 lg:hidden">
         <div className="min-w-0 flex-1">
           <span className="block truncate text-sm font-extrabold text-slate-900">
             {bootstrap?.shop.name || 'VoiceMunim'}
@@ -1617,6 +1777,7 @@ export default function App() {
                 onUndoTx={handleUndoTx}
                 onUndoLatest={handleUndoLatest}
                 onOpenPinModal={() => setPinModalOpen(true)}
+                onOpenAnalytics={() => setActiveTab('analytics')}
               />
             )}
 
@@ -1640,6 +1801,14 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'analytics' && (
+              <AnalyticsView
+                data={bootstrap}
+                lang={lang}
+                onOpenPinModal={() => setPinModalOpen(true)}
+              />
+            )}
+
             {activeTab === 'logs' && (
               <VoiceLogsView
                 data={bootstrap}
@@ -1654,7 +1823,7 @@ export default function App() {
 
       {/* Mobile Bottom Thumb Tab Bar (<lg, 60px height) */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-30 grid h-[60px] grid-cols-4 border-t border-slate-200 bg-white lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 grid h-[60px] grid-cols-5 border-t border-[#E5E7EB] bg-white lg:hidden"
         aria-label="Primary navigation"
       >
         {navItems.map((item) => {
@@ -1665,12 +1834,12 @@ export default function App() {
               key={item.key}
               type="button"
               onClick={() => setActiveTab(item.key)}
-              className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${
+              className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold ${
                 active ? 'text-[#F97316]' : 'text-slate-500'
               }`}
             >
               <Icon className={`h-4 w-4 ${active ? 'text-[#F97316]' : 'text-slate-400'}`} />
-              <span className="max-w-full truncate px-1">{item.label}</span>
+              <span className="max-w-full truncate px-0.5">{item.label}</span>
             </button>
           );
         })}
@@ -1701,7 +1870,7 @@ export default function App() {
         onImport={handleImportExcel}
       />
 
-      {/* Settings Modal (Excel Upload + Google Sheets Setup + Account + Admin) */}
+      {/* Settings Modal (Excel Upload + Google Sheets Setup + Switch Shop + Account + Admin) */}
       <SettingsModal
         open={settingsModalOpen}
         lang={lang}
@@ -1713,6 +1882,7 @@ export default function App() {
         onOpenExcelModal={() => setExcelModalOpen(true)}
         onOpenPinModal={() => setPinModalOpen(true)}
         onOpenAdminPin={() => setAdminPinModalOpen(true)}
+        onOpenShopLogin={() => setShopLoginOpen(true)}
         onSignOut={() => void signOutUser()}
         onRefreshGoogleToken={handleRefreshGoogleToken}
         onCreateGoogleSheet={handleCreateGoogleSheet}

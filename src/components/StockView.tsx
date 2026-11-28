@@ -132,7 +132,7 @@ export const StockView: React.FC<StockViewProps> = ({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+      <div className="flex flex-col gap-3 rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
         <div className="min-w-0">
           <h2 className="text-base font-bold text-slate-900 sm:text-lg">{copy.title}</h2>
           <p className="mt-0.5 truncate text-xs text-slate-500">
@@ -148,7 +148,7 @@ export const StockView: React.FC<StockViewProps> = ({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={copy.searchPlaceholder}
-              className="min-h-[40px] w-full rounded-xl border border-slate-300 bg-white pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:outline-none"
+              className="min-h-[40px] w-full rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:bg-white focus:outline-none"
             />
           </div>
           <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
@@ -175,13 +175,13 @@ export const StockView: React.FC<StockViewProps> = ({
       </div>
 
       {filteredSkus.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-10 text-center text-sm text-slate-500">
           {copy.emptyState}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {filteredSkus.map((sku) => (
-            <article key={sku.id} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+            <article key={sku.id} className="min-w-0 rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="truncate text-base font-bold text-slate-900">{sku.canonicalName}</h3>
@@ -224,7 +224,7 @@ export const StockView: React.FC<StockViewProps> = ({
                 <button
                   type="button"
                   onClick={() => openAdjust(sku)}
-                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-xs font-semibold text-slate-800 transition-transform active:scale-[0.98] hover:bg-slate-50"
                 >
                   <Plus className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
                   <span className="truncate">{copy.adjustBtn}</span>
@@ -232,7 +232,7 @@ export const StockView: React.FC<StockViewProps> = ({
                 <button
                   type="button"
                   onClick={() => openTransfer(sku)}
-                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-xs font-semibold text-slate-800 transition-transform active:scale-[0.98] hover:bg-slate-50"
                 >
                   <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
                   <span className="truncate">{copy.transferBtn}</span>
@@ -245,10 +245,10 @@ export const StockView: React.FC<StockViewProps> = ({
 
       {/* Adjust Stock Modal */}
       {adjustTarget && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45 p-4">
           <form
             onSubmit={submitAdjust}
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+            className="w-full max-w-md rounded-2xl border border-[#E5E7EB] bg-white p-6 shadow-xl"
           >
             <h3 className="text-base font-bold text-slate-900">
               {copy.adjustBtn} · {adjustTarget.canonicalName}
@@ -349,10 +349,10 @@ export const StockView: React.FC<StockViewProps> = ({
 
       {/* Transfer Stock Modal */}
       {transferTarget && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45 p-4">
           <form
             onSubmit={submitTransfer}
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+            className="w-full max-w-md rounded-2xl border border-[#E5E7EB] bg-white p-6 shadow-xl"
           >
             <h3 className="text-base font-bold text-slate-900">
               {copy.transferBtn} · {transferTarget.canonicalName}

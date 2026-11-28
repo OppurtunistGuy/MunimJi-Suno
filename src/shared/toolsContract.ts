@@ -366,6 +366,76 @@ export const ADMIN_PLAN_CONFIG: Record<
   },
 };
 
+export type InviteStatus = 'pending' | 'used' | 'expired';
+
+export interface ShopInviteDTO {
+  id: string;
+  inviteCode: string;
+  shopName: string;
+  ownerContact: string;
+  planTier: AdminPlanTier;
+  planPriceInr: number;
+  voiceMinutesLimit: number;
+  status: InviteStatus;
+  activatedShopId: string | null;
+  expiresAtMs: number;
+  createdAt: string;
+}
+
+export interface StoreOptionDTO {
+  shopId: string;
+  name: string;
+  city: string;
+  planTier: AdminPlanTier;
+  status: AdminShopStatus;
+  isSeeded: boolean;
+}
+
+export interface WeeklySalesPointDTO {
+  weekLabel: string;
+  totalSalesInr: number;
+  cashInr: number;
+  upiInr: number;
+  creditInr: number;
+}
+
+export interface AnalyticsReportDTO {
+  weeklyTrend: WeeklySalesPointDTO[];
+  paymentModeSplit: {
+    upiInr: number;
+    cashInr: number;
+    creditInr: number;
+    totalInr: number;
+  };
+  topFastMoving: Array<{
+    skuId: string;
+    canonicalName: string;
+    unitsSold: number;
+    unitLabel: string;
+    revenueInr: number;
+  }>;
+  slowOrDeadStock: Array<{
+    skuId: string;
+    canonicalName: string;
+    totalBaseQty: number;
+    baseUnit: string;
+    reason: 'zero_sales' | 'low_stock' | 'critical_stock';
+  }>;
+  branchInventoryValues: Array<{
+    locationId: string;
+    locationName: string;
+    totalValueInr: number;
+    totalUnits: number;
+    skuCount: number;
+  }>;
+  stockHealthCounts: {
+    inStock: number;
+    low: number;
+    critical: number;
+    totalCells: number;
+  };
+}
+
 export interface AdminShopDTO {
   id: string;
   tenantShopId: string;
@@ -404,6 +474,7 @@ export interface ShopBootstrapDTO {
   shop: {
     id: string;
     name: string;
+    city?: string;
     ownerPhone: string;
     sheetId: string | null;
     sheetTitle: string | null;
@@ -419,11 +490,13 @@ export interface ShopBootstrapDTO {
     name: string;
     activeRole: UserRole;
   };
+  availableShops: StoreOptionDTO[];
   locations: LocationDTO[];
   skus: StockSkuDTO[];
   parties: PartyDTO[];
   salesSummary: SalesSummaryDTO | null;
   cashflowBriefing: CashflowBriefingDTO | null;
+  analyticsReport: AnalyticsReportDTO;
   voiceLogs: VoiceLogRowDTO[];
   receiptLogs: ReceiptLogDTO[];
   pendingConfirmation: PendingConfirmationDTO | null;

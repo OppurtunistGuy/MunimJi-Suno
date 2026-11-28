@@ -2,12 +2,13 @@
   "entities": {
     "Shop": {
       "title": "Shop",
-      "description": "Root kirana store profile, RBAC role state, Google Sheet linkage, and routine preferences.",
+      "description": "Account-level kirana workspace profile, active isolated shop_id pointer, RBAC role state, and routine preferences.",
       "type": "object",
       "properties": {
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "activeShopId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "ownerPhone": { "type": "string", "minLength": 5, "maxLength": 24 },
         "activeRole": { "type": "string", "enum": ["owner", "staff"] },
@@ -26,6 +27,7 @@
         "ownerUid",
         "email",
         "ownerName",
+        "activeShopId",
         "name",
         "ownerPhone",
         "activeRole",
@@ -39,24 +41,57 @@
         "updatedAt"
       ]
     },
+    "Store": {
+      "title": "Store",
+      "description": "Isolated tenant kirana store scoped strictly by shop_id.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ownerPhone": { "type": "string", "minLength": 5, "maxLength": 80 },
+        "sheetId": { "type": "string", "maxLength": 200 },
+        "sheetTitle": { "type": "string", "maxLength": 200 },
+        "morningRoutineEnabled": { "type": "boolean" },
+        "eveningRoutineEnabled": { "type": "boolean" },
+        "isSeeded": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "shop_id",
+        "name",
+        "city",
+        "ownerPhone",
+        "morningRoutineEnabled",
+        "eveningRoutineEnabled",
+        "isSeeded",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "Location": {
       "title": "Location",
       "description": "Branch or storage location belonging to a shop (Main Store, Godown, Branch 2).",
       "type": "object",
       "properties": {
-        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "name": { "type": "string", "minLength": 1, "maxLength": 80 },
         "isDefault": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["shopId", "name", "isDefault", "createdAt"]
+      "required": ["ownerUid", "shop_id", "name", "isDefault", "createdAt"]
     },
     "Sku": {
       "title": "Sku",
-      "description": "Catalog SKU with Hinglish aliases, base unit, and deterministic unit conversion multipliers.",
+      "description": "Catalog SKU scoped by shop_id with Hinglish aliases, base unit, and deterministic multipliers.",
       "type": "object",
       "properties": {
-        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "canonicalName": { "type": "string", "minLength": 1, "maxLength": 150 },
         "aliases": { "type": "array", "description": "Bounded list (<=10) of Hinglish aliases." },
         "baseUnit": { "type": "string", "minLength": 1, "maxLength": 40 },
@@ -65,41 +100,44 @@
         "unitPriceInr": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["shopId", "canonicalName", "aliases", "baseUnit", "unitMultipliers", "lowStockThreshold", "createdAt"]
+      "required": ["ownerUid", "shop_id", "canonicalName", "aliases", "baseUnit", "unitMultipliers", "lowStockThreshold", "createdAt"]
     },
     "StockBalance": {
       "title": "StockBalance",
-      "description": "Current deterministic base-unit balance for one SKU at one location.",
+      "description": "Current deterministic base-unit balance for one SKU at one location scoped by shop_id.",
       "type": "object",
       "properties": {
-        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "skuId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "locationId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "baseQty": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["shopId", "skuId", "locationId", "baseQty", "updatedAt"]
+      "required": ["ownerUid", "shop_id", "skuId", "locationId", "baseQty", "updatedAt"]
     },
     "Party": {
       "title": "Party",
-      "description": "Customer or supplier udhaar party profile.",
+      "description": "Customer or supplier udhaar party profile scoped by shop_id.",
       "type": "object",
       "properties": {
-        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "partyType": { "type": "string", "enum": ["customer", "supplier"] },
         "phone": { "type": "string", "maxLength": 24 },
         "currentBalanceInr": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["shopId", "name", "partyType", "currentBalanceInr", "createdAt"]
+      "required": ["ownerUid", "shop_id", "name", "partyType", "currentBalanceInr", "createdAt"]
     },
     "InventoryLedgerEntry": {
       "title": "InventoryLedgerEntry",
-      "description": "Append-only immutable inventory mutation row synced to Voice_Logs.",
+      "description": "Append-only immutable inventory mutation row scoped by shop_id.",
       "type": "object",
       "properties": {
-        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "skuId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "skuName": { "type": "string", "minLength": 1, "maxLength": 150 },
         "locationId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -119,7 +157,8 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "shopId",
+        "ownerUid",
+        "shop_id",
         "skuId",
         "skuName",
         "locationId",
@@ -139,10 +178,11 @@
     },
     "SalesLedgerEntry": {
       "title": "SalesLedgerEntry",
-      "description": "Deterministic sales transaction for weekly/monthly analytics and Cash vs UPI split.",
+      "description": "Deterministic sales transaction scoped by shop_id for 4-week trends and payment split.",
       "type": "object",
       "properties": {
-        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "skuId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "qtyBase": { "type": "number" },
         "totalAmountInr": { "type": "number" },
@@ -150,14 +190,15 @@
         "soldAtMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["shopId", "skuId", "qtyBase", "totalAmountInr", "paymentMode", "soldAtMs", "createdAt"]
+      "required": ["ownerUid", "shop_id", "skuId", "qtyBase", "totalAmountInr", "paymentMode", "soldAtMs", "createdAt"]
     },
     "CashflowLedgerEntry": {
       "title": "CashflowLedgerEntry",
-      "description": "Append-only cashflow, udhaar receivable, payable, and split-settlement line.",
+      "description": "Append-only cashflow, udhaar receivable, payable, and split-settlement line scoped by shop_id.",
       "type": "object",
       "properties": {
-        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "partyId": { "type": "string", "maxLength": 128 },
         "partyName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "entryType": { "type": "string", "enum": ["receivable", "payable", "payment_received", "new_credit_given", "payable_paid"] },
@@ -172,7 +213,8 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "shopId",
+        "ownerUid",
+        "shop_id",
         "partyName",
         "entryType",
         "category",
@@ -187,7 +229,8 @@
       "description": "25-second TTL confirmation envelope staged prior to any stock, udhaar, or reminder commit.",
       "type": "object",
       "properties": {
-        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "toolName": { "type": "string", "minLength": 1, "maxLength": 60 },
         "summaryHinglish": { "type": "string", "minLength": 1, "maxLength": 300 },
@@ -199,7 +242,8 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "shopId",
+        "ownerUid",
+        "shop_id",
         "actorUid",
         "toolName",
         "summaryHinglish",
@@ -213,10 +257,11 @@
     },
     "ReceiptLog": {
       "title": "ReceiptLog",
-      "description": "WhatsApp 1-line receipt previews and daily cashflow routine briefing logs.",
+      "description": "WhatsApp 1-line receipt previews and daily cashflow routine briefing logs scoped by shop_id.",
       "type": "object",
       "properties": {
-        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "channel": { "type": "string", "minLength": 1, "maxLength": 40 },
         "recipient": { "type": "string", "minLength": 1, "maxLength": 120 },
         "messageText": { "type": "string", "minLength": 1, "maxLength": 400 },
@@ -224,7 +269,39 @@
         "createdAtMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["shopId", "channel", "recipient", "messageText", "createdAtMs", "createdAt"]
+      "required": ["ownerUid", "shop_id", "channel", "recipient", "messageText", "createdAtMs", "createdAt"]
+    },
+    "ShopInvite": {
+      "title": "ShopInvite",
+      "description": "Single-use 48-hour onboarding invitation code tied to owner phone/email and plan tier.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "inviteCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerContact": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "planTier": { "type": "string", "enum": ["trial", "starter", "pro"] },
+        "planPriceInr": { "type": "number" },
+        "voiceMinutesLimit": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "used", "expired"] },
+        "activatedShopId": { "type": "string", "maxLength": 128 },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "inviteCode",
+        "shopName",
+        "ownerContact",
+        "planTier",
+        "planPriceInr",
+        "voiceMinutesLimit",
+        "status",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     },
     "AdminShop": {
       "title": "AdminShop",
@@ -267,7 +344,7 @@
     },
     "IvrLog": {
       "title": "IvrLog",
-      "description": "Immutable IVR voice session log with transcript turns, triggered tools, guardrail classification, and optional WebM/Opus audio clip.",
+      "description": "Immutable IVR voice session log scoped by tenantShopId (shop_id) with transcript, tools, guardrail status, and audio.",
       "type": "object",
       "properties": {
         "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -301,53 +378,61 @@
     }
   },
   "firestore": {
-    "/shops/{shopId}": {
+    "/shops/{accountUid}": {
       "schema": { "$ref": "#/entities/Shop" },
-      "description": "Owner-isolated kirana shop configuration and active counter role."
+      "description": "Owner-isolated workspace configuration, activeShopId pointer, and active counter role."
     },
-    "/shops/{shopId}/locations/{locationId}": {
+    "/shops/{accountUid}/stores/{shopId}": {
+      "schema": { "$ref": "#/entities/Store" },
+      "description": "Isolated tenant shop profiles keyed by shop_id."
+    },
+    "/shops/{accountUid}/stores/{shopId}/locations/{locationId}": {
       "schema": { "$ref": "#/entities/Location" },
-      "description": "Shop branch locations (Main Store, Godown, Branch 2)."
+      "description": "Shop branch locations (Main Store, Godown, Branch 2) scoped by shop_id."
     },
-    "/shops/{shopId}/skus/{skuId}": {
+    "/shops/{accountUid}/stores/{shopId}/skus/{skuId}": {
       "schema": { "$ref": "#/entities/Sku" },
-      "description": "Catalog SKUs with unit multipliers and low-stock thresholds."
+      "description": "Catalog SKUs scoped by shop_id."
     },
-    "/shops/{shopId}/stock_balances/{balanceId}": {
+    "/shops/{accountUid}/stores/{shopId}/stock_balances/{balanceId}": {
       "schema": { "$ref": "#/entities/StockBalance" },
-      "description": "Live stock balance per SKU and branch location."
+      "description": "Live stock balance per SKU and branch location scoped by shop_id."
     },
-    "/shops/{shopId}/parties/{partyId}": {
+    "/shops/{accountUid}/stores/{shopId}/parties/{partyId}": {
       "schema": { "$ref": "#/entities/Party" },
-      "description": "Udhaar parties and current receivable balances."
+      "description": "Udhaar parties scoped by shop_id."
     },
-    "/shops/{shopId}/inventory_ledger/{txId}": {
+    "/shops/{accountUid}/stores/{shopId}/inventory_ledger/{txId}": {
       "schema": { "$ref": "#/entities/InventoryLedgerEntry" },
-      "description": "Append-only stock mutation ledger and Google Sheets Voice_Logs sync status."
+      "description": "Append-only stock mutation ledger scoped by shop_id."
     },
-    "/shops/{shopId}/sales_ledger/{saleId}": {
+    "/shops/{accountUid}/stores/{shopId}/sales_ledger/{saleId}": {
       "schema": { "$ref": "#/entities/SalesLedgerEntry" },
-      "description": "Deterministic sales ledger rows."
+      "description": "Deterministic sales ledger rows scoped by shop_id."
     },
-    "/shops/{shopId}/cashflow_ledger/{entryId}": {
+    "/shops/{accountUid}/stores/{shopId}/cashflow_ledger/{entryId}": {
       "schema": { "$ref": "#/entities/CashflowLedgerEntry" },
-      "description": "Receivables, payables, and split-payment settlements."
+      "description": "Receivables, payables, and split-payment settlements scoped by shop_id."
     },
-    "/shops/{shopId}/pending_confirmations/{confId}": {
+    "/shops/{accountUid}/stores/{shopId}/pending_confirmations/{confId}": {
       "schema": { "$ref": "#/entities/PendingConfirmation" },
-      "description": "25-second read-back confirmation staging records."
+      "description": "25-second read-back confirmation staging records scoped by shop_id."
     },
-    "/shops/{shopId}/receipt_logs/{logId}": {
+    "/shops/{accountUid}/stores/{shopId}/receipt_logs/{logId}": {
       "schema": { "$ref": "#/entities/ReceiptLog" },
-      "description": "WhatsApp receipt previews and routine briefings."
+      "description": "WhatsApp receipt previews and routine briefings scoped by shop_id."
     },
-    "/shops/{shopId}/admin_shops/{tenantId}": {
+    "/shops/{accountUid}/shop_invitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/ShopInvite" },
+      "description": "Single-use 48-hour onboarding invite codes created in Admin Panel."
+    },
+    "/shops/{accountUid}/admin_shops/{tenantId}": {
       "schema": { "$ref": "#/entities/AdminShop" },
       "description": "Admin Panel store roster, plan tiers, monthly usage metrics, and Active/Paused state."
     },
-    "/shops/{shopId}/ivr_logs/{logId}": {
+    "/shops/{accountUid}/ivr_logs/{logId}": {
       "schema": { "$ref": "#/entities/IvrLog" },
-      "description": "Recorded live voice sessions and seeded multilingual IVR audit logs."
+      "description": "Recorded live voice sessions and seeded multilingual IVR audit logs scoped by tenantShopId."
     }
   }
 }

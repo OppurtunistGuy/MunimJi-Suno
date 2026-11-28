@@ -83,7 +83,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
     <div className="space-y-5">
       {/* Top KPI Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
           <p className="text-xs font-semibold text-slate-500">{copy.overdueTitle}</p>
           <p className="mt-2 font-mono text-3xl font-bold text-[#16A34A] tabular-nums">
             ₹{briefing.totalOverdueReceivablesInr.toLocaleString('en-IN')}
@@ -93,7 +93,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
           <p className="text-xs font-semibold text-slate-500">{copy.upcomingTitle}</p>
           <p className="mt-2 font-mono text-3xl font-bold text-[#DC2626] tabular-nums">
             ₹{briefing.totalUpcomingPayablesInr.toLocaleString('en-IN')}
@@ -106,7 +106,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
 
       {/* Receivables & Payables Grid */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+        <section className="min-w-0 rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-base font-bold text-slate-900">{copy.partiesTitle}</h3>
             <span className="text-xs text-slate-500">{copy.partiesSub}</span>
@@ -177,7 +177,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
         </section>
 
         <section className="min-w-0 space-y-5">
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+          <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
             <div className="flex items-center gap-2">
               <Wallet className="h-4 w-4 text-[#DC2626]" />
               <h3 className="text-base font-bold text-slate-900">{copy.payablesTitle}</h3>
@@ -200,13 +200,13 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
           </div>
 
           {/* 9:30 AM & 9:00 PM Proactive Routine Toggles */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+          <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
             <div className="flex items-center gap-2">
               <BellRing className="h-4 w-4 text-[#F97316]" />
               <h3 className="text-base font-bold text-slate-900">{copy.routinesTitle}</h3>
             </div>
             <div className="mt-3 space-y-3">
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E7EB] p-3">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-slate-900">9:30 AM Morning Briefing</p>
                   <p className="text-xs text-slate-500">Overdue udhaar &amp; today&apos;s urgent payables</p>
@@ -266,10 +266,10 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
 
       {/* Part Payment Settlement Modal */}
       {settleParty && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45 p-4">
           <form
             onSubmit={submitPartPayment}
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+            className="w-full max-w-md rounded-2xl border border-[#E5E7EB] bg-white p-6 shadow-xl"
           >
             <h3 className="text-base font-bold text-slate-900">
               {copy.partPaymentBtn} · {settleParty.name}

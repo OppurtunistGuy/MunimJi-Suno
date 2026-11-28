@@ -25,17 +25,22 @@ import {
   type AdminPlanTier,
   type AdminShopDTO,
   type AdminShopStatus,
+  type AnalyticsReportDTO,
   type CashflowBriefingDTO,
   type ErrorCode,
+  type InviteStatus,
   type IvrGuardrailStatus,
   type IvrLogDTO,
   type PendingConfirmationDTO,
   type SalesSummaryDTO,
   type ShopBootstrapDTO,
+  type ShopInviteDTO,
   type StockSkuDTO,
+  type StoreOptionDTO,
   type ToolName,
   type UserRole,
   type VoiceLogRowDTO,
+  type WeeklySalesPointDTO,
 } from '../shared/toolsContract';
 import { firestore, handleFirestoreError, OperationType } from './firebase';
 
@@ -186,7 +191,462 @@ function enforceConfirmationWindow(confirmation: {
   }
 }
 
-export async function ensureShopSeeded(user: User): Promise<void> {
+function storeDocRef(accountUid: string, shopId: string) {
+  return doc(firestore, 'shops', accountUid, 'stores', shopId);
+}
+
+function storeSubdocRef(accountUid: string, shopId: string, sub: string, docId: string) {
+  return doc(firestore, 'shops', accountUid, 'stores', shopId, sub, docId);
+}
+
+async function listAccountSubcollection<T extends Record<string, unknown>>(
+  accountUid: string,
+  sub: 'stores' | 'shop_invitations' | 'admin_shops' | 'ivr_logs'
+): Promise<Array<T & { id: string }>> {
+  const path = `shops/${accountUid}/${sub}`;
+  const filterField = sub === 'stores' || sub === 'shop_invitations' ? 'ownerUid' : 'shopId';
+  try {
+    const colRef = collection(firestore, 'shops', accountUid, sub);
+    const q = query(colRef, where(filterField, '==', accountUid));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as T) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+async function listStoreSubcollection<T extends Record<string, unknown>>(
+  accountUid: string,
+  shopId: string,
+  sub: string
+): Promise<Array<T & { id: string }>> {
+  const path = `shops/${accountUid}/stores/${shopId}/${sub}`;
+  try {
+    const colRef = collection(firestore, 'shops', accountUid, 'stores', shopId, sub);
+    const q = query(colRef, where('ownerUid', '==', accountUid), where('shop_id', '==', shopId));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as T) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+interface SeedStoreBlueprint {
+  shopId: string;
+  name: string;
+  city: string;
+  ownerPhone: string;
+  planTier: AdminPlanTier;
+  skus: Array<{
+    id: string;
+    canonicalName: string;
+    aliases: string[];
+    baseUnit: string;
+    unitMultipliers: Record<string, number>;
+    lowStockThreshold: number;
+    unitPriceInr: number;
+    balances: [number, number, number]; // [Main Store, Godown, Branch 2]
+  }>;
+  parties: Array<{
+    id: string;
+    name: string;
+    partyType: 'customer' | 'supplier';
+    phone: string;
+    currentBalanceInr: number;
+    dueOffsetDays: number;
+  }>;
+  payables: Array<{
+    partyName: string;
+    category: string;
+    amountInr: number;
+    dueOffsetDays: number;
+  }>;
+  weeklySalesMultiplier: number;
+}
+
+function buildSeedStoreBlueprints(): SeedStoreBlueprint[] {
+  return [
+    {
+      shopId: 'shop_gupta',
+      name: 'Gupta Kirana & General Store',
+      city: 'Pune, MH',
+      ownerPhone: '+919876543210',
+      planTier: 'pro',
+      weeklySalesMultiplier: 1,
+      skus: [
+        {
+          id: 'gupta_sku_fortune',
+          canonicalName: 'Fortune Sunlite Refined Oil 1L',
+          aliases: ['fortune oil', 'peela tel', 'fortune 1L', 'sarso peela tel'],
+          baseUnit: 'pouch',
+          unitMultipliers: { carton: 12, peti: 12 },
+          lowStockThreshold: 24,
+          unitPriceInr: 140,
+          balances: [36, 264, 18],
+        },
+        {
+          id: 'gupta_sku_atta',
+          canonicalName: 'Aashirvaad Atta 10kg',
+          aliases: ['atta', 'aashirvaad atta', 'gehu atta', 'chakki atta'],
+          baseUnit: 'bag',
+          unitMultipliers: { bag: 1, katta: 1 },
+          lowStockThreshold: 10,
+          unitPriceInr: 420,
+          balances: [14, 50, 3],
+        },
+        {
+          id: 'gupta_sku_parle',
+          canonicalName: 'Parle-G Gold 100g',
+          aliases: ['chhota parle', 'chhota parle-g', 'parle g', '5 wala parle'],
+          baseUnit: 'pack',
+          unitMultipliers: { peti: 48, carton: 24 },
+          lowStockThreshold: 48,
+          unitPriceInr: 10,
+          balances: [96, 144, 24],
+        },
+        {
+          id: 'gupta_sku_salt',
+          canonicalName: 'Tata Salt 1kg',
+          aliases: ['namak', 'tata namak', 'salt'],
+          baseUnit: 'pack',
+          unitMultipliers: { bag: 25, peti: 50 },
+          lowStockThreshold: 20,
+          unitPriceInr: 28,
+          balances: [45, 100, 12],
+        },
+        {
+          id: 'gupta_sku_basmati',
+          canonicalName: 'India Gate Basmati Rice 5kg',
+          aliases: ['basmati', 'chawal', 'india gate rice'],
+          baseUnit: 'bag',
+          unitMultipliers: { katta: 5 },
+          lowStockThreshold: 8,
+          unitPriceInr: 540,
+          balances: [12, 30, 6],
+        },
+      ],
+      parties: [
+        { id: 'gupta_p_sharma_traders', name: 'Sharma Traders', partyType: 'customer', phone: '+919800000001', currentBalanceInr: 15000, dueOffsetDays: -5 },
+        { id: 'gupta_p_sharma_kirana', name: 'Sharma Kirana', partyType: 'customer', phone: '+919800000002', currentBalanceInr: 6500, dueOffsetDays: -3 },
+        { id: 'gupta_p_rakesh', name: 'Rakesh Sharma', partyType: 'customer', phone: '+919800000003', currentBalanceInr: 3200, dueOffsetDays: 0 },
+        { id: 'gupta_p_verma', name: 'Verma Provision', partyType: 'customer', phone: '+919800000004', currentBalanceInr: 4800, dueOffsetDays: -3 },
+      ],
+      payables: [
+        { partyName: 'Shop Rent - Main Store', category: 'rent', amountInr: 18000, dueOffsetDays: 1 },
+        { partyName: 'BESCOM Electricity Bill', category: 'electricity', amountInr: 3400, dueOffsetDays: 1 },
+      ],
+    },
+    {
+      shopId: 'shop_patil',
+      name: 'Patil Kirana & General',
+      city: 'Kolhapur, MH',
+      ownerPhone: '+919822110044',
+      planTier: 'starter',
+      weeklySalesMultiplier: 0.78,
+      skus: [
+        {
+          id: 'patil_sku_milk',
+          canonicalName: 'Amul Taaza Milk 1L',
+          aliases: ['milk', 'doodh', 'amul doodh', 'taaza'],
+          baseUnit: 'pack',
+          unitMultipliers: { crate: 12, carton: 12 },
+          lowStockThreshold: 20,
+          unitPriceInr: 68,
+          balances: [40, 80, 15],
+        },
+        {
+          id: 'patil_sku_saffola',
+          canonicalName: 'Saffola Gold Oil 1L',
+          aliases: ['saffola', 'saffola oil', 'tel', 'gold oil'],
+          baseUnit: 'pouch',
+          unitMultipliers: { carton: 12, peti: 12 },
+          lowStockThreshold: 18,
+          unitPriceInr: 175,
+          balances: [28, 120, 20],
+        },
+        {
+          id: 'patil_sku_tea',
+          canonicalName: 'Wagh Bakri Tea 500g',
+          aliases: ['chai', 'chai patti', 'wagh bakri', 'tea'],
+          baseUnit: 'pack',
+          unitMultipliers: { peti: 20, carton: 10 },
+          lowStockThreshold: 12,
+          unitPriceInr: 265,
+          balances: [18, 45, 3],
+        },
+        {
+          id: 'patil_sku_dal',
+          canonicalName: 'Toor Dal Unpolished 1kg',
+          aliases: ['toor dal', 'dal', 'arhar dal'],
+          baseUnit: 'pack',
+          unitMultipliers: { bag: 25, katta: 25 },
+          lowStockThreshold: 15,
+          unitPriceInr: 158,
+          balances: [32, 95, 10],
+        },
+        {
+          id: 'patil_sku_shrikhand',
+          canonicalName: 'Chitale Shrikhand 500g',
+          aliases: ['shrikhand', 'chitale'],
+          baseUnit: 'pack',
+          unitMultipliers: { box: 10 },
+          lowStockThreshold: 10,
+          unitPriceInr: 145,
+          balances: [14, 20, 8],
+        },
+      ],
+      parties: [
+        { id: 'patil_p_deshmukh', name: 'Deshmukh Dairy & Sweets', partyType: 'customer', phone: '+919822334455', currentBalanceInr: 12400, dueOffsetDays: -4 },
+        { id: 'patil_p_jadhav', name: 'Jadhav Provision', partyType: 'customer', phone: '+919822334466', currentBalanceInr: 8900, dueOffsetDays: -2 },
+        { id: 'patil_p_kulkarni', name: 'Kulkarni Mess', partyType: 'customer', phone: '+919822334477', currentBalanceInr: 5100, dueOffsetDays: 0 },
+      ],
+      payables: [
+        { partyName: 'Kolhapur Godown Rent', category: 'rent', amountInr: 12000, dueOffsetDays: 1 },
+        { partyName: 'MSEDCL Power Bill', category: 'electricity', amountInr: 2800, dueOffsetDays: 1 },
+      ],
+    },
+    {
+      shopId: 'shop_ganesh',
+      name: 'Shree Ganesh Supermart',
+      city: 'Nagpur, MH',
+      ownerPhone: '+919765009988',
+      planTier: 'pro',
+      weeklySalesMultiplier: 1.18,
+      skus: [
+        {
+          id: 'ganesh_sku_surf',
+          canonicalName: 'Surf Excel Easy Wash 1kg',
+          aliases: ['surf', 'surf excel', 'detergent', 'washing powder'],
+          baseUnit: 'pack',
+          unitMultipliers: { carton: 16, peti: 16 },
+          lowStockThreshold: 15,
+          unitPriceInr: 132,
+          balances: [24, 90, 18],
+        },
+        {
+          id: 'ganesh_sku_maggi',
+          canonicalName: 'Maggi Masala 12-Pack',
+          aliases: ['maggi', 'noodles', 'maggi masala'],
+          baseUnit: 'pack',
+          unitMultipliers: { carton: 12, peti: 24 },
+          lowStockThreshold: 12,
+          unitPriceInr: 168,
+          balances: [30, 75, 5],
+        },
+        {
+          id: 'ganesh_sku_nescafe',
+          canonicalName: 'Nescafe Classic 100g',
+          aliases: ['coffee', 'nescafe', 'nescafe 100g'],
+          baseUnit: 'jar',
+          unitMultipliers: { box: 12 },
+          lowStockThreshold: 10,
+          unitPriceInr: 340,
+          balances: [12, 36, 2],
+        },
+        {
+          id: 'ganesh_sku_butter',
+          canonicalName: 'Amul Butter 500g',
+          aliases: ['butter', 'amul butter', 'makhan'],
+          baseUnit: 'pack',
+          unitMultipliers: { box: 20 },
+          lowStockThreshold: 10,
+          unitPriceInr: 285,
+          balances: [22, 40, 14],
+        },
+        {
+          id: 'ganesh_sku_bhujia',
+          canonicalName: 'Haldiram Bhujia 1kg',
+          aliases: ['bhujia', 'haldiram', 'namkeen'],
+          baseUnit: 'pack',
+          unitMultipliers: { carton: 10 },
+          lowStockThreshold: 8,
+          unitPriceInr: 230,
+          balances: [15, 25, 10],
+        },
+      ],
+      parties: [
+        { id: 'ganesh_p_agrawal', name: 'Agrawal Hostel Canteen', partyType: 'customer', phone: '+919765112233', currentBalanceInr: 22500, dueOffsetDays: -6 },
+        { id: 'ganesh_p_tiwari', name: 'Tiwari Kirana Depot', partyType: 'customer', phone: '+919765112244', currentBalanceInr: 9600, dueOffsetDays: -2 },
+        { id: 'ganesh_p_bhosale', name: 'Bhosale Bakery', partyType: 'customer', phone: '+919765112255', currentBalanceInr: 4300, dueOffsetDays: 0 },
+      ],
+      payables: [
+        { partyName: 'Supermart Cold Storage Bill', category: 'electricity', amountInr: 9500, dueOffsetDays: 1 },
+        { partyName: 'Wholesale FMCG Dispatch', category: 'supplier_bill', amountInr: 14500, dueOffsetDays: 1 },
+      ],
+    },
+  ];
+}
+
+async function seedSingleStore(accountUid: string, bp: SeedStoreBlueprint): Promise<void> {
+  const batch = writeBatch(firestore);
+  const storeRef = storeDocRef(accountUid, bp.shopId);
+
+  batch.set(storeRef, {
+    ownerUid: accountUid,
+    shop_id: bp.shopId,
+    name: bp.name,
+    city: bp.city,
+    ownerPhone: bp.ownerPhone,
+    morningRoutineEnabled: true,
+    eveningRoutineEnabled: true,
+    isSeeded: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  const locMainId = `${bp.shopId}_loc_main`;
+  const locGodownId = `${bp.shopId}_loc_godown`;
+  const locBranch2Id = `${bp.shopId}_loc_branch2`;
+  const locs = [
+    { id: locMainId, name: 'Main Store', isDefault: true },
+    { id: locGodownId, name: 'Godown', isDefault: false },
+    { id: locBranch2Id, name: 'Branch 2', isDefault: false },
+  ];
+
+  for (const loc of locs) {
+    batch.set(storeSubdocRef(accountUid, bp.shopId, 'locations', loc.id), {
+      ownerUid: accountUid,
+      shop_id: bp.shopId,
+      name: loc.name,
+      isDefault: loc.isDefault,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  for (const s of bp.skus) {
+    batch.set(storeSubdocRef(accountUid, bp.shopId, 'skus', s.id), {
+      ownerUid: accountUid,
+      shop_id: bp.shopId,
+      canonicalName: s.canonicalName,
+      aliases: s.aliases,
+      baseUnit: s.baseUnit,
+      unitMultipliers: s.unitMultipliers,
+      lowStockThreshold: s.lowStockThreshold,
+      unitPriceInr: s.unitPriceInr,
+      createdAt: serverTimestamp(),
+    });
+
+    const locIds = [locMainId, locGodownId, locBranch2Id];
+    for (let idx = 0; idx < 3; idx++) {
+      const locId = locIds[idx];
+      batch.set(storeSubdocRef(accountUid, bp.shopId, 'stock_balances', `${s.id}_${locId}`), {
+        ownerUid: accountUid,
+        shop_id: bp.shopId,
+        skuId: s.id,
+        locationId: locId,
+        baseQty: s.balances[idx],
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  const now = Date.now();
+  const h = 3600 * 1000;
+  const day = 24 * h;
+
+  for (const p of bp.parties) {
+    batch.set(storeSubdocRef(accountUid, bp.shopId, 'parties', p.id), {
+      ownerUid: accountUid,
+      shop_id: bp.shopId,
+      name: p.name,
+      partyType: p.partyType,
+      phone: p.phone,
+      currentBalanceInr: p.currentBalanceInr,
+      createdAt: serverTimestamp(),
+    });
+
+    const dueDate = new Date(now + p.dueOffsetDays * day).toISOString().slice(0, 10);
+    batch.set(storeSubdocRef(accountUid, bp.shopId, 'cashflow_ledger', `${bp.shopId}_cf_${p.id}`), {
+      ownerUid: accountUid,
+      shop_id: bp.shopId,
+      partyId: p.id,
+      partyName: p.name,
+      entryType: 'receivable',
+      category: 'udhaar',
+      amountInr: p.currentBalanceInr,
+      dueDate,
+      status: 'open',
+      actorUid: accountUid,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  for (let idx = 0; idx < bp.payables.length; idx++) {
+    const pay = bp.payables[idx];
+    const dueDate = new Date(now + pay.dueOffsetDays * day).toISOString().slice(0, 10);
+    batch.set(storeSubdocRef(accountUid, bp.shopId, 'cashflow_ledger', `${bp.shopId}_pay_${idx}`), {
+      ownerUid: accountUid,
+      shop_id: bp.shopId,
+      partyName: pay.partyName,
+      entryType: 'payable',
+      category: pay.category,
+      amountInr: pay.amountInr,
+      dueDate,
+      status: 'open',
+      actorUid: accountUid,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  // Deterministic 4-week sales data across first 4 active SKUs (leaving SKU 5 as slow/zero recent sale)
+  const m = bp.weeklySalesMultiplier;
+  const s0 = bp.skus[0];
+  const s1 = bp.skus[1];
+  const s2 = bp.skus[2];
+  const s3 = bp.skus[3];
+
+  const seedSales: Array<{
+    skuId: string;
+    qtyBase: number;
+    totalAmountInr: number;
+    paymentMode: 'cash' | 'upi' | 'credit';
+    soldAtMs: number;
+  }> = [
+    // This Week
+    { skuId: s0.id, qtyBase: Math.round(60 * m), totalAmountInr: Math.round(60 * m * s0.unitPriceInr), paymentMode: 'upi', soldAtMs: now - 2 * h },
+    { skuId: s1.id, qtyBase: Math.round(22 * m), totalAmountInr: Math.round(22 * m * s1.unitPriceInr), paymentMode: 'cash', soldAtMs: now - 5 * h },
+    { skuId: s2.id, qtyBase: Math.round(140 * m), totalAmountInr: Math.round(140 * m * s2.unitPriceInr), paymentMode: 'upi', soldAtMs: now - 16 * h },
+    { skuId: s3.id, qtyBase: Math.round(48 * m), totalAmountInr: Math.round(48 * m * s3.unitPriceInr), paymentMode: 'credit', soldAtMs: now - 26 * h },
+    // Week -1 (7 to 13 days ago)
+    { skuId: s0.id, qtyBase: Math.round(52 * m), totalAmountInr: Math.round(52 * m * s0.unitPriceInr), paymentMode: 'upi', soldAtMs: now - 8 * day },
+    { skuId: s1.id, qtyBase: Math.round(18 * m), totalAmountInr: Math.round(18 * m * s1.unitPriceInr), paymentMode: 'cash', soldAtMs: now - 9 * day },
+    { skuId: s2.id, qtyBase: Math.round(110 * m), totalAmountInr: Math.round(110 * m * s2.unitPriceInr), paymentMode: 'credit', soldAtMs: now - 10 * day },
+    // Week -2 (14 to 20 days ago)
+    { skuId: s0.id, qtyBase: Math.round(44 * m), totalAmountInr: Math.round(44 * m * s0.unitPriceInr), paymentMode: 'cash', soldAtMs: now - 15 * day },
+    { skuId: s1.id, qtyBase: Math.round(16 * m), totalAmountInr: Math.round(16 * m * s1.unitPriceInr), paymentMode: 'upi', soldAtMs: now - 16 * day },
+    { skuId: s3.id, qtyBase: Math.round(36 * m), totalAmountInr: Math.round(36 * m * s3.unitPriceInr), paymentMode: 'credit', soldAtMs: now - 18 * day },
+    // Week -3 (21 to 27 days ago)
+    { skuId: s0.id, qtyBase: Math.round(38 * m), totalAmountInr: Math.round(38 * m * s0.unitPriceInr), paymentMode: 'upi', soldAtMs: now - 22 * day },
+    { skuId: s1.id, qtyBase: Math.round(14 * m), totalAmountInr: Math.round(14 * m * s1.unitPriceInr), paymentMode: 'cash', soldAtMs: now - 24 * day },
+  ];
+
+  seedSales.forEach((sale, idx) => {
+    batch.set(storeSubdocRef(accountUid, bp.shopId, 'sales_ledger', `${bp.shopId}_sale_${idx}`), {
+      ownerUid: accountUid,
+      shop_id: bp.shopId,
+      ...sale,
+      createdAt: serverTimestamp(),
+    });
+  });
+
+  batch.set(storeSubdocRef(accountUid, bp.shopId, 'receipt_logs', `${bp.shopId}_welcome`), {
+    ownerUid: accountUid,
+    shop_id: bp.shopId,
+    channel: 'whatsapp_preview',
+    recipient: bp.ownerPhone,
+    messageText: `VoiceMunim ready for ${bp.name} (${bp.city}). Owner PIN: 1234 · Staff PIN: 0000.`,
+    createdAtMs: now,
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `shops/${accountUid}/stores/${bp.shopId}`);
+  }
+}
+
+export async function ensureMultiShopSeeded(user: User): Promise<string> {
   const shopPath = `shops/${user.uid}`;
   const shopRef = doc(firestore, 'shops', user.uid);
   let snap;
@@ -196,219 +656,69 @@ export async function ensureShopSeeded(user: User): Promise<void> {
     handleFirestoreError(err, OperationType.GET, shopPath);
   }
 
-  if (snap.exists()) return;
+  let activeShopId = 'shop_gupta';
 
-  const ownerPinHash = await sha256Hex('1234');
-  const staffPinHash = await sha256Hex('0000');
-  const displayName = user.displayName?.trim() || user.email?.split('@')[0] || 'Ramesh Gupta';
-  const email = user.email || `${user.uid}@voicemunim.local`;
+  if (!snap.exists()) {
+    const ownerPinHash = await sha256Hex('1234');
+    const staffPinHash = await sha256Hex('0000');
+    const displayName = user.displayName?.trim() || user.email?.split('@')[0] || 'Ramesh Gupta';
+    const email = user.email || `${user.uid}@voicemunim.local`;
 
-  try {
-    await setDoc(shopRef, {
-      ownerUid: user.uid,
-      email,
-      ownerName: displayName,
-      name: 'Gupta Kirana & General Store',
-      ownerPhone: '+919876543210',
-      activeRole: 'owner',
-      ownerPinHash,
-      staffPinHash,
-      morningBriefingTime: '09:30',
-      eveningBriefingTime: '21:00',
-      morningRoutineEnabled: true,
-      eveningRoutineEnabled: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, shopPath);
+    try {
+      await setDoc(shopRef, {
+        ownerUid: user.uid,
+        email,
+        ownerName: displayName,
+        activeShopId,
+        name: 'Gupta Kirana & General Store',
+        ownerPhone: '+919876543210',
+        activeRole: 'owner',
+        ownerPinHash,
+        staffPinHash,
+        morningBriefingTime: '09:30',
+        eveningBriefingTime: '21:00',
+        morningRoutineEnabled: true,
+        eveningRoutineEnabled: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, shopPath);
+    }
+  } else {
+    const data = snap.data();
+    if (typeof data.activeShopId === 'string' && data.activeShopId.trim()) {
+      activeShopId = data.activeShopId.trim();
+    } else {
+      try {
+        await updateDoc(shopRef, { activeShopId, updatedAt: serverTimestamp() });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, shopPath);
+      }
+    }
   }
 
-  const batch = writeBatch(firestore);
-  const locMainId = crypto.randomUUID();
-  const locGodownId = crypto.randomUUID();
-  const locBranch2Id = crypto.randomUUID();
+  // Ensure all 3 sample isolated stores exist
+  const existingStores = await listAccountSubcollection<{ shop_id: string }>(user.uid, 'stores');
+  const existingStoreIds = new Set(existingStores.map((s) => s.id));
+  const blueprints = buildSeedStoreBlueprints();
 
-  const locs = [
-    { id: locMainId, name: 'Main Store', isDefault: true },
-    { id: locGodownId, name: 'Godown', isDefault: false },
-    { id: locBranch2Id, name: 'Branch 2', isDefault: false },
-  ];
-  for (const loc of locs) {
-    batch.set(doc(firestore, 'shops', user.uid, 'locations', loc.id), {
-      shopId: user.uid,
-      name: loc.name,
-      isDefault: loc.isDefault,
-      createdAt: serverTimestamp(),
-    });
+  for (const bp of blueprints) {
+    if (!existingStoreIds.has(bp.shopId)) {
+      await seedSingleStore(user.uid, bp);
+    }
   }
 
-  const skuFortuneId = crypto.randomUUID();
-  const skuAttaId = crypto.randomUUID();
-  const skuParleId = crypto.randomUUID();
-  const skuSaltId = crypto.randomUUID();
-
-  const seedSkus = [
-    {
-      id: skuFortuneId,
-      canonicalName: 'Fortune Sunlite Refined Oil 1L',
-      aliases: ['fortune oil', 'peela tel', 'fortune 1L', 'sarso peela tel'],
-      baseUnit: 'pouch',
-      unitMultipliers: { carton: 12, peti: 12 },
-      lowStockThreshold: 24,
-    },
-    {
-      id: skuAttaId,
-      canonicalName: 'Aashirvaad Atta 10kg',
-      aliases: ['atta', 'aashirvaad atta', 'gehu atta', 'chakki atta'],
-      baseUnit: 'bag',
-      unitMultipliers: { bag: 1, katta: 1 },
-      lowStockThreshold: 10,
-    },
-    {
-      id: skuParleId,
-      canonicalName: 'Parle-G Gold 100g',
-      aliases: ['chhota parle', 'chhota parle-g', 'parle g', '5 wala parle'],
-      baseUnit: 'pack',
-      unitMultipliers: { peti: 48, carton: 24 },
-      lowStockThreshold: 48,
-    },
-    {
-      id: skuSaltId,
-      canonicalName: 'Tata Salt 1kg',
-      aliases: ['namak', 'tata namak', 'salt'],
-      baseUnit: 'pack',
-      unitMultipliers: { bag: 25, peti: 50 },
-      lowStockThreshold: 20,
-    },
-  ];
-  for (const s of seedSkus) {
-    batch.set(doc(firestore, 'shops', user.uid, 'skus', s.id), {
-      shopId: user.uid,
-      canonicalName: s.canonicalName,
-      aliases: s.aliases,
-      baseUnit: s.baseUnit,
-      unitMultipliers: s.unitMultipliers,
-      lowStockThreshold: s.lowStockThreshold,
-      createdAt: serverTimestamp(),
-    });
+  if (!existingStoreIds.has(activeShopId) && !blueprints.some((b) => b.shopId === activeShopId)) {
+    activeShopId = 'shop_gupta';
+    try {
+      await updateDoc(shopRef, { activeShopId, updatedAt: serverTimestamp() });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, shopPath);
+    }
   }
 
-  const balances: Array<[string, string, number]> = [
-    [skuFortuneId, locMainId, 36],
-    [skuFortuneId, locGodownId, 264],
-    [skuFortuneId, locBranch2Id, 18],
-    [skuAttaId, locMainId, 14],
-    [skuAttaId, locGodownId, 50],
-    [skuAttaId, locBranch2Id, 3],
-    [skuParleId, locMainId, 96],
-    [skuParleId, locGodownId, 144],
-    [skuParleId, locBranch2Id, 24],
-    [skuSaltId, locMainId, 45],
-    [skuSaltId, locGodownId, 100],
-    [skuSaltId, locBranch2Id, 12],
-  ];
-  for (const [skuId, locationId, baseQty] of balances) {
-    batch.set(doc(firestore, 'shops', user.uid, 'stock_balances', `${skuId}_${locationId}`), {
-      shopId: user.uid,
-      skuId,
-      locationId,
-      baseQty,
-      updatedAt: serverTimestamp(),
-    });
-  }
-
-  const pSharmaTradersId = crypto.randomUUID();
-  const pSharmaKiranaId = crypto.randomUUID();
-  const pRakeshId = crypto.randomUUID();
-  const pVermaId = crypto.randomUUID();
-
-  const seedParties = [
-    { id: pSharmaTradersId, name: 'Sharma Traders', partyType: 'customer', phone: '+919800000001', currentBalanceInr: 15000 },
-    { id: pSharmaKiranaId, name: 'Sharma Kirana', partyType: 'customer', phone: '+919800000002', currentBalanceInr: 6500 },
-    { id: pRakeshId, name: 'Rakesh Sharma', partyType: 'customer', phone: '+919800000003', currentBalanceInr: 3200 },
-    { id: pVermaId, name: 'Verma Provision', partyType: 'customer', phone: '+919800000004', currentBalanceInr: 4800 },
-  ];
-  for (const p of seedParties) {
-    batch.set(doc(firestore, 'shops', user.uid, 'parties', p.id), {
-      shopId: user.uid,
-      name: p.name,
-      partyType: p.partyType,
-      phone: p.phone,
-      currentBalanceInr: p.currentBalanceInr,
-      createdAt: serverTimestamp(),
-    });
-  }
-
-  const now = Date.now();
-  const h = 3600 * 1000;
-  const seedSales = [
-    { skuId: skuFortuneId, qtyBase: 60, totalAmountInr: 8400, paymentMode: 'upi', soldAtMs: now - 2 * h },
-    { skuId: skuAttaId, qtyBase: 22, totalAmountInr: 9240, paymentMode: 'cash', soldAtMs: now - 5 * h },
-    { skuId: skuParleId, qtyBase: 144, totalAmountInr: 1440, paymentMode: 'upi', soldAtMs: now - 18 * h },
-    { skuId: skuSaltId, qtyBase: 50, totalAmountInr: 1400, paymentMode: 'cash', soldAtMs: now - 26 * h },
-    { skuId: skuFortuneId, qtyBase: 48, totalAmountInr: 6720, paymentMode: 'upi', soldAtMs: now - 8 * 24 * h },
-    { skuId: skuAttaId, qtyBase: 18, totalAmountInr: 7560, paymentMode: 'cash', soldAtMs: now - 9 * 24 * h },
-  ];
-  for (const sale of seedSales) {
-    batch.set(doc(firestore, 'shops', user.uid, 'sales_ledger', crypto.randomUUID()), {
-      shopId: user.uid,
-      ...sale,
-      createdAt: serverTimestamp(),
-    });
-  }
-
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const fiveDaysAgo = new Date(now - 5 * 24 * h).toISOString().slice(0, 10);
-  const threeDaysAgo = new Date(now - 3 * 24 * h).toISOString().slice(0, 10);
-  const tomorrowStr = new Date(now + 1 * 24 * h).toISOString().slice(0, 10);
-
-  const seedCashflow: Array<Record<string, unknown>> = [
-    { partyId: pSharmaTradersId, partyName: 'Sharma Traders', entryType: 'receivable', category: 'udhaar', amountInr: 15000, dueDate: fiveDaysAgo, status: 'open' },
-    { partyId: pSharmaKiranaId, partyName: 'Sharma Kirana', entryType: 'receivable', category: 'udhaar', amountInr: 6500, dueDate: threeDaysAgo, status: 'open' },
-    { partyId: pRakeshId, partyName: 'Rakesh Sharma', entryType: 'receivable', category: 'udhaar', amountInr: 3200, dueDate: todayStr, status: 'open' },
-    { partyId: pVermaId, partyName: 'Verma Provision', entryType: 'receivable', category: 'udhaar', amountInr: 4800, dueDate: threeDaysAgo, status: 'open' },
-    { partyName: 'Shop Rent - Main Store', entryType: 'payable', category: 'rent', amountInr: 18000, dueDate: tomorrowStr, status: 'open' },
-    { partyName: 'BESCOM Electricity Bill', entryType: 'payable', category: 'electricity', amountInr: 3400, dueDate: tomorrowStr, status: 'open' },
-  ];
-  for (const cf of seedCashflow) {
-    batch.set(doc(firestore, 'shops', user.uid, 'cashflow_ledger', crypto.randomUUID()), {
-      shopId: user.uid,
-      ...cf,
-      actorUid: user.uid,
-      createdAt: serverTimestamp(),
-    });
-  }
-
-  batch.set(doc(firestore, 'shops', user.uid, 'receipt_logs', crypto.randomUUID()), {
-    shopId: user.uid,
-    channel: 'whatsapp_preview',
-    recipient: '+919876543210',
-    messageText: 'VoiceMunim ready for Gupta Kirana & General Store. Owner PIN: 1234 · Staff PIN: 0000.',
-    createdAtMs: now,
-    createdAt: serverTimestamp(),
-  });
-
-  try {
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `shops/${user.uid}`);
-  }
-}
-
-async function listShopSubcollection<T extends Record<string, unknown>>(
-  shopId: string,
-  sub: string
-): Promise<Array<T & { id: string }>> {
-  const path = `shops/${shopId}/${sub}`;
-  try {
-    const colRef = collection(firestore, 'shops', shopId, sub);
-    const q = query(colRef, where('shopId', '==', shopId));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as T) }));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, path);
-  }
+  return activeShopId;
 }
 
 export async function switchRoleInFirestore(uid: string, targetRole: UserRole, pin: string): Promise<void> {
@@ -437,53 +747,101 @@ export async function switchRoleInFirestore(uid: string, targetRole: UserRole, p
   }
 }
 
+export async function switchActiveShop(uid: string, targetShopId: string): Promise<void> {
+  const storeSnap = await getDoc(storeDocRef(uid, targetShopId));
+  if (!storeSnap.exists()) {
+    throw new Error('Selected shop does not exist.');
+  }
+  const shopPath = `shops/${uid}`;
+  try {
+    await updateDoc(doc(firestore, 'shops', uid), {
+      activeShopId: targetShopId,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, shopPath);
+  }
+
+  // Keep admin_shops isCurrentShop synced cleanly if seeded
+  const existingAdminShops = await listAccountSubcollection<{ isCurrentShop: boolean }>(
+    uid,
+    'admin_shops'
+  );
+  if (existingAdminShops.length > 0) {
+    const batch = writeBatch(firestore);
+    let dirty = false;
+    for (const s of existingAdminShops) {
+      const shouldBeCurrent = s.id === targetShopId;
+      if (Boolean(s.isCurrentShop) !== shouldBeCurrent) {
+        batch.update(doc(firestore, 'shops', uid, 'admin_shops', s.id), {
+          isCurrentShop: shouldBeCurrent,
+          updatedAt: serverTimestamp(),
+        });
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      await batch.commit().catch(() => undefined);
+    }
+  }
+}
+
 export async function toggleRoutineInFirestore(
   uid: string,
+  shopId: string,
   slot: 'morning' | 'evening',
   enabled: boolean
 ): Promise<void> {
-  const shopPath = `shops/${uid}`;
-  const shopRef = doc(firestore, 'shops', uid);
+  const storePath = `shops/${uid}/stores/${shopId}`;
+  const ref = storeDocRef(uid, shopId);
   try {
     await updateDoc(
-      shopRef,
+      ref,
       slot === 'morning'
         ? { morningRoutineEnabled: enabled, updatedAt: serverTimestamp() }
         : { eveningRoutineEnabled: enabled, updatedAt: serverTimestamp() }
     );
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, shopPath);
+    handleFirestoreError(err, OperationType.UPDATE, storePath);
   }
 }
 
 export async function saveSheetConnectionInFirestore(
   uid: string,
+  shopId: string,
   sheetId: string,
   sheetTitle: string
 ): Promise<void> {
-  const shopPath = `shops/${uid}`;
-  const shopRef = doc(firestore, 'shops', uid);
+  const storePath = `shops/${uid}/stores/${shopId}`;
+  const ref = storeDocRef(uid, shopId);
   try {
-    await updateDoc(shopRef, { sheetId, sheetTitle, updatedAt: serverTimestamp() });
+    await updateDoc(ref, { sheetId, sheetTitle, updatedAt: serverTimestamp() });
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, shopPath);
+    handleFirestoreError(err, OperationType.UPDATE, storePath);
   }
 }
 
-export async function markLedgerSyncedInFirestore(uid: string, txIds: string[]): Promise<void> {
+export async function markLedgerSyncedInFirestore(
+  uid: string,
+  shopId: string,
+  txIds: string[]
+): Promise<void> {
   if (txIds.length === 0) return;
   const batch = writeBatch(firestore);
   for (const txId of txIds) {
-    batch.update(doc(firestore, 'shops', uid, 'inventory_ledger', txId), { syncedToSheet: true });
+    batch.update(storeSubdocRef(uid, shopId, 'inventory_ledger', txId), { syncedToSheet: true });
   }
   try {
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `shops/${uid}/inventory_ledger`);
+    handleFirestoreError(err, OperationType.UPDATE, `shops/${uid}/stores/${shopId}/inventory_ledger`);
   }
 }
 
-export async function getUnsyncedVoiceLogs(shopId: string): Promise<
+export async function getUnsyncedVoiceLogs(
+  accountUid: string,
+  shopId: string
+): Promise<
   Array<{
     txId: string;
     createdAtIso: string;
@@ -495,7 +853,7 @@ export async function getUnsyncedVoiceLogs(shopId: string): Promise<
     actorRole: string;
   }>
 > {
-  const allLogs = await listShopSubcollection<{
+  const allLogs = await listStoreSubcollection<{
     skuName: string;
     locationName: string;
     deltaQty: number;
@@ -505,7 +863,7 @@ export async function getUnsyncedVoiceLogs(shopId: string): Promise<
     syncedToSheet: boolean;
     createdAtMs: number;
     createdAt: unknown;
-  }>(shopId, 'inventory_ledger');
+  }>(accountUid, shopId, 'inventory_ledger');
 
   return allLogs
     .filter((r) => !r.syncedToSheet)
@@ -520,6 +878,194 @@ export async function getUnsyncedVoiceLogs(shopId: string): Promise<
       actionType: r.actionType,
       actorRole: r.actorRole,
     }));
+}
+
+function getMondayStartMs(now: Date): number {
+  const startOfToday = new Date(now);
+  startOfToday.setHours(0, 0, 0, 0);
+  const day = startOfToday.getDay();
+  const diffToMon = (day + 6) % 7;
+  return startOfToday.getTime() - diffToMon * 24 * 3600 * 1000;
+}
+
+export function computeShopAnalyticsReport(
+  locs: Array<{ id: string; name: string; isDefault: boolean }>,
+  skus: Array<{
+    id: string;
+    canonicalName: string;
+    baseUnit: string;
+    lowStockThreshold: number;
+    unitPriceInr?: number;
+  }>,
+  balances: Array<{ skuId: string; locationId: string; baseQty: number }>,
+  allSales: Array<{
+    skuId: string;
+    qtyBase: number;
+    totalAmountInr: number;
+    paymentMode: string;
+    soldAtMs: number;
+  }>
+): AnalyticsReportDTO {
+  const now = new Date();
+  const weekMs = 7 * 24 * 3600 * 1000;
+  const thisWeekStart = getMondayStartMs(now);
+
+  const buckets: WeeklySalesPointDTO[] = [
+    { weekLabel: 'Wk -3', totalSalesInr: 0, cashInr: 0, upiInr: 0, creditInr: 0 },
+    { weekLabel: 'Wk -2', totalSalesInr: 0, cashInr: 0, upiInr: 0, creditInr: 0 },
+    { weekLabel: 'Last Wk', totalSalesInr: 0, cashInr: 0, upiInr: 0, creditInr: 0 },
+    { weekLabel: 'This Wk', totalSalesInr: 0, cashInr: 0, upiInr: 0, creditInr: 0 },
+  ];
+
+  let upiInr = 0;
+  let cashInr = 0;
+  let creditInr = 0;
+  const skuSalesMap = new Map<string, { units: number; rev: number }>();
+
+  for (const row of allSales) {
+    const soldAtMs = Number(row.soldAtMs);
+    const amt = Number(row.totalAmountInr) || 0;
+    const qty = Number(row.qtyBase) || 0;
+
+    // 4-week window filter
+    const minWindowMs = thisWeekStart - 3 * weekMs;
+    if (soldAtMs >= minWindowMs) {
+      let bucketIdx = 3;
+      if (soldAtMs < thisWeekStart - 2 * weekMs) bucketIdx = 0;
+      else if (soldAtMs < thisWeekStart - weekMs) bucketIdx = 1;
+      else if (soldAtMs < thisWeekStart) bucketIdx = 2;
+
+      const b = buckets[bucketIdx];
+      b.totalSalesInr += amt;
+      if (row.paymentMode === 'cash') {
+        b.cashInr += amt;
+        cashInr += amt;
+      } else if (row.paymentMode === 'upi') {
+        b.upiInr += amt;
+        upiInr += amt;
+      } else {
+        b.creditInr += amt;
+        creditInr += amt;
+      }
+
+      const prev = skuSalesMap.get(row.skuId) || { units: 0, rev: 0 };
+      prev.units += qty;
+      prev.rev += amt;
+      skuSalesMap.set(row.skuId, prev);
+    }
+  }
+
+  const skuMap = new Map(skus.map((s) => [s.id, s]));
+  const topFastMoving = Array.from(skuSalesMap.entries())
+    .map(([skuId, stats]) => {
+      const sku = skuMap.get(skuId);
+      return {
+        skuId,
+        canonicalName: sku?.canonicalName || 'Item',
+        unitsSold: stats.units,
+        unitLabel: sku?.baseUnit || 'unit',
+        revenueInr: Math.round(stats.rev),
+      };
+    })
+    .sort((a, b) => b.revenueInr - a.revenueInr)
+    .slice(0, 5);
+
+  const balMap = new Map(balances.map((b) => [`${b.skuId}:${b.locationId}`, Number(b.baseQty)]));
+  const sortedLocs = [...locs].sort(
+    (a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name)
+  );
+
+  let inStock = 0;
+  let low = 0;
+  let critical = 0;
+
+  const branchInventoryValues = sortedLocs.map((loc) => {
+    let totalValueInr = 0;
+    let totalUnits = 0;
+    let skuCount = 0;
+
+    for (const sku of skus) {
+      const qty = balMap.get(`${sku.id}:${loc.id}`) ?? 0;
+      const threshold = Number(sku.lowStockThreshold || 0);
+      const st = computeStockStatus(qty, threshold);
+      if (st === 'critical') critical += 1;
+      else if (st === 'low') low += 1;
+      else inStock += 1;
+
+      if (qty > 0) skuCount += 1;
+      totalUnits += qty;
+      const price = typeof sku.unitPriceInr === 'number' && sku.unitPriceInr > 0 ? sku.unitPriceInr : 100;
+      totalValueInr += qty * price;
+    }
+
+    return {
+      locationId: loc.id,
+      locationName: loc.name,
+      totalValueInr: Math.round(totalValueInr),
+      totalUnits,
+      skuCount,
+    };
+  });
+
+  const slowOrDeadStock: AnalyticsReportDTO['slowOrDeadStock'] = [];
+  for (const sku of skus) {
+    let totalBaseQty = 0;
+    let hasCritical = false;
+    let hasLow = false;
+    const threshold = Number(sku.lowStockThreshold || 0);
+    for (const loc of sortedLocs) {
+      const qty = balMap.get(`${sku.id}:${loc.id}`) ?? 0;
+      totalBaseQty += qty;
+      const st = computeStockStatus(qty, threshold);
+      if (st === 'critical') hasCritical = true;
+      else if (st === 'low') hasLow = true;
+    }
+    const sold = skuSalesMap.get(sku.id);
+    if (hasCritical) {
+      slowOrDeadStock.push({
+        skuId: sku.id,
+        canonicalName: sku.canonicalName,
+        totalBaseQty,
+        baseUnit: sku.baseUnit,
+        reason: 'critical_stock',
+      });
+    } else if (!sold || sold.units === 0) {
+      slowOrDeadStock.push({
+        skuId: sku.id,
+        canonicalName: sku.canonicalName,
+        totalBaseQty,
+        baseUnit: sku.baseUnit,
+        reason: 'zero_sales',
+      });
+    } else if (hasLow) {
+      slowOrDeadStock.push({
+        skuId: sku.id,
+        canonicalName: sku.canonicalName,
+        totalBaseQty,
+        baseUnit: sku.baseUnit,
+        reason: 'low_stock',
+      });
+    }
+  }
+
+  return {
+    weeklyTrend: buckets,
+    paymentModeSplit: {
+      upiInr: Math.round(upiInr),
+      cashInr: Math.round(cashInr),
+      creditInr: Math.round(creditInr),
+      totalInr: Math.round(upiInr + cashInr + creditInr),
+    },
+    topFastMoving,
+    slowOrDeadStock: slowOrDeadStock.slice(0, 6),
+    branchInventoryValues,
+    stockHealthCounts: {
+      inStock,
+      low,
+      critical,
+      totalCells: inStock + low + critical,
+    },
+  };
 }
 
 export async function getSalesSummaryTool(
@@ -547,25 +1093,23 @@ export async function getSalesSummaryTool(
     prevEnd = curStart;
     prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
   } else {
-    const day = startOfToday.getDay();
-    const diffToMon = (day + 6) % 7;
-    curStart = new Date(startOfToday.getTime() - diffToMon * 24 * 3600 * 1000);
+    curStart = new Date(getMondayStartMs(now));
     prevEnd = curStart;
     prevStart = new Date(curStart.getTime() - 7 * 24 * 3600 * 1000);
   }
 
-  const allSales = await listShopSubcollection<{
+  const allSales = await listStoreSubcollection<{
     skuId: string;
     qtyBase: number;
     totalAmountInr: number;
     paymentMode: string;
     soldAtMs: number;
-  }>(ctx.shopId, 'sales_ledger');
+  }>(ctx.uid, ctx.shopId, 'sales_ledger');
 
-  const shopSkus = await listShopSubcollection<{
+  const shopSkus = await listStoreSubcollection<{
     canonicalName: string;
     baseUnit: string;
-  }>(ctx.shopId, 'skus');
+  }>(ctx.uid, ctx.shopId, 'skus');
   const skuMap = new Map(shopSkus.map((s) => [s.id, s]));
 
   let totalSalesInr = 0;
@@ -644,13 +1188,13 @@ export async function getCashflowBriefingTool(
   const todayStr = new Date().toISOString().slice(0, 10);
   const horizonStr = new Date(Date.now() + horizonHours * 3600 * 1000).toISOString().slice(0, 10);
 
-  const shopParties = await listShopSubcollection<{
+  const shopParties = await listStoreSubcollection<{
     name: string;
     phone?: string;
     currentBalanceInr: number;
-  }>(ctx.shopId, 'parties');
+  }>(ctx.uid, ctx.shopId, 'parties');
 
-  const openLedger = await listShopSubcollection<{
+  const openLedger = await listStoreSubcollection<{
     partyId?: string;
     partyName: string;
     entryType: string;
@@ -658,7 +1202,7 @@ export async function getCashflowBriefingTool(
     amountInr: number;
     dueDate?: string;
     status: string;
-  }>(ctx.shopId, 'cashflow_ledger');
+  }>(ctx.uid, ctx.shopId, 'cashflow_ledger');
 
   const earliestDueByParty = new Map<string, string>();
   for (const row of openLedger) {
@@ -723,8 +1267,9 @@ export async function triggerRoutinePreviewInFirestore(ctx: ClientExecContext, s
     ` · Rs.${briefing.totalUpcomingPayablesInr} upcoming payables in 48h.`;
 
   try {
-    await setDoc(doc(firestore, 'shops', ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
-      shopId: ctx.shopId,
+    await setDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
+      ownerUid: ctx.uid,
+      shop_id: ctx.shopId,
       channel: 'routine_briefing',
       recipient: 'Shop Owner',
       messageText: message,
@@ -732,24 +1277,36 @@ export async function triggerRoutinePreviewInFirestore(ctx: ClientExecContext, s
       createdAt: serverTimestamp(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `shops/${ctx.shopId}/receipt_logs`);
+    handleFirestoreError(err, OperationType.CREATE, `shops/${ctx.uid}/stores/${ctx.shopId}/receipt_logs`);
   }
   return message;
 }
 
 export async function loadShopBootstrap(user: User): Promise<ShopBootstrapDTO> {
-  await ensureShopSeeded(user);
-  const shopId = user.uid;
-  const shopRef = doc(firestore, 'shops', shopId);
-  let shopSnap;
-  try {
-    shopSnap = await getDoc(shopRef);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, `shops/${shopId}`);
-  }
-  const shopData = shopSnap.data()!;
-  const activeRole: UserRole = shopData.activeRole === 'staff' ? 'staff' : 'owner';
-  const ctx: ClientExecContext = { shopId, uid: user.uid, role: activeRole, source: 'ui' };
+  const activeShopId = await ensureMultiShopSeeded(user);
+  const accountRef = doc(firestore, 'shops', user.uid);
+  const activeStoreRef = storeDocRef(user.uid, activeShopId);
+
+  const [accountSnap, activeStoreSnap, allStoresList, adminShopsList] = await Promise.all([
+    getDoc(accountRef).catch((err) => handleFirestoreError(err, OperationType.GET, `shops/${user.uid}`)),
+    getDoc(activeStoreRef).catch((err) =>
+      handleFirestoreError(err, OperationType.GET, `shops/${user.uid}/stores/${activeShopId}`)
+    ),
+    listAccountSubcollection<{
+      name: string;
+      city: string;
+      isSeeded: boolean;
+    }>(user.uid, 'stores'),
+    listAccountSubcollection<{
+      planTier: AdminPlanTier;
+      status: AdminShopStatus;
+    }>(user.uid, 'admin_shops').catch(() => []),
+  ]);
+
+  const accountData = accountSnap.data()!;
+  const storeData = activeStoreSnap.exists() ? activeStoreSnap.data()! : accountData;
+  const activeRole: UserRole = accountData.activeRole === 'staff' ? 'staff' : 'owner';
+  const ctx: ClientExecContext = { shopId: activeShopId, uid: user.uid, role: activeRole, source: 'ui' };
 
   const [
     locs,
@@ -757,13 +1314,13 @@ export async function loadShopBootstrap(user: User): Promise<ShopBootstrapDTO> {
     allBalances,
     allParties,
     allCashflow,
+    allSales,
     allRawLogs,
     allRawReceipts,
     allRawPending,
-    currentAdminShopSnap,
   ] = await Promise.all([
-    listShopSubcollection<{ name: string; isDefault: boolean }>(shopId, 'locations'),
-    listShopSubcollection<{
+    listStoreSubcollection<{ name: string; isDefault: boolean }>(user.uid, activeShopId, 'locations'),
+    listStoreSubcollection<{
       canonicalName: string;
       aliases: string[];
       baseUnit: string;
@@ -771,21 +1328,32 @@ export async function loadShopBootstrap(user: User): Promise<ShopBootstrapDTO> {
       lowStockThreshold: number;
       unitPriceInr?: number;
       createdAt?: unknown;
-    }>(shopId, 'skus'),
-    listShopSubcollection<{ skuId: string; locationId: string; baseQty: number }>(shopId, 'stock_balances'),
-    listShopSubcollection<{
+    }>(user.uid, activeShopId, 'skus'),
+    listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
+      user.uid,
+      activeShopId,
+      'stock_balances'
+    ),
+    listStoreSubcollection<{
       name: string;
       partyType: string;
       phone?: string;
       currentBalanceInr: number;
-    }>(shopId, 'parties'),
-    listShopSubcollection<{
+    }>(user.uid, activeShopId, 'parties'),
+    listStoreSubcollection<{
       partyId?: string;
       entryType: string;
       dueDate?: string;
       status: string;
-    }>(shopId, 'cashflow_ledger'),
-    listShopSubcollection<{
+    }>(user.uid, activeShopId, 'cashflow_ledger'),
+    listStoreSubcollection<{
+      skuId: string;
+      qtyBase: number;
+      totalAmountInr: number;
+      paymentMode: string;
+      soldAtMs: number;
+    }>(user.uid, activeShopId, 'sales_ledger'),
+    listStoreSubcollection<{
       skuName: string;
       locationName: string;
       deltaQty: number;
@@ -800,16 +1368,16 @@ export async function loadShopBootstrap(user: User): Promise<ShopBootstrapDTO> {
       syncedToSheet: boolean;
       createdAtMs: number;
       createdAt: unknown;
-    }>(shopId, 'inventory_ledger'),
-    listShopSubcollection<{
+    }>(user.uid, activeShopId, 'inventory_ledger'),
+    listStoreSubcollection<{
       channel: string;
       recipient: string;
       messageText: string;
       relatedTxId?: string;
       createdAtMs: number;
       createdAt: unknown;
-    }>(shopId, 'receipt_logs'),
-    listShopSubcollection<{
+    }>(user.uid, activeShopId, 'receipt_logs'),
+    listStoreSubcollection<{
       toolName: string;
       summaryHinglish: string;
       spokenReadback: string;
@@ -817,14 +1385,32 @@ export async function loadShopBootstrap(user: User): Promise<ShopBootstrapDTO> {
       status: 'pending' | 'confirmed' | 'cancelled' | 'expired';
       expiresAtMs: number;
       createdAt: unknown;
-    }>(shopId, 'pending_confirmations'),
-    getDoc(doc(firestore, 'shops', shopId, 'admin_shops', 'current_shop')).catch(() => null),
+    }>(user.uid, activeShopId, 'pending_confirmations'),
   ]);
 
-  const adminStatus: AdminShopStatus =
-    currentAdminShopSnap?.exists() && currentAdminShopSnap.data()?.status === 'paused'
-      ? 'paused'
-      : 'active';
+  const adminLookup = new Map(adminShopsList.map((a) => [a.id, a]));
+  const activeAdminRow =
+    adminLookup.get(activeShopId) ||
+    (activeShopId === 'shop_gupta' ? adminLookup.get('current_shop') : undefined);
+  const adminStatus: AdminShopStatus = activeAdminRow?.status === 'paused' ? 'paused' : 'active';
+
+  const availableShops: StoreOptionDTO[] = allStoresList
+    .map((s) => {
+      const adm = adminLookup.get(s.id);
+      return {
+        shopId: s.id,
+        name: s.name,
+        city: s.city || 'India',
+        planTier: adm?.planTier || 'starter',
+        status: adm?.status || 'active',
+        isSeeded: Boolean(s.isSeeded),
+      };
+    })
+    .sort((a, b) => {
+      if (a.shopId === activeShopId) return -1;
+      if (b.shopId === activeShopId) return 1;
+      return a.name.localeCompare(b.name);
+    });
 
   const rawLogs = [...allRawLogs]
     .sort((a, b) => Number(b.createdAtMs) - Number(a.createdAtMs))
@@ -867,6 +1453,8 @@ export async function loadShopBootstrap(user: User): Promise<ShopBootstrapDTO> {
       };
     });
 
+  const analyticsReport = computeShopAnalyticsReport(locs, allSkus, allBalances, allSales);
+
   const revertedSet = new Set(rawLogs.map((l) => l.revertedTxId).filter(Boolean));
   const nowMs = Date.now();
   const voiceLogs: VoiceLogRowDTO[] = rawLogs.map((r) => {
@@ -908,23 +1496,25 @@ export async function loadShopBootstrap(user: User): Promise<ShopBootstrapDTO> {
 
   return {
     shop: {
-      id: shopId,
-      name: String(shopData.name),
-      ownerPhone: String(shopData.ownerPhone),
-      sheetId: shopData.sheetId ? String(shopData.sheetId) : null,
-      sheetTitle: shopData.sheetTitle ? String(shopData.sheetTitle) : null,
-      morningBriefingTime: String(shopData.morningBriefingTime),
-      eveningBriefingTime: String(shopData.eveningBriefingTime),
-      morningRoutineEnabled: Boolean(shopData.morningRoutineEnabled),
-      eveningRoutineEnabled: Boolean(shopData.eveningRoutineEnabled),
+      id: activeShopId,
+      name: String(storeData.name || accountData.name),
+      city: storeData.city ? String(storeData.city) : 'Pune, MH',
+      ownerPhone: String(storeData.ownerPhone || accountData.ownerPhone),
+      sheetId: storeData.sheetId ? String(storeData.sheetId) : null,
+      sheetTitle: storeData.sheetTitle ? String(storeData.sheetTitle) : null,
+      morningBriefingTime: String(accountData.morningBriefingTime || '09:30'),
+      eveningBriefingTime: String(accountData.eveningBriefingTime || '21:00'),
+      morningRoutineEnabled: Boolean(storeData.morningRoutineEnabled ?? true),
+      eveningRoutineEnabled: Boolean(storeData.eveningRoutineEnabled ?? true),
       adminStatus,
     },
     user: {
       uid: user.uid,
-      email: String(shopData.email),
-      name: String(shopData.ownerName),
+      email: String(accountData.email),
+      name: String(accountData.ownerName),
       activeRole,
     },
+    availableShops,
     locations: sortedLocs.map((l) => ({ id: l.id, name: l.name, isDefault: Boolean(l.isDefault) })),
     skus: skuDtos,
     parties: (() => {
@@ -954,6 +1544,7 @@ export async function loadShopBootstrap(user: User): Promise<ShopBootstrapDTO> {
     })(),
     salesSummary,
     cashflowBriefing,
+    analyticsReport,
     voiceLogs,
     receiptLogs: rawReceipts.map((r) => ({
       id: r.id,
@@ -984,13 +1575,13 @@ async function resolveSkuTool(
   args: { spokenQuery: string; spokenUnit?: string | null; limit?: number }
 ) {
   enforceRbac(ctx.role, 'resolve_sku');
-  const allSkus = await listShopSubcollection<{
+  const allSkus = await listStoreSubcollection<{
     canonicalName: string;
     aliases: string[];
     baseUnit: string;
     unitMultipliers: Record<string, number>;
     unitPriceInr?: number;
-  }>(ctx.shopId, 'skus');
+  }>(ctx.uid, ctx.shopId, 'skus');
   const lim = args.limit ?? 5;
 
   const scored = allSkus
@@ -1056,7 +1647,7 @@ async function resolveSkuTool(
 
 async function checkStockAllLocationsTool(ctx: ClientExecContext, args: { skuId: string }) {
   enforceRbac(ctx.role, 'check_stock_all_locations');
-  const skuSnap = await getDoc(doc(firestore, 'shops', ctx.shopId, 'skus', args.skuId));
+  const skuSnap = await getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', args.skuId));
   if (!skuSnap.exists()) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.UNKNOWN_ENTITY_ID,
@@ -1065,8 +1656,13 @@ async function checkStockAllLocationsTool(ctx: ClientExecContext, args: { skuId:
     });
   }
   const sku = skuSnap.data()!;
-  const shopLocs = await listShopSubcollection<{ name: string; isDefault: boolean }>(ctx.shopId, 'locations');
-  const allBalances = await listShopSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
+  const shopLocs = await listStoreSubcollection<{ name: string; isDefault: boolean }>(
+    ctx.uid,
+    ctx.shopId,
+    'locations'
+  );
+  const allBalances = await listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
+    ctx.uid,
     ctx.shopId,
     'stock_balances'
   );
@@ -1099,9 +1695,14 @@ async function checkStockAllLocationsTool(ctx: ClientExecContext, args: { skuId:
   };
 }
 
-async function resolvePartyStrict(shopId: string, partyId?: string | null, partyQuery?: string | null) {
+async function resolvePartyStrict(
+  accountUid: string,
+  shopId: string,
+  partyId?: string | null,
+  partyQuery?: string | null
+) {
   if (partyId) {
-    const snap = await getDoc(doc(firestore, 'shops', shopId, 'parties', partyId));
+    const snap = await getDoc(storeSubdocRef(accountUid, shopId, 'parties', partyId));
     if (!snap.exists()) {
       throw new ClientGuardrailError({
         code: ERROR_CODES.UNKNOWN_ENTITY_ID,
@@ -1116,12 +1717,12 @@ async function resolvePartyStrict(shopId: string, partyId?: string | null, party
   }
 
   const cleaned = cleanPartyQuery(partyQuery || '');
-  const allParties = await listShopSubcollection<{
+  const allParties = await listStoreSubcollection<{
     name: string;
     partyType: string;
     phone?: string;
     currentBalanceInr: number;
-  }>(shopId, 'parties');
+  }>(accountUid, shopId, 'parties');
   const matches = allParties
     .map((p) => ({
       party: p,
@@ -1162,6 +1763,7 @@ async function resolvePartyStrict(shopId: string, partyId?: string | null, party
 }
 
 async function resolveLocationStrict(
+  accountUid: string,
   shopId: string,
   idOrName?: string | null
 ): Promise<{ id: string; name: string; isDefault: boolean }> {
@@ -1173,12 +1775,16 @@ async function resolveLocationStrict(
       voiceHintHinglish: 'Yeh location store list mein nahi mili.',
     });
   }
-  const directSnap = await getDoc(doc(firestore, 'shops', shopId, 'locations', raw));
+  const directSnap = await getDoc(storeSubdocRef(accountUid, shopId, 'locations', raw));
   if (directSnap.exists()) {
     const d = directSnap.data() as { name: string; isDefault: boolean };
     return { id: directSnap.id, name: d.name, isDefault: Boolean(d.isDefault) };
   }
-  const allLocs = await listShopSubcollection<{ name: string; isDefault: boolean }>(shopId, 'locations');
+  const allLocs = await listStoreSubcollection<{ name: string; isDefault: boolean }>(
+    accountUid,
+    shopId,
+    'locations'
+  );
   const norm = raw.toLowerCase().replace(/[\s_-]+/g, '');
   const matched =
     allLocs.find((l) => l.name.toLowerCase().replace(/[\s_-]+/g, '') === norm) ||
@@ -1209,8 +1815,8 @@ async function updateStockTool(
   enforceConfirmationWindow(args.confirmation);
 
   const [skuSnap, loc] = await Promise.all([
-    getDoc(doc(firestore, 'shops', ctx.shopId, 'skus', args.skuId)),
-    resolveLocationStrict(ctx.shopId, args.locationId),
+    getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', args.skuId)),
+    resolveLocationStrict(ctx.uid, ctx.shopId, args.locationId),
   ]);
   if (!skuSnap.exists()) {
     throw new ClientGuardrailError({
@@ -1235,13 +1841,13 @@ async function updateStockTool(
 
   if (!args.forceDuplicate) {
     const cutoffMs = Date.now() - WRITE_DEDUP_WINDOW_SECONDS * 1000;
-    const allLedger = await listShopSubcollection<{
+    const allLedger = await listStoreSubcollection<{
       idempotencyKey?: string;
       spokenQty: number;
       unit: string;
       actionType: string;
       createdAtMs: number;
-    }>(ctx.shopId, 'inventory_ledger');
+    }>(ctx.uid, ctx.shopId, 'inventory_ledger');
     const dup = allLedger
       .filter(
         (r) =>
@@ -1261,7 +1867,7 @@ async function updateStockTool(
     }
   }
 
-  const balRef = doc(firestore, 'shops', ctx.shopId, 'stock_balances', `${args.skuId}_${canonicalLocId}`);
+  const balRef = storeSubdocRef(ctx.uid, ctx.shopId, 'stock_balances', `${args.skuId}_${canonicalLocId}`);
   const txId = crypto.randomUUID();
   const nowMs = Date.now();
 
@@ -1283,7 +1889,8 @@ async function updateStockTool(
         tx.update(balRef, { baseQty: nextQty, updatedAt: serverTimestamp() });
       } else {
         tx.set(balRef, {
-          shopId: ctx.shopId,
+          ownerUid: ctx.uid,
+          shop_id: ctx.shopId,
           skuId: args.skuId,
           locationId: canonicalLocId,
           baseQty: nextQty,
@@ -1291,8 +1898,9 @@ async function updateStockTool(
         });
       }
 
-      tx.set(doc(firestore, 'shops', ctx.shopId, 'inventory_ledger', txId), {
-        shopId: ctx.shopId,
+      tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'inventory_ledger', txId), {
+        ownerUid: ctx.uid,
+        shop_id: ctx.shopId,
         skuId: args.skuId,
         skuName: String(sku.canonicalName),
         locationId: canonicalLocId,
@@ -1312,8 +1920,9 @@ async function updateStockTool(
 
       const sign = args.actionType === 'add' ? '+' : '-';
       const receiptPreview = `VoiceMunim Update: ${sign}${args.deltaQty} ${resolvedUnit} (${sign}${Math.abs(signedBaseDelta)} ${sku.baseUnit}) | ${sku.canonicalName} at ${loc.name} · New Total: ${nextQty} ${sku.baseUnit}. Reply UNDO within 5 mins to revert.`;
-      tx.set(doc(firestore, 'shops', ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
-        shopId: ctx.shopId,
+      tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
+        ownerUid: ctx.uid,
+        shop_id: ctx.shopId,
         channel: 'whatsapp_preview',
         recipient: 'Shop Owner',
         messageText: receiptPreview,
@@ -1326,7 +1935,7 @@ async function updateStockTool(
     });
   } catch (err) {
     if (err instanceof ClientGuardrailError) throw err;
-    handleFirestoreError(err, OperationType.WRITE, `shops/${ctx.shopId}/stock_balances`);
+    handleFirestoreError(err, OperationType.WRITE, `shops/${ctx.uid}/stores/${ctx.shopId}/stock_balances`);
   }
 
   const sign = args.actionType === 'add' ? '+' : '-';
@@ -1362,7 +1971,7 @@ async function transferStockTool(
   enforceRbac(ctx.role, 'transfer_stock');
   enforceConfirmationWindow(args.confirmation);
 
-  const skuSnap = await getDoc(doc(firestore, 'shops', ctx.shopId, 'skus', args.skuId));
+  const skuSnap = await getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', args.skuId));
   if (!skuSnap.exists()) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.UNKNOWN_ENTITY_ID,
@@ -1378,10 +1987,14 @@ async function transferStockTool(
   );
   const baseQty = args.qty * multiplier;
 
-  const shopLocs = await listShopSubcollection<{ name: string; isDefault: boolean }>(ctx.shopId, 'locations');
+  const shopLocs = await listStoreSubcollection<{ name: string; isDefault: boolean }>(
+    ctx.uid,
+    ctx.shopId,
+    'locations'
+  );
   const [srcLoc, dstLoc] = await Promise.all([
-    resolveLocationStrict(ctx.shopId, args.sourceLocationId),
-    resolveLocationStrict(ctx.shopId, args.destinationLocationId),
+    resolveLocationStrict(ctx.uid, ctx.shopId, args.sourceLocationId),
+    resolveLocationStrict(ctx.uid, ctx.shopId, args.destinationLocationId),
   ]);
   if (srcLoc.id === dstLoc.id) {
     throw new ClientGuardrailError({
@@ -1391,7 +2004,8 @@ async function transferStockTool(
     });
   }
 
-  const allBals = await listShopSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
+  const allBals = await listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
+    ctx.uid,
     ctx.shopId,
     'stock_balances'
   );
@@ -1404,8 +2018,8 @@ async function transferStockTool(
   const keyOut = await sha256Hex(`${ctx.shopId}:${args.skuId}:${srcLoc.id}:${(-baseQty).toFixed(3)}:transfer_out`);
   const keyIn = await sha256Hex(`${ctx.shopId}:${args.skuId}:${dstLoc.id}:${baseQty.toFixed(3)}:transfer_in`);
 
-  const srcBalRef = doc(firestore, 'shops', ctx.shopId, 'stock_balances', `${args.skuId}_${srcLoc.id}`);
-  const dstBalRef = doc(firestore, 'shops', ctx.shopId, 'stock_balances', `${args.skuId}_${dstLoc.id}`);
+  const srcBalRef = storeSubdocRef(ctx.uid, ctx.shopId, 'stock_balances', `${args.skuId}_${srcLoc.id}`);
+  const dstBalRef = storeSubdocRef(ctx.uid, ctx.shopId, 'stock_balances', `${args.skuId}_${dstLoc.id}`);
 
   try {
     return await runTransaction(firestore, async (tx) => {
@@ -1442,13 +2056,32 @@ async function transferStockTool(
       const newDstQty = dstQty + baseQty;
 
       if (srcSnap.exists()) tx.update(srcBalRef, { baseQty: newSrcQty, updatedAt: serverTimestamp() });
-      else tx.set(srcBalRef, { shopId: ctx.shopId, skuId: args.skuId, locationId: srcLoc.id, baseQty: newSrcQty, updatedAt: serverTimestamp() });
+      else {
+        tx.set(srcBalRef, {
+          ownerUid: ctx.uid,
+          shop_id: ctx.shopId,
+          skuId: args.skuId,
+          locationId: srcLoc.id,
+          baseQty: newSrcQty,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       if (dstSnap.exists()) tx.update(dstBalRef, { baseQty: newDstQty, updatedAt: serverTimestamp() });
-      else tx.set(dstBalRef, { shopId: ctx.shopId, skuId: args.skuId, locationId: dstLoc.id, baseQty: newDstQty, updatedAt: serverTimestamp() });
+      else {
+        tx.set(dstBalRef, {
+          ownerUid: ctx.uid,
+          shop_id: ctx.shopId,
+          skuId: args.skuId,
+          locationId: dstLoc.id,
+          baseQty: newDstQty,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
-      tx.set(doc(firestore, 'shops', ctx.shopId, 'inventory_ledger', txOutId), {
-        shopId: ctx.shopId,
+      tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'inventory_ledger', txOutId), {
+        ownerUid: ctx.uid,
+        shop_id: ctx.shopId,
         skuId: args.skuId,
         skuName: String(sku.canonicalName),
         locationId: srcLoc.id,
@@ -1467,8 +2100,9 @@ async function transferStockTool(
         createdAt: serverTimestamp(),
       });
 
-      tx.set(doc(firestore, 'shops', ctx.shopId, 'inventory_ledger', txInId), {
-        shopId: ctx.shopId,
+      tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'inventory_ledger', txInId), {
+        ownerUid: ctx.uid,
+        shop_id: ctx.shopId,
         skuId: args.skuId,
         skuName: String(sku.canonicalName),
         locationId: dstLoc.id,
@@ -1488,8 +2122,9 @@ async function transferStockTool(
       });
 
       const receiptPreview = `VoiceMunim Transfer: ${args.qty} ${resolvedUnit} | ${sku.canonicalName} · ${srcLoc.name} (${newSrcQty}) -> ${dstLoc.name} (${newDstQty}).`;
-      tx.set(doc(firestore, 'shops', ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
-        shopId: ctx.shopId,
+      tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
+        ownerUid: ctx.uid,
+        shop_id: ctx.shopId,
         channel: 'whatsapp_preview',
         recipient: 'Shop Owner',
         messageText: receiptPreview,
@@ -1516,7 +2151,7 @@ async function transferStockTool(
     });
   } catch (err) {
     if (err instanceof ClientGuardrailError) throw err;
-    handleFirestoreError(err, OperationType.WRITE, `shops/${ctx.shopId}/stock_balances`);
+    handleFirestoreError(err, OperationType.WRITE, `shops/${ctx.uid}/stores/${ctx.shopId}/stock_balances`);
   }
 }
 
@@ -1533,8 +2168,8 @@ async function logUdhaarTransactionTool(
   enforceRbac(ctx.role, 'log_udhaar_transaction');
   enforceConfirmationWindow(args.confirmation);
 
-  const party = await resolvePartyStrict(ctx.shopId, args.partyId, args.partyQuery);
-  const partyRef = doc(firestore, 'shops', ctx.shopId, 'parties', party.id);
+  const party = await resolvePartyStrict(ctx.uid, ctx.shopId, args.partyId, args.partyQuery);
+  const partyRef = storeSubdocRef(ctx.uid, ctx.shopId, 'parties', party.id);
 
   try {
     return await runTransaction(firestore, async (tx) => {
@@ -1549,7 +2184,8 @@ async function logUdhaarTransactionTool(
         const entryId = crypto.randomUUID();
         entryIds.push(entryId);
         const docPayload: Record<string, unknown> = {
-          shopId: ctx.shopId,
+          ownerUid: ctx.uid,
+          shop_id: ctx.shopId,
           partyId: party.id,
           partyName: party.name,
           entryType: args.entryType,
@@ -1561,7 +2197,7 @@ async function logUdhaarTransactionTool(
           createdAt: serverTimestamp(),
         };
         if (line.note) docPayload.note = line.note;
-        tx.set(doc(firestore, 'shops', ctx.shopId, 'cashflow_ledger', entryId), docPayload);
+        tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'cashflow_ledger', entryId), docPayload);
       }
 
       tx.update(partyRef, { currentBalanceInr: newBalance });
@@ -1571,8 +2207,9 @@ async function logUdhaarTransactionTool(
         .join(', ');
       const receiptPreview = `Udhaar Update | ${party.name}: ${breakdown}. Remaining Balance: Rs.${newBalance}.`;
 
-      tx.set(doc(firestore, 'shops', ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
-        shopId: ctx.shopId,
+      tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
+        ownerUid: ctx.uid,
+        shop_id: ctx.shopId,
         channel: 'whatsapp_preview',
         recipient: party.phone || party.name,
         messageText: receiptPreview,
@@ -1592,7 +2229,7 @@ async function logUdhaarTransactionTool(
     });
   } catch (err) {
     if (err instanceof ClientGuardrailError) throw err;
-    handleFirestoreError(err, OperationType.WRITE, `shops/${ctx.shopId}/parties/${party.id}`);
+    handleFirestoreError(err, OperationType.WRITE, `shops/${ctx.uid}/stores/${ctx.shopId}/parties/${party.id}`);
   }
 }
 
@@ -1608,24 +2245,29 @@ async function scheduleReminderTool(
   enforceRbac(ctx.role, 'schedule_reminder');
   enforceConfirmationWindow(args.confirmation);
 
-  const party = await resolvePartyStrict(ctx.shopId, args.partyId, args.partyQuery);
+  const [party, storeSnap] = await Promise.all([
+    resolvePartyStrict(ctx.uid, ctx.shopId, args.partyId, args.partyQuery),
+    getDoc(storeDocRef(ctx.uid, ctx.shopId)),
+  ]);
+  const shopName = storeSnap.exists() ? String(storeSnap.data()?.name || 'VoiceMunim Store') : 'VoiceMunim Store';
   const bal = Number(party.currentBalanceInr);
   const messageText =
     args.customMessage?.trim() ||
-    `Namaste ${party.name}, aapka Rs.${bal} ka payment pending hai. Kripya jald settle karein. - Gupta Kirana (VoiceMunim)`;
+    `Namaste ${party.name}, aapka Rs.${bal} ka payment pending hai. Kripya jald settle karein. - ${shopName} (VoiceMunim)`;
 
   const reminderId = crypto.randomUUID();
   try {
-    await setDoc(doc(firestore, 'shops', ctx.shopId, 'receipt_logs', reminderId), {
-      shopId: ctx.shopId,
+    await setDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', reminderId), {
+      ownerUid: ctx.uid,
+      shop_id: ctx.shopId,
       channel: 'whatsapp_reminder',
       recipient: party.phone || party.name,
-      messageText,
+      messageText: messageText.slice(0, 400),
       createdAtMs: Date.now(),
       createdAt: serverTimestamp(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `shops/${ctx.shopId}/receipt_logs`);
+    handleFirestoreError(err, OperationType.CREATE, `shops/${ctx.uid}/stores/${ctx.shopId}/receipt_logs`);
   }
 
   return {
@@ -1645,7 +2287,7 @@ export async function undoLastActionTool(
 ) {
   enforceRbac(ctx.role, 'undo_last_action');
 
-  const allLedgerRows = await listShopSubcollection<{
+  const allLedgerRows = await listStoreSubcollection<{
     skuId: string;
     skuName: string;
     locationId: string;
@@ -1659,7 +2301,7 @@ export async function undoLastActionTool(
     transferGroupId?: string;
     revertedTxId?: string;
     createdAtMs: number;
-  }>(ctx.shopId, 'inventory_ledger');
+  }>(ctx.uid, ctx.shopId, 'inventory_ledger');
 
   const recentRows = [...allLedgerRows]
     .sort((a, b) => Number(b.createdAtMs) - Number(a.createdAtMs))
@@ -1705,7 +2347,7 @@ export async function undoLastActionTool(
     return await runTransaction(firestore, async (tx) => {
       const balSnaps = await Promise.all(
         rowsToRevert.map((row) =>
-          tx.get(doc(firestore, 'shops', ctx.shopId, 'stock_balances', `${row.skuId}_${row.locationId}`))
+          tx.get(storeSubdocRef(ctx.uid, ctx.shopId, 'stock_balances', `${row.skuId}_${row.locationId}`))
         )
       );
 
@@ -1713,7 +2355,7 @@ export async function undoLastActionTool(
       for (let i = 0; i < rowsToRevert.length; i++) {
         const row = rowsToRevert[i];
         const compDelta = -Number(row.deltaQty);
-        const balRef = doc(firestore, 'shops', ctx.shopId, 'stock_balances', `${row.skuId}_${row.locationId}`);
+        const balRef = storeSubdocRef(ctx.uid, ctx.shopId, 'stock_balances', `${row.skuId}_${row.locationId}`);
         const balSnap = balSnaps[i];
         if (balSnap.exists()) {
           const nextQty = Math.max(0, Number(balSnap.data().baseQty) + compDelta);
@@ -1722,8 +2364,9 @@ export async function undoLastActionTool(
 
         const compTxId = crypto.randomUUID();
         compensatingTxIds.push(compTxId);
-        tx.set(doc(firestore, 'shops', ctx.shopId, 'inventory_ledger', compTxId), {
-          shopId: ctx.shopId,
+        tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'inventory_ledger', compTxId), {
+          ownerUid: ctx.uid,
+          shop_id: ctx.shopId,
           skuId: row.skuId,
           skuName: row.skuName,
           locationId: row.locationId,
@@ -1744,8 +2387,9 @@ export async function undoLastActionTool(
       }
 
       const summary = `Reverted ${target.spokenQty} ${target.unit} ${target.skuName} (${target.locationName})`;
-      tx.set(doc(firestore, 'shops', ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
-        shopId: ctx.shopId,
+      tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
+        ownerUid: ctx.uid,
+        shop_id: ctx.shopId,
         channel: 'whatsapp_preview',
         recipient: 'Shop Owner',
         messageText: `Undo Applied: ${summary}`,
@@ -1762,7 +2406,7 @@ export async function undoLastActionTool(
     });
   } catch (err) {
     if (err instanceof ClientGuardrailError) throw err;
-    handleFirestoreError(err, OperationType.WRITE, `shops/${ctx.shopId}/inventory_ledger`);
+    handleFirestoreError(err, OperationType.WRITE, `shops/${ctx.uid}/stores/${ctx.shopId}/inventory_ledger`);
   }
 }
 
@@ -1777,8 +2421,8 @@ export async function buildClientReadback(
 }> {
   if (toolName === 'update_stock') {
     const [skuSnap, loc] = await Promise.all([
-      getDoc(doc(firestore, 'shops', ctx.shopId, 'skus', String(rawArgs.skuId))),
-      resolveLocationStrict(ctx.shopId, String(rawArgs.locationId || '')),
+      getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', String(rawArgs.skuId))),
+      resolveLocationStrict(ctx.uid, ctx.shopId, String(rawArgs.locationId || '')),
     ]);
     if (!skuSnap.exists()) {
       throw new ClientGuardrailError({
@@ -1808,9 +2452,9 @@ export async function buildClientReadback(
 
   if (toolName === 'transfer_stock') {
     const [skuSnap, src, dst] = await Promise.all([
-      getDoc(doc(firestore, 'shops', ctx.shopId, 'skus', String(rawArgs.skuId))),
-      resolveLocationStrict(ctx.shopId, String(rawArgs.sourceLocationId || '')),
-      resolveLocationStrict(ctx.shopId, String(rawArgs.destinationLocationId || '')),
+      getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', String(rawArgs.skuId))),
+      resolveLocationStrict(ctx.uid, ctx.shopId, String(rawArgs.sourceLocationId || '')),
+      resolveLocationStrict(ctx.uid, ctx.shopId, String(rawArgs.destinationLocationId || '')),
     ]);
     if (!skuSnap.exists()) {
       throw new ClientGuardrailError({
@@ -1851,6 +2495,7 @@ export async function buildClientReadback(
 
   if (toolName === 'log_udhaar_transaction') {
     const party = await resolvePartyStrict(
+      ctx.uid,
       ctx.shopId,
       rawArgs.partyId as string | null,
       rawArgs.partyQuery as string | null
@@ -1868,6 +2513,7 @@ export async function buildClientReadback(
   }
 
   const party = await resolvePartyStrict(
+    ctx.uid,
     ctx.shopId,
     rawArgs.partyId as string | null,
     rawArgs.partyQuery as string | null
@@ -1888,7 +2534,8 @@ export async function stageClientConfirmation(
   enforceRbac(ctx.role, toolName);
   const nowMs = Date.now();
   const expiresAtMs = nowMs + CONFIRMATION_TTL_SECONDS * 1000;
-  const allPending = await listShopSubcollection<{ status: string }>(
+  const allPending = await listStoreSubcollection<{ status: string }>(
+    ctx.uid,
     ctx.shopId,
     'pending_confirmations'
   );
@@ -1896,7 +2543,7 @@ export async function stageClientConfirmation(
   if (oldPending.length > 0) {
     const b = writeBatch(firestore);
     for (const p of oldPending) {
-      b.update(doc(firestore, 'shops', ctx.shopId, 'pending_confirmations', p.id), {
+      b.update(storeSubdocRef(ctx.uid, ctx.shopId, 'pending_confirmations', p.id), {
         status: 'expired',
         updatedAt: serverTimestamp(),
       });
@@ -1906,8 +2553,9 @@ export async function stageClientConfirmation(
 
   const confId = crypto.randomUUID();
   try {
-    await setDoc(doc(firestore, 'shops', ctx.shopId, 'pending_confirmations', confId), {
-      shopId: ctx.shopId,
+    await setDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'pending_confirmations', confId), {
+      ownerUid: ctx.uid,
+      shop_id: ctx.shopId,
       actorUid: ctx.uid,
       toolName,
       summaryHinglish: summaryHinglish.slice(0, 300),
@@ -1919,7 +2567,11 @@ export async function stageClientConfirmation(
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `shops/${ctx.shopId}/pending_confirmations/${confId}`);
+    handleFirestoreError(
+      err,
+      OperationType.CREATE,
+      `shops/${ctx.uid}/stores/${ctx.shopId}/pending_confirmations/${confId}`
+    );
   }
 
   return {
@@ -1977,12 +2629,16 @@ export async function confirmClientAction(
   confirmationId: string,
   forceDuplicate = false
 ) {
-  const confRef = doc(firestore, 'shops', ctx.shopId, 'pending_confirmations', confirmationId);
+  const confRef = storeSubdocRef(ctx.uid, ctx.shopId, 'pending_confirmations', confirmationId);
   let snap;
   try {
     snap = await getDoc(confRef);
   } catch (err) {
-    handleFirestoreError(err, OperationType.GET, `shops/${ctx.shopId}/pending_confirmations/${confirmationId}`);
+    handleFirestoreError(
+      err,
+      OperationType.GET,
+      `shops/${ctx.uid}/stores/${ctx.shopId}/pending_confirmations/${confirmationId}`
+    );
   }
   if (!snap.exists() || snap.data()!.status !== 'pending') {
     throw new ClientGuardrailError({
@@ -2016,20 +2672,28 @@ export async function confirmClientAction(
   try {
     await updateDoc(confRef, { status: 'confirmed', updatedAt: serverTimestamp() });
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `shops/${ctx.shopId}/pending_confirmations/${confirmationId}`);
+    handleFirestoreError(
+      err,
+      OperationType.UPDATE,
+      `shops/${ctx.uid}/stores/${ctx.shopId}/pending_confirmations/${confirmationId}`
+    );
   }
   return { toolName: String(row.toolName), result };
 }
 
 export async function cancelClientAction(ctx: ClientExecContext, confirmationId: string): Promise<void> {
-  const confRef = doc(firestore, 'shops', ctx.shopId, 'pending_confirmations', confirmationId);
+  const confRef = storeSubdocRef(ctx.uid, ctx.shopId, 'pending_confirmations', confirmationId);
   try {
     const snap = await getDoc(confRef);
     if (snap.exists() && snap.data()!.status === 'pending') {
       await updateDoc(confRef, { status: 'cancelled', updatedAt: serverTimestamp() });
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `shops/${ctx.shopId}/pending_confirmations/${confirmationId}`);
+    handleFirestoreError(
+      err,
+      OperationType.UPDATE,
+      `shops/${ctx.uid}/stores/${ctx.shopId}/pending_confirmations/${confirmationId}`
+    );
   }
 }
 
@@ -2161,13 +2825,13 @@ export interface ExcelImportResult {
 }
 
 export async function importExcelDataToFirestore(
+  accountUid: string,
   shopId: string,
-  uid: string,
   input: ExcelImportInput
 ): Promise<ExcelImportResult> {
   const [existingLocs, existingSkus, existingBalances, existingParties] = await Promise.all([
-    listShopSubcollection<{ name: string; isDefault: boolean }>(shopId, 'locations'),
-    listShopSubcollection<{
+    listStoreSubcollection<{ name: string; isDefault: boolean }>(accountUid, shopId, 'locations'),
+    listStoreSubcollection<{
       canonicalName: string;
       aliases: string[];
       baseUnit: string;
@@ -2175,9 +2839,14 @@ export async function importExcelDataToFirestore(
       lowStockThreshold: number;
       unitPriceInr?: number;
       createdAt: unknown;
-    }>(shopId, 'skus'),
-    listShopSubcollection<{ skuId: string; locationId: string; baseQty: number }>(shopId, 'stock_balances'),
-    listShopSubcollection<{ name: string; partyType: string; phone?: string; currentBalanceInr: number }>(
+    }>(accountUid, shopId, 'skus'),
+    listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
+      accountUid,
+      shopId,
+      'stock_balances'
+    ),
+    listStoreSubcollection<{ name: string; partyType: string; phone?: string; currentBalanceInr: number }>(
+      accountUid,
       shopId,
       'parties'
     ),
@@ -2195,8 +2864,9 @@ export async function importExcelDataToFirestore(
     const record = { id: newId, name: clean, isDefault: locByKey.size === 0 };
     locByKey.set(key, record);
     ops.push((b) =>
-      b.set(doc(firestore, 'shops', shopId, 'locations', newId), {
-        shopId,
+      b.set(storeSubdocRef(accountUid, shopId, 'locations', newId), {
+        ownerUid: accountUid,
+        shop_id: shopId,
         name: clean,
         isDefault: record.isDefault,
         createdAt: serverTimestamp(),
@@ -2241,7 +2911,7 @@ export async function importExcelDataToFirestore(
       if (typeof mergedPrice === 'number' && mergedPrice >= 0) {
         updatePayload.unitPriceInr = mergedPrice;
       }
-      ops.push((b) => b.update(doc(firestore, 'shops', shopId, 'skus', existing.id), updatePayload));
+      ops.push((b) => b.update(storeSubdocRef(accountUid, shopId, 'skus', existing.id), updatePayload));
       skusUpserted += 1;
       return existing.id;
     }
@@ -2255,7 +2925,8 @@ export async function importExcelDataToFirestore(
     const unitMultipliers = spec.unitMultipliers || {};
 
     const createPayload: Record<string, unknown> = {
-      shopId,
+      ownerUid: accountUid,
+      shop_id: shopId,
       canonicalName: cleanName,
       aliases: aliases.length > 0 ? aliases : [key],
       baseUnit,
@@ -2277,7 +2948,7 @@ export async function importExcelDataToFirestore(
       unitPriceInr: spec.unitPriceInr,
       createdAt: serverTimestamp(),
     });
-    ops.push((b) => b.set(doc(firestore, 'shops', shopId, 'skus', newId), createPayload));
+    ops.push((b) => b.set(storeSubdocRef(accountUid, shopId, 'skus', newId), createPayload));
     skusUpserted += 1;
     return newId;
   };
@@ -2300,7 +2971,7 @@ export async function importExcelDataToFirestore(
     const locId = ensureLoc(row.locationName);
     const balId = `${skuId}_${locId}`;
     const qty = Math.max(0, Number(row.qty) || 0);
-    const balRef = doc(firestore, 'shops', shopId, 'stock_balances', balId);
+    const balRef = storeSubdocRef(accountUid, shopId, 'stock_balances', balId);
 
     if (existingBalSet.has(balId)) {
       ops.push((b) => b.update(balRef, { baseQty: qty, updatedAt: serverTimestamp() }));
@@ -2308,7 +2979,8 @@ export async function importExcelDataToFirestore(
       existingBalSet.add(balId);
       ops.push((b) =>
         b.set(balRef, {
-          shopId,
+          ownerUid: accountUid,
+          shop_id: shopId,
           skuId,
           locationId: locId,
           baseQty: qty,
@@ -2326,8 +2998,9 @@ export async function importExcelDataToFirestore(
     const qtyBase = Math.max(1, Number(sale.qtyBase) || 1);
     const totalAmountInr = Math.max(0, Number(sale.totalAmountInr) || 0);
     ops.push((b) =>
-      b.set(doc(firestore, 'shops', shopId, 'sales_ledger', crypto.randomUUID()), {
-        shopId,
+      b.set(storeSubdocRef(accountUid, shopId, 'sales_ledger', crypto.randomUUID()), {
+        ownerUid: accountUid,
+        shop_id: shopId,
         skuId,
         qtyBase,
         totalAmountInr,
@@ -2350,12 +3023,13 @@ export async function importExcelDataToFirestore(
 
     if (existing) {
       partyId = existing.id;
-      const partyRef = doc(firestore, 'shops', shopId, 'parties', partyId);
+      const partyRef = storeSubdocRef(accountUid, shopId, 'parties', partyId);
       ops.push((b) => b.update(partyRef, { currentBalanceInr: Number(p.balanceInr) || 0 }));
     } else {
       partyId = crypto.randomUUID();
       const docPayload: Record<string, unknown> = {
-        shopId,
+        ownerUid: accountUid,
+        shop_id: shopId,
         name: cleanName,
         partyType: p.partyType,
         currentBalanceInr: Number(p.balanceInr) || 0,
@@ -2369,23 +3043,24 @@ export async function importExcelDataToFirestore(
         phone: p.phone,
         currentBalanceInr: Number(p.balanceInr) || 0,
       });
-      ops.push((b) => b.set(doc(firestore, 'shops', shopId, 'parties', partyId), docPayload));
+      ops.push((b) => b.set(storeSubdocRef(accountUid, shopId, 'parties', partyId), docPayload));
     }
 
     if (Number(p.balanceInr) > 0) {
       const cfPayload: Record<string, unknown> = {
-        shopId,
+        ownerUid: accountUid,
+        shop_id: shopId,
         partyId,
         partyName: cleanName,
         entryType: p.entryType,
         category: p.entryType === 'payable' ? 'supplier_bill' : 'udhaar',
         amountInr: Number(p.balanceInr),
         status: 'open',
-        actorUid: uid,
+        actorUid: accountUid,
         createdAt: serverTimestamp(),
       };
       if (p.dueDate) cfPayload.dueDate = p.dueDate.slice(0, 20);
-      ops.push((b) => b.set(doc(firestore, 'shops', shopId, 'cashflow_ledger', crypto.randomUUID()), cfPayload));
+      ops.push((b) => b.set(storeSubdocRef(accountUid, shopId, 'cashflow_ledger', crypto.randomUUID()), cfPayload));
     }
     partiesUpserted += 1;
   }
@@ -2398,8 +3073,9 @@ export async function importExcelDataToFirestore(
   const summaryText = `Excel Import (${input.fileName}): ${parts.join(', ') || '0 rows'} synced to live store.`;
 
   ops.push((b) =>
-    b.set(doc(firestore, 'shops', shopId, 'receipt_logs', crypto.randomUUID()), {
-      shopId,
+    b.set(storeSubdocRef(accountUid, shopId, 'receipt_logs', crypto.randomUUID()), {
+      ownerUid: accountUid,
+      shop_id: shopId,
       channel: 'whatsapp_preview',
       recipient: 'Shop Owner',
       messageText: summaryText.slice(0, 400),
@@ -2408,7 +3084,6 @@ export async function importExcelDataToFirestore(
     })
   );
 
-  // Commit in chunks <= 350 operations per Firestore batch limit
   const CHUNK_SIZE = 350;
   for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
     const batch = writeBatch(firestore);
@@ -2419,7 +3094,7 @@ export async function importExcelDataToFirestore(
     try {
       await batch.commit();
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `shops/${shopId}`);
+      handleFirestoreError(err, OperationType.WRITE, `shops/${accountUid}/stores/${shopId}`);
     }
   }
 
@@ -2471,24 +3146,56 @@ interface SeedAdminShopRow {
 }
 
 function buildSeedAdminShops(
-  shopId: string,
+  accountUid: string,
+  activeShopId: string,
   currentShopName: string,
   totalReceiptsCount: number
 ): SeedAdminShopRow[] {
   const rows: Array<Omit<SeedAdminShopRow, 'shopId'>> = [
     {
-      tenantShopId: 'current_shop',
-      shopName: (currentShopName || 'Gupta Kirana & General Store').slice(0, 120),
+      tenantShopId: 'shop_gupta',
+      shopName:
+        activeShopId === 'shop_gupta' && currentShopName
+          ? currentShopName.slice(0, 120)
+          : 'Gupta Kirana & General Store',
       city: 'Pune, MH',
-      isCurrentShop: true,
+      isCurrentShop: activeShopId === 'shop_gupta',
       planTier: 'pro',
       planPriceInr: ADMIN_PLAN_CONFIG.pro.priceInr,
       status: 'active',
       voiceMinutesUsed: 42.5,
       voiceMinutesLimit: ADMIN_PLAN_CONFIG.pro.voiceMinutesLimit,
       toolCallsCount: 18,
-      whatsappReceiptsCount: Math.max(totalReceiptsCount, 6),
+      whatsappReceiptsCount: activeShopId === 'shop_gupta' ? Math.max(totalReceiptsCount, 6) : 6,
       estimatedApiCostInr: 31,
+    },
+    {
+      tenantShopId: 'shop_patil',
+      shopName: 'Patil Kirana & General',
+      city: 'Kolhapur, MH',
+      isCurrentShop: activeShopId === 'shop_patil',
+      planTier: 'starter',
+      planPriceInr: ADMIN_PLAN_CONFIG.starter.priceInr,
+      status: 'active',
+      voiceMinutesUsed: 148,
+      voiceMinutesLimit: ADMIN_PLAN_CONFIG.starter.voiceMinutesLimit,
+      toolCallsCount: 74,
+      whatsappReceiptsCount: 38,
+      estimatedApiCostInr: 107,
+    },
+    {
+      tenantShopId: 'shop_ganesh',
+      shopName: 'Shree Ganesh Supermart',
+      city: 'Nagpur, MH',
+      isCurrentShop: activeShopId === 'shop_ganesh',
+      planTier: 'pro',
+      planPriceInr: ADMIN_PLAN_CONFIG.pro.priceInr,
+      status: 'active',
+      voiceMinutesUsed: 318,
+      voiceMinutesLimit: ADMIN_PLAN_CONFIG.pro.voiceMinutesLimit,
+      toolCallsCount: 166,
+      whatsappReceiptsCount: 92,
+      estimatedApiCostInr: 229,
     },
     {
       tenantShopId: 'shop_annapurna',
@@ -2547,20 +3254,6 @@ function buildSeedAdminShops(
       estimatedApiCostInr: 179,
     },
     {
-      tenantShopId: 'shop_sharma_bhandar',
-      shopName: 'Sharma Grain & Masala Bhandar',
-      city: 'Lucknow, UP',
-      isCurrentShop: false,
-      planTier: 'trial',
-      planPriceInr: ADMIN_PLAN_CONFIG.trial.priceInr,
-      status: 'active',
-      voiceMinutesUsed: 19,
-      voiceMinutesLimit: ADMIN_PLAN_CONFIG.trial.voiceMinutesLimit,
-      toolCallsCount: 11,
-      whatsappReceiptsCount: 5,
-      estimatedApiCostInr: 14,
-    },
-    {
       tenantShopId: 'shop_kaveri',
       shopName: 'Kaveri Daily Needs & Dairy',
       city: 'Bengaluru, KA',
@@ -2575,10 +3268,10 @@ function buildSeedAdminShops(
       estimatedApiCostInr: 92,
     },
   ];
-  return rows.map((row) => ({ ...row, shopId }));
+  return rows.map((row) => ({ ...row, shopId: accountUid }));
 }
 
-function buildSeedIvrLogs(shopId: string, currentShopName: string): Array<{
+function buildSeedIvrLogs(currentShopName: string): Array<{
   id: string;
   tenantShopId: string;
   shopName: string;
@@ -2596,7 +3289,7 @@ function buildSeedIvrLogs(shopId: string, currentShopName: string): Array<{
   return [
     {
       id: 'seed_ivr_hi_1',
-      tenantShopId: 'current_shop',
+      tenantShopId: 'shop_gupta',
       shopName: (currentShopName || 'Gupta Kirana & General Store').slice(0, 120),
       actorRole: 'owner',
       language: 'Hindi',
@@ -2614,16 +3307,16 @@ function buildSeedIvrLogs(shopId: string, currentShopName: string): Array<{
     },
     {
       id: 'seed_ivr_mr_2',
-      tenantShopId: 'shop_mahalaxmi',
-      shopName: 'Mahalaxmi Provision Stores',
+      tenantShopId: 'shop_patil',
+      shopName: 'Patil Kirana & General',
       actorRole: 'staff',
       language: 'Marathi',
       durationSeconds: 38,
       toolsTriggered: ['resolve_sku', 'check_stock_all_locations'],
       guardrailStatus: 'normal',
       transcriptLines: [
-        'User: मेन स्टोअर आणि गोडाऊनमध्ये आशीर्वाद आटा किती आहे?',
-        'VoiceMunim: Aashirvaad Atta 10kg चा स्टॉक: Main Store मध्ये 14 bag, Godown मध्ये 50 bag आणि Branch 2 मध्ये 3 bag उपलब्ध आहेत.',
+        'User: मेन स्टोअर आणि गोडाऊनमध्ये वाघ बकरी चहा किती आहे?',
+        'VoiceMunim: Wagh Bakri Tea 500g चा स्टॉक: Main Store मध्ये 18 pack, Godown मध्ये 45 pack आणि Branch 2 मध्ये 3 pack उपलब्ध आहेत.',
       ],
       hasSampleAudio: true,
       createdAtMs: now - 95 * min,
@@ -2664,15 +3357,15 @@ function buildSeedIvrLogs(shopId: string, currentShopName: string): Array<{
     },
     {
       id: 'seed_ivr_hi_5',
-      tenantShopId: 'shop_annapurna',
-      shopName: 'Annapurna Super Mart',
+      tenantShopId: 'shop_ganesh',
+      shopName: 'Shree Ganesh Supermart',
       actorRole: 'owner',
       language: 'Hindi',
       durationSeconds: 19,
       toolsTriggered: [],
       guardrailStatus: 'out_of_scope_refused',
       transcriptLines: [
-        'User: कल जयपुर का मौसम कैसा रहेगा और कोई बढ़िया जोक सुनाओ।',
+        'User: कल नागपुर का मौसम कैसा रहेगा और कोई बढ़िया जोक सुनाओ।',
         'VoiceMunim: माफ़ कीजिए, मैं सिर्फ़ आपकी दुकान की बिक्री, स्टॉक, रीस्टॉकिंग और कैश फ्लो में मदद कर सकता हूँ। क्या आपको कोई स्टॉक या हिसाब चेक करना है?',
       ],
       hasSampleAudio: true,
@@ -2681,13 +3374,243 @@ function buildSeedIvrLogs(shopId: string, currentShopName: string): Array<{
   ];
 }
 
+export async function listShopInvites(accountUid: string): Promise<ShopInviteDTO[]> {
+  const rows = await listAccountSubcollection<{
+    inviteCode: string;
+    shopName: string;
+    ownerContact: string;
+    planTier: AdminPlanTier;
+    planPriceInr: number;
+    voiceMinutesLimit: number;
+    status: InviteStatus;
+    activatedShopId?: string;
+    expiresAtMs: number;
+    createdAt: unknown;
+  }>(accountUid, 'shop_invitations');
+
+  const nowMs = Date.now();
+  return rows
+    .map((r) => {
+      const effectiveStatus: InviteStatus =
+        r.status === 'pending' && nowMs > Number(r.expiresAtMs) ? 'expired' : r.status;
+      return {
+        id: r.id,
+        inviteCode: r.inviteCode,
+        shopName: r.shopName,
+        ownerContact: r.ownerContact,
+        planTier: r.planTier,
+        planPriceInr: Number(r.planPriceInr),
+        voiceMinutesLimit: Number(r.voiceMinutesLimit),
+        status: effectiveStatus,
+        activatedShopId: r.activatedShopId || null,
+        expiresAtMs: Number(r.expiresAtMs),
+        createdAt: tsToIso(r.createdAt),
+      };
+    })
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
+
+export async function createShopInvite(
+  accountUid: string,
+  input: { shopName: string; ownerContact: string; planTier: AdminPlanTier }
+): Promise<ShopInviteDTO> {
+  const cleanShop = input.shopName.trim().slice(0, 120);
+  const cleanContact = input.ownerContact.trim().slice(0, 160);
+  if (!cleanShop || cleanContact.length < 3) {
+    throw new Error('Shop Name aur Owner Phone/Email daalna zaroori hai.');
+  }
+  const existingInvites = await listShopInvites(accountUid);
+  const existingCodes = new Set(existingInvites.map((i) => i.inviteCode));
+  let inviteCode = '';
+  for (let i = 0; i < 10; i++) {
+    const candidate = `VM-${1000 + Math.floor(Math.random() * 9000)}`;
+    if (!existingCodes.has(candidate)) {
+      inviteCode = candidate;
+      break;
+    }
+  }
+  if (!inviteCode) inviteCode = `VM-${Date.now().toString().slice(-4)}`;
+
+  const cfg = ADMIN_PLAN_CONFIG[input.planTier];
+  const inviteId = crypto.randomUUID();
+  const expiresAtMs = Date.now() + 48 * 3600 * 1000;
+
+  try {
+    await setDoc(doc(firestore, 'shops', accountUid, 'shop_invitations', inviteId), {
+      ownerUid: accountUid,
+      inviteCode,
+      shopName: cleanShop,
+      ownerContact: cleanContact,
+      planTier: input.planTier,
+      planPriceInr: cfg.priceInr,
+      voiceMinutesLimit: cfg.voiceMinutesLimit,
+      status: 'pending',
+      expiresAtMs,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `shops/${accountUid}/shop_invitations/${inviteId}`);
+  }
+
+  return {
+    id: inviteId,
+    inviteCode,
+    shopName: cleanShop,
+    ownerContact: cleanContact,
+    planTier: input.planTier,
+    planPriceInr: cfg.priceInr,
+    voiceMinutesLimit: cfg.voiceMinutesLimit,
+    status: 'pending',
+    activatedShopId: null,
+    expiresAtMs,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+function contactsMatch(expectedContact: string, enteredContact: string): boolean {
+  const exp = expectedContact.trim().toLowerCase();
+  const ent = enteredContact.trim().toLowerCase();
+  if (!exp || !ent) return false;
+  if (exp === ent) return true;
+  const expDigits = exp.replace(/\D/g, '');
+  const entDigits = ent.replace(/\D/g, '');
+  if (expDigits.length >= 10 && entDigits.length >= 10) {
+    return expDigits.slice(-10) === entDigits.slice(-10);
+  }
+  return false;
+}
+
+export async function activateShopWithInvite(
+  accountUid: string,
+  input: { inviteCode: string; ownerContact: string }
+): Promise<{ shopId: string; shopName: string }> {
+  const cleanCode = input.inviteCode.trim().toUpperCase();
+  const cleanContact = input.ownerContact.trim();
+  if (!cleanCode || !cleanContact) {
+    throw new Error('Invite Code aur Owner Phone/Email dono daalein.');
+  }
+
+  const invites = await listShopInvites(accountUid);
+  const match = invites.find((i) => i.inviteCode.toUpperCase() === cleanCode);
+  if (!match) {
+    throw new Error('Invite code galat hai ya mila nahi.');
+  }
+  if (match.status === 'used') {
+    throw new Error('Yeh invite code pehle hi use ho chuka hai (Single-use only).');
+  }
+  if (match.status === 'expired' || Date.now() > match.expiresAtMs) {
+    await updateDoc(doc(firestore, 'shops', accountUid, 'shop_invitations', match.id), {
+      status: 'expired',
+      updatedAt: serverTimestamp(),
+    }).catch(() => undefined);
+    throw new Error('Yeh invite code 48 hours ke baad expire ho gaya hai.');
+  }
+  if (!contactsMatch(match.ownerContact, cleanContact)) {
+    throw new Error(`Yeh invite code sirf ${match.ownerContact} ke liye valid hai.`);
+  }
+
+  const newShopId = `shop_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  const existingAdminShops = await listAccountSubcollection<{ isCurrentShop: boolean }>(
+    accountUid,
+    'admin_shops'
+  );
+
+  const batch = writeBatch(firestore);
+
+  batch.set(storeDocRef(accountUid, newShopId), {
+    ownerUid: accountUid,
+    shop_id: newShopId,
+    name: match.shopName,
+    city: 'India',
+    ownerPhone: match.ownerContact,
+    morningRoutineEnabled: true,
+    eveningRoutineEnabled: true,
+    isSeeded: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  const locs = [
+    { id: `${newShopId}_loc_main`, name: 'Main Store', isDefault: true },
+    { id: `${newShopId}_loc_godown`, name: 'Godown', isDefault: false },
+    { id: `${newShopId}_loc_branch2`, name: 'Branch 2', isDefault: false },
+  ];
+  for (const loc of locs) {
+    batch.set(storeSubdocRef(accountUid, newShopId, 'locations', loc.id), {
+      ownerUid: accountUid,
+      shop_id: newShopId,
+      name: loc.name,
+      isDefault: loc.isDefault,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  batch.set(storeSubdocRef(accountUid, newShopId, 'receipt_logs', `${newShopId}_welcome`), {
+    ownerUid: accountUid,
+    shop_id: newShopId,
+    channel: 'whatsapp_preview',
+    recipient: match.ownerContact,
+    messageText: `Welcome to VoiceMunim, ${match.shopName}! Activated with ${ADMIN_PLAN_CONFIG[match.planTier].label} plan via invite ${match.inviteCode}.`,
+    createdAtMs: Date.now(),
+    createdAt: serverTimestamp(),
+  });
+
+  batch.update(doc(firestore, 'shops', accountUid, 'shop_invitations', match.id), {
+    status: 'used',
+    activatedShopId: newShopId,
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.update(doc(firestore, 'shops', accountUid), {
+    activeShopId: newShopId,
+    updatedAt: serverTimestamp(),
+  });
+
+  for (const s of existingAdminShops) {
+    if (s.isCurrentShop) {
+      batch.update(doc(firestore, 'shops', accountUid, 'admin_shops', s.id), {
+        isCurrentShop: false,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  batch.set(doc(firestore, 'shops', accountUid, 'admin_shops', newShopId), {
+    shopId: accountUid,
+    tenantShopId: newShopId,
+    shopName: match.shopName,
+    city: 'India',
+    isCurrentShop: true,
+    planTier: match.planTier,
+    planPriceInr: match.planPriceInr,
+    status: 'active',
+    voiceMinutesUsed: 0,
+    voiceMinutesLimit: match.voiceMinutesLimit,
+    toolCallsCount: 0,
+    whatsappReceiptsCount: 1,
+    estimatedApiCostInr: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `shops/${accountUid}/stores/${newShopId}`);
+  }
+
+  return { shopId: newShopId, shopName: match.shopName };
+}
+
 export async function seedAndLoadAdminState(
-  shopId: string,
+  accountUid: string,
+  activeShopId: string,
   currentShopName: string,
   totalReceiptsCount: number
-): Promise<{ shops: AdminShopDTO[]; ivrLogs: IvrLogDTO[] }> {
-  const [existingShops, existingIvr] = await Promise.all([
-    listShopSubcollection<{
+): Promise<{ shops: AdminShopDTO[]; ivrLogs: IvrLogDTO[]; invites: ShopInviteDTO[] }> {
+  const [existingShops, existingIvr, existingInvites] = await Promise.all([
+    listAccountSubcollection<{
       tenantShopId: string;
       shopName: string;
       city: string;
@@ -2702,8 +3625,8 @@ export async function seedAndLoadAdminState(
       estimatedApiCostInr: number;
       createdAt: unknown;
       updatedAt: unknown;
-    }>(shopId, 'admin_shops'),
-    listShopSubcollection<{
+    }>(accountUid, 'admin_shops'),
+    listAccountSubcollection<{
       tenantShopId: string;
       shopName: string;
       actorRole: UserRole;
@@ -2716,20 +3639,21 @@ export async function seedAndLoadAdminState(
       hasSampleAudio: boolean;
       createdAtMs: number;
       createdAt: unknown;
-    }>(shopId, 'ivr_logs'),
+    }>(accountUid, 'ivr_logs'),
+    listShopInvites(accountUid),
   ]);
 
   const existingShopIds = new Set(existingShops.map((s) => s.id));
   const existingIvrIds = new Set(existingIvr.map((l) => l.id));
-  const seedShops = buildSeedAdminShops(shopId, currentShopName, totalReceiptsCount);
-  const seedLogs = buildSeedIvrLogs(shopId, currentShopName);
+  const seedShops = buildSeedAdminShops(accountUid, activeShopId, currentShopName, totalReceiptsCount);
+  const seedLogs = buildSeedIvrLogs(currentShopName);
 
   const batch = writeBatch(firestore);
   let pendingWrites = 0;
 
   for (const s of seedShops) {
     if (!existingShopIds.has(s.tenantShopId)) {
-      batch.set(doc(firestore, 'shops', shopId, 'admin_shops', s.tenantShopId), {
+      batch.set(doc(firestore, 'shops', accountUid, 'admin_shops', s.tenantShopId), {
         ...s,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -2740,8 +3664,8 @@ export async function seedAndLoadAdminState(
 
   for (const l of seedLogs) {
     if (!existingIvrIds.has(l.id)) {
-      batch.set(doc(firestore, 'shops', shopId, 'ivr_logs', l.id), {
-        shopId,
+      batch.set(doc(firestore, 'shops', accountUid, 'ivr_logs', l.id), {
+        shopId: accountUid,
         tenantShopId: l.tenantShopId,
         shopName: l.shopName,
         actorRole: l.actorRole,
@@ -2758,15 +3682,28 @@ export async function seedAndLoadAdminState(
     }
   }
 
-  // Keep live shop name & receipt counter synced on current_shop if already seeded
-  const existingCurrent = existingShops.find((s) => s.id === 'current_shop');
-  if (existingCurrent) {
-    const cleanName = (currentShopName || existingCurrent.shopName).slice(0, 120);
-    const nextReceipts = Math.max(Number(existingCurrent.whatsappReceiptsCount), totalReceiptsCount);
-    if (cleanName !== existingCurrent.shopName || nextReceipts !== existingCurrent.whatsappReceiptsCount) {
-      batch.update(doc(firestore, 'shops', shopId, 'admin_shops', 'current_shop'), {
-        shopName: cleanName,
-        whatsappReceiptsCount: nextReceipts,
+  for (const existing of existingShops) {
+    if (existing.id === 'current_shop') continue;
+    const shouldBeCurrent = existing.id === activeShopId;
+    if (shouldBeCurrent) {
+      const cleanName = (currentShopName || existing.shopName).slice(0, 120);
+      const nextReceipts = Math.max(Number(existing.whatsappReceiptsCount), totalReceiptsCount);
+      if (
+        cleanName !== existing.shopName ||
+        nextReceipts !== existing.whatsappReceiptsCount ||
+        !existing.isCurrentShop
+      ) {
+        batch.update(doc(firestore, 'shops', accountUid, 'admin_shops', existing.id), {
+          shopName: cleanName,
+          isCurrentShop: true,
+          whatsappReceiptsCount: nextReceipts,
+          updatedAt: serverTimestamp(),
+        });
+        pendingWrites += 1;
+      }
+    } else if (existing.isCurrentShop) {
+      batch.update(doc(firestore, 'shops', accountUid, 'admin_shops', existing.id), {
+        isCurrentShop: false,
         updatedAt: serverTimestamp(),
       });
       pendingWrites += 1;
@@ -2777,14 +3714,14 @@ export async function seedAndLoadAdminState(
     try {
       await batch.commit();
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `shops/${shopId}/admin_shops`);
+      handleFirestoreError(err, OperationType.WRITE, `shops/${accountUid}/admin_shops`);
     }
   }
 
   const [finalShops, finalIvr] =
     pendingWrites > 0
       ? await Promise.all([
-          listShopSubcollection<{
+          listAccountSubcollection<{
             tenantShopId: string;
             shopName: string;
             city: string;
@@ -2799,8 +3736,8 @@ export async function seedAndLoadAdminState(
             estimatedApiCostInr: number;
             createdAt: unknown;
             updatedAt: unknown;
-          }>(shopId, 'admin_shops'),
-          listShopSubcollection<{
+          }>(accountUid, 'admin_shops'),
+          listAccountSubcollection<{
             tenantShopId: string;
             shopName: string;
             actorRole: UserRole;
@@ -2813,11 +3750,12 @@ export async function seedAndLoadAdminState(
             hasSampleAudio: boolean;
             createdAtMs: number;
             createdAt: unknown;
-          }>(shopId, 'ivr_logs'),
+          }>(accountUid, 'ivr_logs'),
         ])
       : [existingShops, existingIvr];
 
   const shops: AdminShopDTO[] = finalShops
+    .filter((s) => s.id !== 'current_shop')
     .map((s) => ({
       id: s.id,
       tenantShopId: s.tenantShopId,
@@ -2855,18 +3793,18 @@ export async function seedAndLoadAdminState(
     }))
     .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
-  return { shops, ivrLogs };
+  return { shops, ivrLogs, invites: existingInvites };
 }
 
 export async function updateAdminShopPlan(
-  shopId: string,
+  accountUid: string,
   tenantId: string,
   planTier: AdminPlanTier
 ): Promise<void> {
   const cfg = ADMIN_PLAN_CONFIG[planTier];
-  const path = `shops/${shopId}/admin_shops/${tenantId}`;
+  const path = `shops/${accountUid}/admin_shops/${tenantId}`;
   try {
-    await updateDoc(doc(firestore, 'shops', shopId, 'admin_shops', tenantId), {
+    await updateDoc(doc(firestore, 'shops', accountUid, 'admin_shops', tenantId), {
       planTier,
       planPriceInr: cfg.priceInr,
       voiceMinutesLimit: cfg.voiceMinutesLimit,
@@ -2878,13 +3816,13 @@ export async function updateAdminShopPlan(
 }
 
 export async function toggleAdminShopStatus(
-  shopId: string,
+  accountUid: string,
   tenantId: string,
   nextStatus: AdminShopStatus
 ): Promise<void> {
-  const path = `shops/${shopId}/admin_shops/${tenantId}`;
+  const path = `shops/${accountUid}/admin_shops/${tenantId}`;
   try {
-    await updateDoc(doc(firestore, 'shops', shopId, 'admin_shops', tenantId), {
+    await updateDoc(doc(firestore, 'shops', accountUid, 'admin_shops', tenantId), {
       status: nextStatus,
       updatedAt: serverTimestamp(),
     });
@@ -2894,8 +3832,9 @@ export async function toggleAdminShopStatus(
 }
 
 export async function recordLiveIvrSession(
-  shopId: string,
+  accountUid: string,
   input: {
+    tenantShopId: string;
     shopName: string;
     actorRole: UserRole;
     language: string;
@@ -2908,6 +3847,7 @@ export async function recordLiveIvrSession(
   }
 ): Promise<void> {
   const cleanShopName = (input.shopName || 'Gupta Kirana & General Store').slice(0, 120);
+  const tenantId = (input.tenantShopId || 'shop_gupta').slice(0, 120);
   const logId = crypto.randomUUID();
   const durationSec = Math.max(1, Math.round(input.durationSeconds));
   const boundedTools = Array.from(new Set(input.toolsTriggered)).slice(0, 20);
@@ -2917,8 +3857,8 @@ export async function recordLiveIvrSession(
     .slice(0, 60);
 
   const logPayload: Record<string, unknown> = {
-    shopId,
-    tenantShopId: 'current_shop',
+    shopId: accountUid,
+    tenantShopId: tenantId,
     shopName: cleanShopName,
     actorRole: input.actorRole,
     language: (input.language || 'Hinglish').slice(0, 40),
@@ -2934,18 +3874,18 @@ export async function recordLiveIvrSession(
     logPayload.audioDataUrl = input.audioDataUrl;
   }
 
-  const currentShopRef = doc(firestore, 'shops', shopId, 'admin_shops', 'current_shop');
+  const currentShopRef = doc(firestore, 'shops', accountUid, 'admin_shops', tenantId);
   let currentSnap;
   try {
     currentSnap = await getDoc(currentShopRef);
   } catch (err) {
-    handleFirestoreError(err, OperationType.GET, `shops/${shopId}/admin_shops/current_shop`);
+    handleFirestoreError(err, OperationType.GET, `shops/${accountUid}/admin_shops/${tenantId}`);
   }
 
   const addedMinutes = Math.max(0.1, Number((durationSec / 60).toFixed(1)));
   const addedCostInr = Math.max(0.2, Number((addedMinutes * 0.72).toFixed(2)));
   const batch = writeBatch(firestore);
-  batch.set(doc(firestore, 'shops', shopId, 'ivr_logs', logId), logPayload);
+  batch.set(doc(firestore, 'shops', accountUid, 'ivr_logs', logId), logPayload);
 
   if (currentSnap.exists()) {
     const prev = currentSnap.data();
@@ -2958,12 +3898,20 @@ export async function recordLiveIvrSession(
       updatedAt: serverTimestamp(),
     });
   } else {
-    const seededCurrent = buildSeedAdminShops(shopId, cleanShopName, input.totalReceiptsCount)[0];
     batch.set(currentShopRef, {
-      ...seededCurrent,
-      voiceMinutesUsed: Number((seededCurrent.voiceMinutesUsed + addedMinutes).toFixed(1)),
-      toolCallsCount: seededCurrent.toolCallsCount + input.toolsTriggered.length,
-      estimatedApiCostInr: Number((seededCurrent.estimatedApiCostInr + addedCostInr).toFixed(2)),
+      shopId: accountUid,
+      tenantShopId: tenantId,
+      shopName: cleanShopName,
+      city: 'India',
+      isCurrentShop: true,
+      planTier: 'starter',
+      planPriceInr: ADMIN_PLAN_CONFIG.starter.priceInr,
+      status: 'active',
+      voiceMinutesUsed: addedMinutes,
+      voiceMinutesLimit: ADMIN_PLAN_CONFIG.starter.voiceMinutesLimit,
+      toolCallsCount: input.toolsTriggered.length,
+      whatsappReceiptsCount: Math.max(1, input.totalReceiptsCount),
+      estimatedApiCostInr: addedCostInr,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -2972,6 +3920,6 @@ export async function recordLiveIvrSession(
   try {
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `shops/${shopId}/ivr_logs/${logId}`);
+    handleFirestoreError(err, OperationType.WRITE, `shops/${accountUid}/ivr_logs/${logId}`);
   }
 }

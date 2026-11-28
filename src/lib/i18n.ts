@@ -5,6 +5,7 @@ export interface UiCopy {
     counter: string;
     stock: string;
     cashflow: string;
+    analytics: string;
     logs: string;
   };
   header: {
@@ -42,6 +43,7 @@ export interface UiCopy {
     topMovingTitle: string;
     cashLabel: string;
     upiLabel: string;
+    udhaarLabel: string;
     staffLockTitle: string;
     staffLockBody: string;
     unlockOwnerPin: string;
@@ -57,7 +59,40 @@ export interface UiCopy {
     revertedBadge: string;
     pausedNoticeTitle: string;
     pausedNoticeBody: string;
+    fullReportLink: string;
+    inlineSalesTitle: string;
+    inlineCashflowTitle: string;
+    inlineStockTitle: string;
+    receivablesLabel: string;
+    payablesLabel: string;
+    inStockLabel: string;
+    lowLabel: string;
+    criticalLabel: string;
     formatDeltaSubtext: (absDiffInr: number, isUp: boolean, absPct: number | null) => string;
+  };
+  analytics: {
+    title: string;
+    subtitle: string;
+    weeklyTrendTitle: string;
+    weeklyTrendSub: string;
+    paymentSplitTitle: string;
+    paymentSplitSub: string;
+    fastMovingTitle: string;
+    fastMovingSub: string;
+    slowDeadTitle: string;
+    slowDeadSub: string;
+    branchValueTitle: string;
+    branchValueSub: string;
+    noSalesYet: string;
+    noSlowAlerts: string;
+    zeroSalesTag: string;
+    lowStockTag: string;
+    criticalStockTag: string;
+    totalValueLabel: string;
+    unitsLabel: string;
+    ownerLockTitle: string;
+    ownerLockBody: string;
+    unlockBtn: string;
   };
   stock: {
     title: string;
@@ -108,6 +143,7 @@ export interface UiCopy {
     connectSheetPlaceholder: string;
     connectSheetBtn: string;
     accountTitle: string;
+    switchShopBtn: string;
     adminTitle: string;
     adminDesc: string;
     adminBtn: string;
@@ -121,6 +157,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       counter: 'Counter',
       stock: 'Stock',
       cashflow: 'Hisaab',
+      analytics: 'Report',
       logs: 'History',
     },
     header: {
@@ -158,6 +195,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       topMovingTitle: 'Sabse Zyada Bikne Wale Items',
       cashLabel: 'Cash',
       upiLabel: 'UPI',
+      udhaarLabel: 'Udhaar',
       staffLockTitle: 'Staff Mode Chalu Hai',
       staffLockBody:
         'Bikri totals, udhaar aur branch transfer Owner PIN se surakshit hain. Aap item ka stock check aur update kar sakte hain.',
@@ -175,6 +213,15 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       pausedNoticeTitle: 'Voice Counter Abhi Paused Hai',
       pausedNoticeBody:
         'Admin Panel se is dukaan ka voice mic pause kiya gaya hai. Resume karne ke liye Settings -> Admin kholein.',
+      fullReportLink: 'Full Report dekhein →',
+      inlineSalesTitle: '4-Hafte ki Bikri aur Payment Split',
+      inlineCashflowTitle: 'Udhaar vs. Dene Wale Bills',
+      inlineStockTitle: 'Dukaan Stock Health',
+      receivablesLabel: 'Lene Hain (Udhaar)',
+      payablesLabel: 'Dene Hain (Bills)',
+      inStockLabel: 'In Stock',
+      lowLabel: 'Kam',
+      criticalLabel: 'Critical',
       formatDeltaSubtext: (absDiffInr, isUp, absPct) => {
         const amt = `₹${Math.round(absDiffInr).toLocaleString('en-IN')}`;
         const pctStr = absPct !== null ? ` (${isUp ? '↑' : '↓'} ${Math.round(absPct)}%)` : '';
@@ -182,6 +229,31 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
           ? `Pichle hafte se ${amt} zyada${pctStr}`
           : `Pichle hafte se ${amt} kam${pctStr}`;
       },
+    },
+    analytics: {
+      title: 'Dukaan Report aur Analytics',
+      subtitle: '4-hafte ki bikri trend, payment mode, tez bikne wale items aur branch stock value',
+      weeklyTrendTitle: 'Hafte-dar-Hafte Bikri (Pichle 4 Hafte)',
+      weeklyTrendSub: 'Har hafte ki kul bikri ₹ mein',
+      paymentSplitTitle: 'Payment Mode Split',
+      paymentSplitSub: 'UPI vs. Cash vs. Udhaar hissa',
+      fastMovingTitle: 'Top 5 Tez Bikne Wale Items',
+      fastMovingSub: 'Sabse zyada revenue dene wale SKUs',
+      slowDeadTitle: 'Slow / Kam Stock Alerts',
+      slowDeadSub: 'Dheemi bikri ya kam stock wale items',
+      branchValueTitle: 'Branch-wise Stock Value (₹)',
+      branchValueSub: 'Main Store, Godown aur Branch 2 ka kul stock moolya',
+      noSalesYet: 'Abhi tak koi sales entry record nahi hui hai.',
+      noSlowAlerts: 'Sabhi items acchi speed se bik rahe hain aur stock mein hain.',
+      zeroSalesTag: 'No recent sale',
+      lowStockTag: 'Kam Stock',
+      criticalStockTag: 'Critical Stock',
+      totalValueLabel: 'Kul Value',
+      unitsLabel: 'units',
+      ownerLockTitle: 'Sales Report ke liye Owner PIN Chahiye',
+      ownerLockBody:
+        'Hafte-dar-hafte bikri aur payment split sirf Shop Owner dekh sakte hain. Neeche branch stock details dekhein.',
+      unlockBtn: 'Owner PIN Se Kholein',
     },
     stock: {
       title: 'Dukaan aur Godown Stock',
@@ -233,9 +305,10 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       appendRows: (count) => `${count} Pending Rows Bhejein`,
       connectSheetPlaceholder: 'Ya maujooda Sheet ID paste karein...',
       connectSheetBtn: 'Sheet Jodein',
-      accountTitle: 'Account & Role',
+      accountTitle: 'Account, Shop aur Role',
+      switchShopBtn: 'Switch Shop / Invite Code',
       adminTitle: 'Admin Panel',
-      adminDesc: 'Dukaan plans, voice usage quotas aur IVR session logs dekhein (PIN protected).',
+      adminDesc: 'Dukaan plans, invite codes, voice usage aur IVR session logs dekhein (PIN protected).',
       adminBtn: 'Admin',
       closeBtn: 'Band Karein',
     },
@@ -245,6 +318,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       counter: 'Counter',
       stock: 'Stock',
       cashflow: 'Cash Flow',
+      analytics: 'Analytics',
       logs: 'History',
     },
     header: {
@@ -282,6 +356,7 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       topMovingTitle: 'Top 3 Selling Items',
       cashLabel: 'Cash',
       upiLabel: 'UPI',
+      udhaarLabel: 'Udhaar',
       staffLockTitle: 'Staff Counter Mode Active',
       staffLockBody:
         'Sales totals, cash flow, and branch transfers are protected by Owner PIN. You can check and update item stock cleanly.',
@@ -299,6 +374,15 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       pausedNoticeTitle: 'Voice Counter Paused',
       pausedNoticeBody:
         'Voice mic has been paused from the Admin Panel. Open Settings -> Admin to reactivate this shop.',
+      fullReportLink: 'View Full Report →',
+      inlineSalesTitle: '4-Week Sales & Payment Split',
+      inlineCashflowTitle: 'Receivables vs. Payables',
+      inlineStockTitle: 'Store Stock Health',
+      receivablesLabel: 'Receivables',
+      payablesLabel: 'Payables',
+      inStockLabel: 'In Stock',
+      lowLabel: 'Low',
+      criticalLabel: 'Critical',
       formatDeltaSubtext: (absDiffInr, isUp, absPct) => {
         const amt = `₹${Math.round(absDiffInr).toLocaleString('en-IN')}`;
         const pctStr = absPct !== null ? ` (${isUp ? '↑' : '↓'} ${Math.round(absPct)}%)` : '';
@@ -306,6 +390,31 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
           ? `${amt} more than last week${pctStr}`
           : `${amt} less than last week${pctStr}`;
       },
+    },
+    analytics: {
+      title: 'Store Analytics & Reports',
+      subtitle: '4-week sales trend, payment split, top movers, slow stock alerts, and branch inventory value',
+      weeklyTrendTitle: 'Weekly Sales Trend (Last 4 Weeks)',
+      weeklyTrendSub: 'Total weekly sales in ₹',
+      paymentSplitTitle: 'Payment Mode Split',
+      paymentSplitSub: 'UPI vs. Cash vs. Udhaar breakdown',
+      fastMovingTitle: 'Top 5 Fast-Moving Items',
+      fastMovingSub: 'Highest-revenue SKUs across recent sales',
+      slowDeadTitle: 'Dead / Slow Stock Alerts',
+      slowDeadSub: 'Items with zero recent sales or low/critical stock',
+      branchValueTitle: 'Branch-wise Inventory Value (₹)',
+      branchValueSub: 'Estimated stock value across Main Store, Godown, and Branch 2',
+      noSalesYet: 'No sales recorded yet for this store.',
+      noSlowAlerts: 'All items are moving steadily with healthy stock.',
+      zeroSalesTag: 'Zero recent sales',
+      lowStockTag: 'Low Stock',
+      criticalStockTag: 'Critical Stock',
+      totalValueLabel: 'Total Value',
+      unitsLabel: 'units',
+      ownerLockTitle: 'Owner PIN Required for Sales Analytics',
+      ownerLockBody:
+        'Weekly sales trends and payment splits are restricted to the Shop Owner. Branch inventory health remains visible below.',
+      unlockBtn: 'Unlock with Owner PIN',
     },
     stock: {
       title: 'Shop & Godown Stock',
@@ -357,9 +466,10 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       appendRows: (count) => `Append ${count} Unsynced Rows`,
       connectSheetPlaceholder: 'Or paste an existing Google Sheet ID...',
       connectSheetBtn: 'Connect Sheet ID',
-      accountTitle: 'Account & Role',
+      accountTitle: 'Account, Shop & Role',
+      switchShopBtn: 'Switch Shop / Invite Code',
       adminTitle: 'Admin Panel',
-      adminDesc: 'Monitor store plans, voice quotas, API costs, and IVR recording logs (PIN protected).',
+      adminDesc: 'Monitor store plans, invite codes, voice usage, API costs, and IVR logs (PIN protected).',
       adminBtn: 'Admin',
       closeBtn: 'Close',
     },

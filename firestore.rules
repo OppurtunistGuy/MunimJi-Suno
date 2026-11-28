@@ -27,30 +27,36 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function isShopOwner(shopId) {
-      return isVerifiedUser() && request.auth.uid == shopId;
+    function isAccountOwner(accountUid) {
+      return isVerifiedUser() && request.auth.uid == accountUid;
     }
 
-    function shopExists(shopId) {
-      return exists(/databases/$(database)/documents/shops/$(shopId))
-        || existsAfter(/databases/$(database)/documents/shops/$(shopId));
+    function accountExists(accountUid) {
+      return exists(/databases/$(database)/documents/shops/$(accountUid))
+        || existsAfter(/databases/$(database)/documents/shops/$(accountUid));
     }
 
-    function isValidShop(data, shopId) {
+    function storeExists(accountUid, shopId) {
+      return exists(/databases/$(database)/documents/shops/$(accountUid)/stores/$(shopId))
+        || existsAfter(/databases/$(database)/documents/shops/$(accountUid)/stores/$(shopId));
+    }
+
+    function isValidShop(data, accountUid) {
       return data.keys().hasAll([
-        'ownerUid', 'email', 'ownerName', 'name', 'ownerPhone', 'activeRole',
+        'ownerUid', 'email', 'ownerName', 'activeShopId', 'name', 'ownerPhone', 'activeRole',
         'ownerPinHash', 'staffPinHash', 'morningBriefingTime', 'eveningBriefingTime',
         'morningRoutineEnabled', 'eveningRoutineEnabled', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'ownerUid', 'email', 'ownerName', 'name', 'ownerPhone', 'activeRole',
+        'ownerUid', 'email', 'ownerName', 'activeShopId', 'name', 'ownerPhone', 'activeRole',
         'ownerPinHash', 'staffPinHash', 'sheetId', 'sheetTitle',
         'morningBriefingTime', 'eveningBriefingTime', 'morningRoutineEnabled',
         'eveningRoutineEnabled', 'createdAt', 'updatedAt'
       ])
-      && data.ownerUid is string && data.ownerUid == shopId && data.ownerUid.size() <= 128
+      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
       && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
       && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+      && data.activeShopId is string && isValidId(data.activeShopId)
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
       && data.ownerPhone is string && data.ownerPhone.size() >= 5 && data.ownerPhone.size() <= 24
       && data.activeRole in ['owner', 'staff']
@@ -66,23 +72,48 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
-    function isValidLocation(data, shopId) {
-      return data.keys().hasAll(['shopId', 'name', 'isDefault', 'createdAt'])
-      && data.keys().hasOnly(['shopId', 'name', 'isDefault', 'createdAt'])
-      && data.shopId is string && data.shopId == shopId && data.shopId.size() <= 128
+    function isValidStore(data, accountUid, shopId) {
+      return data.keys().hasAll([
+        'ownerUid', 'shop_id', 'name', 'city', 'ownerPhone',
+        'morningRoutineEnabled', 'eveningRoutineEnabled', 'isSeeded', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'shop_id', 'name', 'city', 'ownerPhone', 'sheetId', 'sheetTitle',
+        'morningRoutineEnabled', 'eveningRoutineEnabled', 'isSeeded', 'createdAt', 'updatedAt'
+      ])
+      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+      && data.ownerPhone is string && data.ownerPhone.size() >= 5 && data.ownerPhone.size() <= 80
+      && (!('sheetId' in data) || (data.sheetId is string && data.sheetId.size() <= 200))
+      && (!('sheetTitle' in data) || (data.sheetTitle is string && data.sheetTitle.size() <= 200))
+      && data.morningRoutineEnabled is bool
+      && data.eveningRoutineEnabled is bool
+      && data.isSeeded is bool
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidLocation(data, accountUid, shopId) {
+      return data.keys().hasAll(['ownerUid', 'shop_id', 'name', 'isDefault', 'createdAt'])
+      && data.keys().hasOnly(['ownerUid', 'shop_id', 'name', 'isDefault', 'createdAt'])
+      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
       && data.isDefault is bool
       && data.createdAt is timestamp;
     }
 
-    function isValidSku(data, shopId) {
+    function isValidSku(data, accountUid, shopId) {
       return data.keys().hasAll([
-        'shopId', 'canonicalName', 'aliases', 'baseUnit', 'unitMultipliers', 'lowStockThreshold', 'createdAt'
+        'ownerUid', 'shop_id', 'canonicalName', 'aliases', 'baseUnit', 'unitMultipliers', 'lowStockThreshold', 'createdAt'
       ])
       && data.keys().hasOnly([
-        'shopId', 'canonicalName', 'aliases', 'baseUnit', 'unitMultipliers', 'lowStockThreshold', 'unitPriceInr', 'createdAt'
+        'ownerUid', 'shop_id', 'canonicalName', 'aliases', 'baseUnit', 'unitMultipliers', 'lowStockThreshold', 'unitPriceInr', 'createdAt'
       ])
-      && data.shopId is string && data.shopId == shopId && data.shopId.size() <= 128
+      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
       && data.canonicalName is string && data.canonicalName.size() >= 1 && data.canonicalName.size() <= 150
       && data.aliases is list && data.aliases.size() >= 1 && data.aliases.size() <= 10 && data.aliases[0] is string
       && data.baseUnit is string && data.baseUnit.size() >= 1 && data.baseUnit.size() <= 40
@@ -92,20 +123,22 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
-    function isValidStockBalance(data, shopId) {
-      return data.keys().hasAll(['shopId', 'skuId', 'locationId', 'baseQty', 'updatedAt'])
-      && data.keys().hasOnly(['shopId', 'skuId', 'locationId', 'baseQty', 'updatedAt'])
-      && data.shopId is string && data.shopId == shopId && data.shopId.size() <= 128
+    function isValidStockBalance(data, accountUid, shopId) {
+      return data.keys().hasAll(['ownerUid', 'shop_id', 'skuId', 'locationId', 'baseQty', 'updatedAt'])
+      && data.keys().hasOnly(['ownerUid', 'shop_id', 'skuId', 'locationId', 'baseQty', 'updatedAt'])
+      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
       && data.skuId is string && isValidId(data.skuId)
       && data.locationId is string && isValidId(data.locationId)
       && data.baseQty is number && data.baseQty >= 0
       && data.updatedAt is timestamp;
     }
 
-    function isValidParty(data, shopId) {
-      return data.keys().hasAll(['shopId', 'name', 'partyType', 'currentBalanceInr', 'createdAt'])
-      && data.keys().hasOnly(['shopId', 'name', 'partyType', 'phone', 'currentBalanceInr', 'createdAt'])
-      && data.shopId is string && data.shopId == shopId && data.shopId.size() <= 128
+    function isValidParty(data, accountUid, shopId) {
+      return data.keys().hasAll(['ownerUid', 'shop_id', 'name', 'partyType', 'currentBalanceInr', 'createdAt'])
+      && data.keys().hasOnly(['ownerUid', 'shop_id', 'name', 'partyType', 'phone', 'currentBalanceInr', 'createdAt'])
+      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
       && data.partyType in ['customer', 'supplier']
       && (!('phone' in data) || (data.phone is string && data.phone.size() <= 24))
@@ -113,18 +146,19 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
-    function isValidInventoryLedger(data, shopId) {
+    function isValidInventoryLedger(data, accountUid, shopId) {
       return data.keys().hasAll([
-        'shopId', 'skuId', 'skuName', 'locationId', 'locationName', 'deltaQty',
+        'ownerUid', 'shop_id', 'skuId', 'skuName', 'locationId', 'locationName', 'deltaQty',
         'spokenQty', 'unit', 'baseUnit', 'actionType', 'actorUid', 'actorRole',
         'idempotencyKey', 'syncedToSheet', 'createdAtMs', 'createdAt'
       ])
       && data.keys().hasOnly([
-        'shopId', 'skuId', 'skuName', 'locationId', 'locationName', 'deltaQty',
+        'ownerUid', 'shop_id', 'skuId', 'skuName', 'locationId', 'locationName', 'deltaQty',
         'spokenQty', 'unit', 'baseUnit', 'actionType', 'actorUid', 'actorRole',
         'idempotencyKey', 'transferGroupId', 'revertedTxId', 'syncedToSheet', 'createdAtMs', 'createdAt'
       ])
-      && data.shopId is string && data.shopId == shopId && data.shopId.size() <= 128
+      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
       && data.skuId is string && isValidId(data.skuId)
       && data.skuName is string && data.skuName.size() >= 1 && data.skuName.size() <= 150
       && data.locationId is string && isValidId(data.locationId)
@@ -144,10 +178,11 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
-    function isValidSalesLedger(data, shopId) {
-      return data.keys().hasAll(['shopId', 'skuId', 'qtyBase', 'totalAmountInr', 'paymentMode', 'soldAtMs', 'createdAt'])
-      && data.keys().hasOnly(['shopId', 'skuId', 'qtyBase', 'totalAmountInr', 'paymentMode', 'soldAtMs', 'createdAt'])
-      && data.shopId is string && data.shopId == shopId && data.shopId.size() <= 128
+    function isValidSalesLedger(data, accountUid, shopId) {
+      return data.keys().hasAll(['ownerUid', 'shop_id', 'skuId', 'qtyBase', 'totalAmountInr', 'paymentMode', 'soldAtMs', 'createdAt'])
+      && data.keys().hasOnly(['ownerUid', 'shop_id', 'skuId', 'qtyBase', 'totalAmountInr', 'paymentMode', 'soldAtMs', 'createdAt'])
+      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
       && data.skuId is string && isValidId(data.skuId)
       && data.qtyBase is number && data.qtyBase > 0
       && data.totalAmountInr is number && data.totalAmountInr >= 0
@@ -156,15 +191,16 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
-    function isValidCashflowLedger(data, shopId) {
+    function isValidCashflowLedger(data, accountUid, shopId) {
       return data.keys().hasAll([
-        'shopId', 'partyName', 'entryType', 'category', 'amountInr', 'status', 'actorUid', 'createdAt'
+        'ownerUid', 'shop_id', 'partyName', 'entryType', 'category', 'amountInr', 'status', 'actorUid', 'createdAt'
       ])
       && data.keys().hasOnly([
-        'shopId', 'partyId', 'partyName', 'entryType', 'category', 'amountInr',
+        'ownerUid', 'shop_id', 'partyId', 'partyName', 'entryType', 'category', 'amountInr',
         'dueDate', 'status', 'paymentMode', 'note', 'idempotencyKey', 'actorUid', 'createdAt'
       ])
-      && data.shopId is string && data.shopId == shopId && data.shopId.size() <= 128
+      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
       && (!('partyId' in data) || (data.partyId is string && isValidId(data.partyId)))
       && data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 120
       && data.entryType in ['receivable', 'payable', 'payment_received', 'new_credit_given', 'payable_paid']
@@ -179,16 +215,17 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
-    function isValidPendingConfirmation(data, shopId) {
+    function isValidPendingConfirmation(data, accountUid, shopId) {
       return data.keys().hasAll([
-        'shopId', 'actorUid', 'toolName', 'summaryHinglish', 'spokenReadback',
+        'ownerUid', 'shop_id', 'actorUid', 'toolName', 'summaryHinglish', 'spokenReadback',
         'payloadJson', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'shopId', 'actorUid', 'toolName', 'summaryHinglish', 'spokenReadback',
+        'ownerUid', 'shop_id', 'actorUid', 'toolName', 'summaryHinglish', 'spokenReadback',
         'payloadJson', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
       ])
-      && data.shopId is string && data.shopId == shopId && data.shopId.size() <= 128
+      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
       && data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128
       && data.toolName is string && data.toolName.size() >= 1 && data.toolName.size() <= 60
       && data.summaryHinglish is string && data.summaryHinglish.size() >= 1 && data.summaryHinglish.size() <= 300
@@ -200,14 +237,15 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
-    function isValidReceiptLog(data, shopId) {
+    function isValidReceiptLog(data, accountUid, shopId) {
       return data.keys().hasAll([
-        'shopId', 'channel', 'recipient', 'messageText', 'createdAtMs', 'createdAt'
+        'ownerUid', 'shop_id', 'channel', 'recipient', 'messageText', 'createdAtMs', 'createdAt'
       ])
       && data.keys().hasOnly([
-        'shopId', 'channel', 'recipient', 'messageText', 'relatedTxId', 'createdAtMs', 'createdAt'
+        'ownerUid', 'shop_id', 'channel', 'recipient', 'messageText', 'relatedTxId', 'createdAtMs', 'createdAt'
       ])
-      && data.shopId is string && data.shopId == shopId && data.shopId.size() <= 128
+      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
       && data.channel is string && data.channel.size() >= 1 && data.channel.size() <= 40
       && data.recipient is string && data.recipient.size() >= 1 && data.recipient.size() <= 120
       && data.messageText is string && data.messageText.size() >= 1 && data.messageText.size() <= 400
@@ -216,7 +254,30 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
-    function isValidAdminShop(data, shopId) {
+    function isValidShopInvite(data, accountUid) {
+      return data.keys().hasAll([
+        'ownerUid', 'inviteCode', 'shopName', 'ownerContact', 'planTier',
+        'planPriceInr', 'voiceMinutesLimit', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'inviteCode', 'shopName', 'ownerContact', 'planTier',
+        'planPriceInr', 'voiceMinutesLimit', 'status', 'activatedShopId', 'expiresAtMs', 'createdAt', 'updatedAt'
+      ])
+      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
+      && data.inviteCode is string && data.inviteCode.size() >= 4 && data.inviteCode.size() <= 24
+      && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
+      && data.ownerContact is string && data.ownerContact.size() >= 3 && data.ownerContact.size() <= 160
+      && data.planTier in ['trial', 'starter', 'pro']
+      && data.planPriceInr is number && data.planPriceInr >= 0
+      && data.voiceMinutesLimit is number && data.voiceMinutesLimit > 0
+      && data.status in ['pending', 'used', 'expired']
+      && (!('activatedShopId' in data) || (data.activatedShopId is string && isValidId(data.activatedShopId)))
+      && data.expiresAtMs is number && data.expiresAtMs > 0
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminShop(data, accountUid) {
       return data.keys().hasAll([
         'shopId', 'tenantShopId', 'shopName', 'city', 'isCurrentShop', 'planTier',
         'planPriceInr', 'status', 'voiceMinutesUsed', 'voiceMinutesLimit',
@@ -229,7 +290,7 @@ service cloud.firestore {
         'toolCallsCount', 'whatsappReceiptsCount', 'estimatedApiCostInr',
         'createdAt', 'updatedAt'
       ])
-      && data.shopId is string && data.shopId == shopId && data.shopId.size() <= 128
+      && data.shopId is string && data.shopId == accountUid && data.shopId.size() <= 128
       && data.tenantShopId is string && isValidId(data.tenantShopId)
       && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
       && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
@@ -246,7 +307,7 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
-    function isValidIvrLog(data, shopId) {
+    function isValidIvrLog(data, accountUid) {
       return data.keys().hasAll([
         'shopId', 'tenantShopId', 'shopName', 'actorRole', 'language',
         'durationSeconds', 'toolsTriggered', 'guardrailStatus', 'transcriptLines',
@@ -257,7 +318,7 @@ service cloud.firestore {
         'durationSeconds', 'toolsTriggered', 'guardrailStatus', 'transcriptLines',
         'audioDataUrl', 'hasSampleAudio', 'createdAtMs', 'createdAt'
       ])
-      && data.shopId is string && data.shopId == shopId && data.shopId.size() <= 128
+      && data.shopId is string && data.shopId == accountUid && data.shopId.size() <= 128
       && data.tenantShopId is string && isValidId(data.tenantShopId)
       && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
       && data.actorRole in ['owner', 'staff']
@@ -274,175 +335,233 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
-    match /shops/{shopId} {
-      allow get: if isValidId(shopId) && isShopOwner(shopId);
+    match /shops/{accountUid} {
+      allow get: if isValidId(accountUid) && isAccountOwner(accountUid);
       allow list: if false;
-      allow create: if isValidId(shopId)
-        && isShopOwner(shopId)
-        && isValidShop(incoming(), shopId)
+      allow create: if isValidId(accountUid)
+        && isAccountOwner(accountUid)
+        && isValidShop(incoming(), accountUid)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(shopId)
-        && isShopOwner(shopId)
-        && isValidShop(incoming(), shopId)
+      allow update: if isValidId(accountUid)
+        && isAccountOwner(accountUid)
+        && isValidShop(incoming(), accountUid)
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['activeRole', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['activeShopId', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['sheetId', 'sheetTitle', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['morningRoutineEnabled', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['eveningRoutineEnabled', 'updatedAt'])
         );
       allow delete: if false;
 
-      match /locations/{locationId} {
-        allow get: if isValidId(shopId) && isValidId(locationId) && isShopOwner(shopId);
-        allow list: if isValidId(shopId) && isShopOwner(shopId) && resource.data.shopId == request.auth.uid;
-        allow create: if isValidId(shopId) && isValidId(locationId)
-          && isShopOwner(shopId)
-          && isValidLocation(incoming(), shopId)
+      match /stores/{shopId} {
+        allow get: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid);
+        allow list: if isValidId(accountUid) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid;
+        allow create: if isValidId(accountUid) && isValidId(shopId)
+          && isAccountOwner(accountUid)
+          && isValidStore(incoming(), accountUid, shopId)
           && incoming().createdAt == request.time
-          && shopExists(shopId);
-        allow update, delete: if false;
-      }
-
-      match /skus/{skuId} {
-        allow get: if isValidId(shopId) && isValidId(skuId) && isShopOwner(shopId);
-        allow list: if isValidId(shopId) && isShopOwner(shopId) && resource.data.shopId == request.auth.uid;
-        allow create: if isValidId(shopId) && isValidId(skuId)
-          && isShopOwner(shopId)
-          && isValidSku(incoming(), shopId)
-          && incoming().createdAt == request.time
-          && shopExists(shopId);
-        allow update: if isValidId(shopId) && isValidId(skuId)
-          && isShopOwner(shopId)
-          && isValidSku(incoming(), shopId)
-          && incoming().shopId == existing().shopId
-          && incoming().createdAt == existing().createdAt;
-        allow delete: if false;
-      }
-
-      match /stock_balances/{balanceId} {
-        allow get: if isValidId(shopId) && isValidId(balanceId) && isShopOwner(shopId);
-        allow list: if isValidId(shopId) && isShopOwner(shopId) && resource.data.shopId == request.auth.uid;
-        allow create: if isValidId(shopId) && isValidId(balanceId)
-          && isShopOwner(shopId)
-          && isValidStockBalance(incoming(), shopId)
           && incoming().updatedAt == request.time
-          && shopExists(shopId);
-        allow update: if isValidId(shopId) && isValidId(balanceId)
-          && isShopOwner(shopId)
-          && isValidStockBalance(incoming(), shopId)
-          && incoming().shopId == existing().shopId
-          && incoming().skuId == existing().skuId
-          && incoming().locationId == existing().locationId
+          && accountExists(accountUid);
+        allow update: if isValidId(accountUid) && isValidId(shopId)
+          && isAccountOwner(accountUid)
+          && isValidStore(incoming(), accountUid, shopId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().shop_id == existing().shop_id
+          && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['baseQty', 'updatedAt']);
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['sheetId', 'sheetTitle', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['morningRoutineEnabled', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['eveningRoutineEnabled', 'updatedAt'])
+          );
         allow delete: if false;
+
+        match /locations/{locationId} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(locationId) && isAccountOwner(accountUid);
+          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(locationId)
+            && isAccountOwner(accountUid)
+            && isValidLocation(incoming(), accountUid, shopId)
+            && incoming().createdAt == request.time
+            && storeExists(accountUid, shopId);
+          allow update, delete: if false;
+        }
+
+        match /skus/{skuId} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(skuId) && isAccountOwner(accountUid);
+          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(skuId)
+            && isAccountOwner(accountUid)
+            && isValidSku(incoming(), accountUid, shopId)
+            && incoming().createdAt == request.time
+            && storeExists(accountUid, shopId);
+          allow update: if isValidId(accountUid) && isValidId(shopId) && isValidId(skuId)
+            && isAccountOwner(accountUid)
+            && isValidSku(incoming(), accountUid, shopId)
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().shop_id == existing().shop_id
+            && incoming().createdAt == existing().createdAt;
+          allow delete: if false;
+        }
+
+        match /stock_balances/{balanceId} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(balanceId) && isAccountOwner(accountUid);
+          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(balanceId)
+            && isAccountOwner(accountUid)
+            && isValidStockBalance(incoming(), accountUid, shopId)
+            && incoming().updatedAt == request.time
+            && storeExists(accountUid, shopId);
+          allow update: if isValidId(accountUid) && isValidId(shopId) && isValidId(balanceId)
+            && isAccountOwner(accountUid)
+            && isValidStockBalance(incoming(), accountUid, shopId)
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().shop_id == existing().shop_id
+            && incoming().skuId == existing().skuId
+            && incoming().locationId == existing().locationId
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['baseQty', 'updatedAt']);
+          allow delete: if false;
+        }
+
+        match /parties/{partyId} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(partyId) && isAccountOwner(accountUid);
+          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(partyId)
+            && isAccountOwner(accountUid)
+            && isValidParty(incoming(), accountUid, shopId)
+            && incoming().createdAt == request.time
+            && storeExists(accountUid, shopId);
+          allow update: if isValidId(accountUid) && isValidId(shopId) && isValidId(partyId)
+            && isAccountOwner(accountUid)
+            && isValidParty(incoming(), accountUid, shopId)
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().shop_id == existing().shop_id
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['currentBalanceInr']);
+          allow delete: if false;
+        }
+
+        match /inventory_ledger/{txId} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(txId) && isAccountOwner(accountUid);
+          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(txId)
+            && isAccountOwner(accountUid)
+            && isValidInventoryLedger(incoming(), accountUid, shopId)
+            && incoming().createdAt == request.time
+            && storeExists(accountUid, shopId);
+          allow update: if isValidId(accountUid) && isValidId(shopId) && isValidId(txId)
+            && isAccountOwner(accountUid)
+            && isValidInventoryLedger(incoming(), accountUid, shopId)
+            && existing().syncedToSheet == false
+            && incoming().syncedToSheet == true
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().shop_id == existing().shop_id
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['syncedToSheet']);
+          allow delete: if false;
+        }
+
+        match /sales_ledger/{saleId} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(saleId) && isAccountOwner(accountUid);
+          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(saleId)
+            && isAccountOwner(accountUid)
+            && isValidSalesLedger(incoming(), accountUid, shopId)
+            && incoming().createdAt == request.time
+            && storeExists(accountUid, shopId);
+          allow update, delete: if false;
+        }
+
+        match /cashflow_ledger/{entryId} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(entryId) && isAccountOwner(accountUid);
+          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(entryId)
+            && isAccountOwner(accountUid)
+            && isValidCashflowLedger(incoming(), accountUid, shopId)
+            && incoming().createdAt == request.time
+            && storeExists(accountUid, shopId);
+          allow update, delete: if false;
+        }
+
+        match /pending_confirmations/{confId} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(confId) && isAccountOwner(accountUid);
+          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(confId)
+            && isAccountOwner(accountUid)
+            && isValidPendingConfirmation(incoming(), accountUid, shopId)
+            && incoming().status == 'pending'
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && storeExists(accountUid, shopId);
+          allow update: if isValidId(accountUid) && isValidId(shopId) && isValidId(confId)
+            && isAccountOwner(accountUid)
+            && isValidPendingConfirmation(incoming(), accountUid, shopId)
+            && existing().status == 'pending'
+            && incoming().status in ['confirmed', 'cancelled', 'expired']
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().shop_id == existing().shop_id
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+          allow delete: if false;
+        }
+
+        match /receipt_logs/{logId} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(logId) && isAccountOwner(accountUid);
+          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(logId)
+            && isAccountOwner(accountUid)
+            && isValidReceiptLog(incoming(), accountUid, shopId)
+            && incoming().createdAt == request.time
+            && storeExists(accountUid, shopId);
+          allow update, delete: if false;
+        }
       }
 
-      match /parties/{partyId} {
-        allow get: if isValidId(shopId) && isValidId(partyId) && isShopOwner(shopId);
-        allow list: if isValidId(shopId) && isShopOwner(shopId) && resource.data.shopId == request.auth.uid;
-        allow create: if isValidId(shopId) && isValidId(partyId)
-          && isShopOwner(shopId)
-          && isValidParty(incoming(), shopId)
-          && incoming().createdAt == request.time
-          && shopExists(shopId);
-        allow update: if isValidId(shopId) && isValidId(partyId)
-          && isShopOwner(shopId)
-          && isValidParty(incoming(), shopId)
-          && incoming().shopId == existing().shopId
-          && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['currentBalanceInr']);
-        allow delete: if false;
-      }
-
-      match /inventory_ledger/{txId} {
-        allow get: if isValidId(shopId) && isValidId(txId) && isShopOwner(shopId);
-        allow list: if isValidId(shopId) && isShopOwner(shopId) && resource.data.shopId == request.auth.uid;
-        allow create: if isValidId(shopId) && isValidId(txId)
-          && isShopOwner(shopId)
-          && isValidInventoryLedger(incoming(), shopId)
-          && incoming().createdAt == request.time
-          && shopExists(shopId);
-        allow update: if isValidId(shopId) && isValidId(txId)
-          && isShopOwner(shopId)
-          && isValidInventoryLedger(incoming(), shopId)
-          && existing().syncedToSheet == false
-          && incoming().syncedToSheet == true
-          && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['syncedToSheet']);
-        allow delete: if false;
-      }
-
-      match /sales_ledger/{saleId} {
-        allow get: if isValidId(shopId) && isValidId(saleId) && isShopOwner(shopId);
-        allow list: if isValidId(shopId) && isShopOwner(shopId) && resource.data.shopId == request.auth.uid;
-        allow create: if isValidId(shopId) && isValidId(saleId)
-          && isShopOwner(shopId)
-          && isValidSalesLedger(incoming(), shopId)
-          && incoming().createdAt == request.time
-          && shopExists(shopId);
-        allow update, delete: if false;
-      }
-
-      match /cashflow_ledger/{entryId} {
-        allow get: if isValidId(shopId) && isValidId(entryId) && isShopOwner(shopId);
-        allow list: if isValidId(shopId) && isShopOwner(shopId) && resource.data.shopId == request.auth.uid;
-        allow create: if isValidId(shopId) && isValidId(entryId)
-          && isShopOwner(shopId)
-          && isValidCashflowLedger(incoming(), shopId)
-          && incoming().createdAt == request.time
-          && shopExists(shopId);
-        allow update, delete: if false;
-      }
-
-      match /pending_confirmations/{confId} {
-        allow get: if isValidId(shopId) && isValidId(confId) && isShopOwner(shopId);
-        allow list: if isValidId(shopId) && isShopOwner(shopId) && resource.data.shopId == request.auth.uid;
-        allow create: if isValidId(shopId) && isValidId(confId)
-          && isShopOwner(shopId)
-          && isValidPendingConfirmation(incoming(), shopId)
+      match /shop_invitations/{inviteId} {
+        allow get: if isValidId(accountUid) && isValidId(inviteId) && isAccountOwner(accountUid);
+        allow list: if isValidId(accountUid) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid;
+        allow create: if isValidId(accountUid) && isValidId(inviteId)
+          && isAccountOwner(accountUid)
+          && isValidShopInvite(incoming(), accountUid)
           && incoming().status == 'pending'
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && shopExists(shopId);
-        allow update: if isValidId(shopId) && isValidId(confId)
-          && isShopOwner(shopId)
-          && isValidPendingConfirmation(incoming(), shopId)
+          && accountExists(accountUid);
+        allow update: if isValidId(accountUid) && isValidId(inviteId)
+          && isAccountOwner(accountUid)
+          && isValidShopInvite(incoming(), accountUid)
           && existing().status == 'pending'
-          && incoming().status in ['confirmed', 'cancelled', 'expired']
+          && incoming().status in ['used', 'expired']
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().inviteCode == existing().inviteCode
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'activatedShopId', 'updatedAt'])
+          );
         allow delete: if false;
       }
 
-      match /receipt_logs/{logId} {
-        allow get: if isValidId(shopId) && isValidId(logId) && isShopOwner(shopId);
-        allow list: if isValidId(shopId) && isShopOwner(shopId) && resource.data.shopId == request.auth.uid;
-        allow create: if isValidId(shopId) && isValidId(logId)
-          && isShopOwner(shopId)
-          && isValidReceiptLog(incoming(), shopId)
-          && incoming().createdAt == request.time
-          && shopExists(shopId);
-        allow update, delete: if false;
-      }
-
       match /admin_shops/{tenantId} {
-        allow get: if isValidId(shopId) && isValidId(tenantId) && isShopOwner(shopId);
-        allow list: if isValidId(shopId) && isShopOwner(shopId) && resource.data.shopId == request.auth.uid;
-        allow create: if isValidId(shopId) && isValidId(tenantId)
-          && isShopOwner(shopId)
-          && isValidAdminShop(incoming(), shopId)
+        allow get: if isValidId(accountUid) && isValidId(tenantId) && isAccountOwner(accountUid);
+        allow list: if isValidId(accountUid) && isAccountOwner(accountUid) && resource.data.shopId == request.auth.uid;
+        allow create: if isValidId(accountUid) && isValidId(tenantId)
+          && isAccountOwner(accountUid)
+          && isValidAdminShop(incoming(), accountUid)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && shopExists(shopId);
-        allow update: if isValidId(shopId) && isValidId(tenantId)
-          && isShopOwner(shopId)
-          && isValidAdminShop(incoming(), shopId)
+          && accountExists(accountUid);
+        allow update: if isValidId(accountUid) && isValidId(tenantId)
+          && isAccountOwner(accountUid)
+          && isValidAdminShop(incoming(), accountUid)
           && incoming().shopId == existing().shopId
           && incoming().tenantShopId == existing().tenantShopId
           && incoming().createdAt == existing().createdAt
@@ -450,20 +569,22 @@ service cloud.firestore {
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['planTier', 'planPriceInr', 'voiceMinutesLimit', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['isCurrentShop', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'voiceMinutesUsed', 'toolCallsCount', 'whatsappReceiptsCount', 'estimatedApiCostInr', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'whatsappReceiptsCount', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'isCurrentShop', 'whatsappReceiptsCount', 'updatedAt'])
           );
         allow delete: if false;
       }
 
       match /ivr_logs/{logId} {
-        allow get: if isValidId(shopId) && isValidId(logId) && isShopOwner(shopId);
-        allow list: if isValidId(shopId) && isShopOwner(shopId) && resource.data.shopId == request.auth.uid;
-        allow create: if isValidId(shopId) && isValidId(logId)
-          && isShopOwner(shopId)
-          && isValidIvrLog(incoming(), shopId)
+        allow get: if isValidId(accountUid) && isValidId(logId) && isAccountOwner(accountUid);
+        allow list: if isValidId(accountUid) && isAccountOwner(accountUid) && resource.data.shopId == request.auth.uid;
+        allow create: if isValidId(accountUid) && isValidId(logId)
+          && isAccountOwner(accountUid)
+          && isValidIvrLog(incoming(), accountUid)
           && incoming().createdAt == request.time
-          && shopExists(shopId);
+          && accountExists(accountUid);
         allow update, delete: if false;
       }
     }

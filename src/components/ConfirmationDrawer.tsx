@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Check, Clock, X } from 'lucide-react';
+import { motion } from 'motion/react';
 import type { PendingConfirmationDTO } from '../shared/toolsContract';
 
 interface ConfirmationDrawerProps {
@@ -44,8 +45,11 @@ export const ConfirmationDrawer: React.FC<ConfirmationDrawerProps> = ({
   if (!confirmation || secondsLeft <= 0) return null;
 
   return (
-    <div
-      className="fixed inset-x-0 bottom-0 z-50 border-t border-slate-200 bg-white/95 p-4 shadow-2xl backdrop-blur-md transition-transform duration-200 lg:inset-x-auto lg:right-6 lg:bottom-6 lg:w-[440px] lg:rounded-2xl lg:border"
+    <motion.div
+      initial={{ opacity: 0, y: 24 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.18, ease: 'easeOut' }}
+      className="fixed inset-x-0 bottom-0 z-50 border-t border-[#E5E7EB] bg-white p-4 shadow-2xl lg:inset-x-auto lg:right-6 lg:bottom-6 lg:w-[440px] lg:rounded-2xl lg:border"
       role="dialog"
       aria-label="Confirm inventory or ledger action"
     >
@@ -83,7 +87,7 @@ export const ConfirmationDrawer: React.FC<ConfirmationDrawerProps> = ({
           type="button"
           disabled={busy}
           onClick={() => onCancel(confirmation.id)}
-          className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#E5E7EB] bg-white px-4 text-sm font-semibold text-slate-700 transition-transform active:scale-[0.98] hover:bg-slate-50 disabled:opacity-50"
         >
           <X className="h-4 w-4" />
           Cancel
@@ -92,12 +96,12 @@ export const ConfirmationDrawer: React.FC<ConfirmationDrawerProps> = ({
           type="button"
           disabled={busy}
           onClick={() => onConfirm(confirmation.id, Boolean(duplicateWarning))}
-          className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#F97316] px-4 text-sm font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
+          className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#F97316] px-4 text-sm font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600 disabled:opacity-50"
         >
           <Check className="h-4 w-4" />
           {duplicateWarning ? 'Confirm Duplicate' : 'Confirm'}
         </button>
       </div>
-    </div>
+    </motion.div>
   );
 };

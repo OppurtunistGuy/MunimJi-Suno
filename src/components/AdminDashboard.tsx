@@ -4,17 +4,22 @@ import {
   ArrowLeft,
   CheckCircle2,
   Clock,
+  Copy,
   Cpu,
   Headphones,
   IndianRupee,
+  KeyRound,
+  MessageCircle,
   PauseCircle,
   PlayCircle,
+  Plus,
   ShieldAlert,
   ShieldCheck,
   Store,
   Wrench,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { formatClockTime, formatFriendlyDate } from '../lib/formatters';
 import { createSynthesizedVoiceSampleWavUrl } from '../lib/liveAudio';
 import {
@@ -23,6 +28,7 @@ import {
   type AdminShopDTO,
   type AdminShopStatus,
   type IvrLogDTO,
+  type ShopInviteDTO,
 } from '../shared/toolsContract';
 
 type AdminTab = 'overview' | 'plans' | 'ivr';
@@ -30,10 +36,16 @@ type AdminTab = 'overview' | 'plans' | 'ivr';
 interface AdminDashboardProps {
   shops: AdminShopDTO[];
   ivrLogs: IvrLogDTO[];
+  invites: ShopInviteDTO[];
   loading: boolean;
   onExitAdmin: () => void;
   onChangePlan: (tenantId: string, planTier: AdminPlanTier) => Promise<void>;
   onToggleStatus: (tenantId: string, nextStatus: AdminShopStatus) => Promise<void>;
+  onCreateInvite: (input: {
+    shopName: string;
+    ownerContact: string;
+    planTier: AdminPlanTier;
+  }) => Promise<ShopInviteDTO>;
 }
 
 function formatDuration(sec: number): string {
@@ -49,13 +61,25 @@ function getPlanBadgeClass(tier: AdminPlanTier): string {
   return 'border-slate-200 bg-white text-slate-600';
 }
 
+function buildInviteWhatsappUrl(invite: ShopInviteDTO): string {
+  const text = `Namaste! Welcome to VoiceMunim (${invite.shopName}). Aapka 48-hour Invite Code: ${invite.inviteCode} (${ADMIN_PLAN_CONFIG[invite.planTier].label} plan). App open karke Settings -> Switch Shop / Invite Code mein enter karein.`;
+  const digits = invite.ownerContact.replace(/\D/g, '');
+  if (digits.length >= 10 && !invite.ownerContact.includes('@')) {
+    const waNum = digits.length === 10 ? `91${digits}` : digits;
+    return `https://wa.me/${waNum}?text=${encodeURIComponent(text)}`;
+  }
+  return `https://wa.me/?text=${encodeURIComponent(text)}`;
+}
+
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   shops,
   ivrLogs,
+  invites,
   loading,
   onExitAdmin,
   onChangePlan,
   onToggleStatus,
+  onCreateInvite,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [busyTenantId, setBusyTenantId] = useState<string | null>(null);
@@ -65,6 +89,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [languageFilter, setLanguageFilter] = useState<string>('all');
   const [selectedLog, setSelectedLog] = useState<IvrLogDTO | null>(null);
   const [synthesizedAudioUrl, setSynthesizedAudioUrl] = useState<string | null>(null);
+
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [inviteShopName, setInviteShopName] = useState('');
+  const [inviteContact, setInviteContact] = useState('');
+  const [invitePlanTier, setInvitePlanTier] = useState<AdminPlanTier>('starter');
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [createdInvite, setCreatedInvite] = useState<ShopInviteDTO | null>(null);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   useEffect(() => {
     if (!selectedLog || selectedLog.audioDataUrl) {
@@ -136,25 +169,63 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleCopyInviteCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(code);
+      window.setTimeout(() => {
+        setCopiedCode((curr) => (curr === code ? null : curr));
+      }, 2500);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
+
+  const handleInviteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setInviteError(null);
+    setInviteBusy(true);
+    try {
+      const invite = await onCreateInvite({
+        shopName: inviteShopName,
+        ownerContact: inviteContact,
+        planTier: invitePlanTier,
+      });
+      setCreatedInvite(invite);
+      setInviteShopName('');
+      setInviteContact('');
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'Failed to create invite');
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
+  const closeInviteModal = () => {
+    setInviteModalOpen(false);
+    setCreatedInvite(null);
+    setInviteError(null);
+  };
+
   const drawerAudioSrc = selectedLog
     ? selectedLog.audioDataUrl || synthesizedAudioUrl || undefined
     : undefined;
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
-      {/* Top Operator Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
+    <div className="min-h-screen bg-[#FAF9F6] text-slate-900">
+      {/* Dark Slate Operator Header (Prompt 3) */}
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#0F172A] text-white">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#F97316] text-white">
               <ShieldCheck className="h-4 w-4" />
             </span>
             <div className="min-w-0">
-              <h1 className="truncate text-sm font-extrabold tracking-tight text-slate-900 sm:text-base">
+              <h1 className="truncate text-sm font-extrabold tracking-tight text-white sm:text-base">
                 VoiceMunim Admin Panel
               </h1>
-              <p className="hidden text-[11px] text-slate-500 sm:block">
-                Multi-shop quota monitoring, plan management &amp; IVR session audit
+              <p className="hidden text-[11px] text-slate-400 sm:block">
+                Multi-shop quota monitoring, invite onboarding &amp; IVR session audit
               </p>
             </div>
           </div>
@@ -162,7 +233,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <button
             type="button"
             onClick={onExitAdmin}
-            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3.5 text-xs font-semibold text-white transition-transform active:scale-[0.98] hover:bg-slate-800"
           >
             <ArrowLeft className="h-4 w-4 text-[#F97316]" />
             <span>Back to Shop App</span>
@@ -170,7 +241,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="mx-auto flex max-w-7xl items-center gap-2 overflow-x-auto border-t border-slate-100 px-4 py-2 sm:px-6">
+        <div className="mx-auto flex max-w-7xl items-center gap-2 overflow-x-auto border-t border-slate-800 px-4 py-2 sm:px-6">
           {[
             { id: 'overview' as const, label: 'Overview' },
             { id: 'plans' as const, label: 'Plans & Usage' },
@@ -182,10 +253,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-xl px-4 text-xs font-semibold transition-colors ${
+                className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-xl px-4 text-xs font-semibold transition-all active:scale-[0.98] ${
                   active
                     ? 'bg-[#F97316] text-white shadow-2xs'
-                    : 'text-slate-600 hover:bg-orange-50 hover:text-slate-900'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                 }`}
               >
                 {tab.label}
@@ -197,16 +268,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 sm:py-6">
         {loading ? (
-          <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+          <div className="rounded-2xl border border-[#E5E7EB] bg-white p-10 text-center text-sm text-slate-500">
             Loading multi-shop usage and IVR audit logs...
           </div>
         ) : (
-          <>
+          <motion.div
+            key={activeTab}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
+          >
             {/* OVERVIEW TAB */}
             {activeTab === 'overview' && (
               <div className="space-y-6">
                 <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  <div className="rounded-2xl border border-slate-200 bg-white p-5">
+                  <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 transition-transform duration-150 hover:-translate-y-0.5">
                     <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                       <span>Total Active Shops</span>
                       <Store className="h-4 w-4 text-[#F97316]" />
@@ -220,7 +296,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <p className="mt-1 text-xs text-slate-500">Stores live on VoiceMunim</p>
                   </div>
 
-                  <div className="rounded-2xl border border-slate-200 bg-white p-5">
+                  <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 transition-transform duration-150 hover:-translate-y-0.5">
                     <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                       <span>Total Voice Minutes (This Month)</span>
                       <Clock className="h-4 w-4 text-[#F97316]" />
@@ -232,7 +308,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <p className="mt-1 text-xs text-slate-500">Live Gemini audio streamed</p>
                   </div>
 
-                  <div className="rounded-2xl border border-slate-200 bg-white p-5">
+                  <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 transition-transform duration-150 hover:-translate-y-0.5">
                     <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                       <span>Est. Gemini API Cost (₹)</span>
                       <Cpu className="h-4 w-4 text-[#F97316]" />
@@ -245,7 +321,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </p>
                   </div>
 
-                  <div className="rounded-2xl border border-slate-200 bg-white p-5">
+                  <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 transition-transform duration-150 hover:-translate-y-0.5">
                     <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                       <span>Monthly Revenue (MRR in ₹)</span>
                       <IndianRupee className="h-4 w-4 text-[#16A34A]" />
@@ -258,7 +334,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </section>
 
                 {/* >=80% Monthly Voice Quota Alert Highlight */}
-                <section className="rounded-2xl border border-slate-200 bg-white p-5">
+                <section className="rounded-2xl border border-[#E5E7EB] bg-white p-5">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
                     <div className="flex items-center gap-2">
                       <AlertTriangle className="h-4 w-4 text-[#D97706]" />
@@ -339,23 +415,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             {/* PLANS & USAGE TAB */}
             {activeTab === 'plans' && (
-              <section className="rounded-2xl border border-slate-200 bg-white">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
+              <div className="space-y-6">
+              <section className="rounded-2xl border border-[#E5E7EB] bg-white">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
                   <div>
                     <h2 className="text-sm font-bold text-slate-900">
                       Shop Plans, Quotas &amp; Unit Economics ({shops.length})
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-500">
-                      Switch subscription tiers or pause a shop&apos;s live voice counter immediately.
+                      Switch subscription tiers, pause live voice counters, or invite new shopkeepers.
                     </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatedInvite(null);
+                      setInviteError(null);
+                      setInviteModalOpen(true);
+                    }}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#F97316] px-3.5 text-xs font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>+ Create Shop Invite</span>
+                  </button>
                 </div>
 
                 {/* Desktop Table (lg+) */}
                 <div className="hidden overflow-x-auto lg:block">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
-                      <tr className="border-b border-slate-200 bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      <tr className="border-b border-[#E5E7EB] bg-[#FAF9F6] text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                         <th className="px-4 py-3">Shop</th>
                         <th className="px-4 py-3">Plan</th>
                         <th className="px-4 py-3">Voice Minutes Used vs. Limit</th>
@@ -636,12 +725,92 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   })}
                 </div>
               </section>
+
+              {/* Pending & Recent Invites Card */}
+              <section className="rounded-2xl border border-[#E5E7EB] bg-white p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                  <div className="flex items-center gap-2">
+                    <KeyRound className="h-4 w-4 text-[#F97316]" />
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Pending &amp; Recent Invites ({invites.length})
+                    </h3>
+                  </div>
+                  <span className="text-xs text-slate-500">Single-use · 48-hour expiry</span>
+                </div>
+
+                {invites.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-slate-500">
+                    No shop invites issued yet. Click &ldquo;+ Create Shop Invite&rdquo; above to onboard a new kirana store.
+                  </p>
+                ) : (
+                  <div className="mt-3 divide-y divide-slate-100">
+                    {invites.map((inv) => {
+                      const statusBadge =
+                        inv.status === 'used'
+                          ? 'border-green-200 bg-green-50 text-[#16A34A]'
+                          : inv.status === 'expired'
+                          ? 'border-slate-200 bg-slate-100 text-slate-500'
+                          : 'border-amber-200 bg-amber-50 text-amber-700';
+
+                      return (
+                        <div
+                          key={inv.id}
+                          className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded-md border border-[#E5E7EB] bg-[#FAF9F6] px-2 py-0.5 font-mono text-xs font-bold text-slate-900">
+                                {inv.inviteCode}
+                              </span>
+                              <span className="truncate text-sm font-bold text-slate-900">
+                                {inv.shopName}
+                              </span>
+                              <span
+                                className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase ${statusBadge}`}
+                              >
+                                {inv.status}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-slate-500">
+                              {inv.ownerContact} · {ADMIN_PLAN_CONFIG[inv.planTier].label} ·{' '}
+                              {formatFriendlyDate(inv.createdAt)}
+                            </p>
+                          </div>
+
+                          {inv.status === 'pending' && (
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyInviteCode(inv.inviteCode)}
+                                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-semibold text-slate-700 transition-transform active:scale-[0.98] hover:bg-slate-50"
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                                <span>{copiedCode === inv.inviteCode ? 'Copied' : 'Copy'}</span>
+                              </button>
+                              <a
+                                href={buildInviteWhatsappUrl(inv)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-green-200 bg-green-50 px-2.5 text-xs font-semibold text-[#16A34A] transition-transform active:scale-[0.98] hover:bg-green-100"
+                              >
+                                <MessageCircle className="h-3.5 w-3.5" />
+                                <span>WhatsApp</span>
+                              </a>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+              </div>
             )}
 
             {/* IVR LOGS TAB */}
             {activeTab === 'ivr' && (
               <section className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E5E7EB] bg-white px-4 py-3">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {(
                       [
@@ -683,12 +852,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
 
-                <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+                <div className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white">
                   {/* Desktop Table */}
                   <div className="hidden overflow-x-auto lg:block">
                     <table className="w-full border-collapse text-left text-xs">
                       <thead>
-                        <tr className="border-b border-slate-200 bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                        <tr className="border-b border-[#E5E7EB] bg-[#FAF9F6] text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                           <th className="px-4 py-3">Timestamp</th>
                           <th className="px-4 py-3">Shop Name</th>
                           <th className="px-4 py-3">Role</th>
@@ -821,18 +990,164 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </section>
             )}
-          </>
+          </motion.div>
         )}
       </main>
+
+      {/* Create Shop Invite Modal */}
+      {inviteModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4"
+          role="dialog"
+          aria-label="Create Shop Invite"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#E5E7EB] bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-orange-50 text-[#F97316]">
+                  <KeyRound className="h-4 w-4" />
+                </span>
+                <h3 className="text-base font-bold text-slate-900">Create Shop Invite</h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeInviteModal}
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+                aria-label="Close invite modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {createdInvite ? (
+              <div className="mt-4 space-y-4">
+                <div className="rounded-xl border border-green-200 bg-green-50 p-4 text-center">
+                  <p className="text-xs font-semibold text-[#16A34A]">
+                    Single-Use 48h Invite Code Generated
+                  </p>
+                  <p className="mt-1.5 font-mono text-2xl font-extrabold tracking-widest text-slate-900">
+                    {createdInvite.inviteCode}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-600">
+                    {createdInvite.shopName} · {createdInvite.ownerContact} ·{' '}
+                    {ADMIN_PLAN_CONFIG[createdInvite.planTier].label}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyInviteCode(createdInvite.inviteCode)}
+                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-slate-800 transition-transform active:scale-[0.98] hover:bg-slate-50"
+                  >
+                    <Copy className="h-4 w-4 text-[#F97316]" />
+                    <span>
+                      {copiedCode === createdInvite.inviteCode ? 'Copied!' : 'Copy Invite Code'}
+                    </span>
+                  </button>
+                  <a
+                    href={buildInviteWhatsappUrl(createdInvite)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[#16A34A] px-3 text-xs font-semibold text-white transition-transform active:scale-[0.98] hover:bg-green-700"
+                  >
+                    <MessageCircle className="h-4 w-4" />
+                    <span>Share on WhatsApp</span>
+                  </a>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={closeInviteModal}
+                  className="min-h-[42px] w-full rounded-xl bg-[#F97316] text-xs font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600"
+                >
+                  Done
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleInviteSubmit} className="mt-4 space-y-3.5">
+                <div>
+                  <label htmlFor="invite-shop-name" className="block text-xs font-semibold text-slate-700">
+                    Shop Name
+                  </label>
+                  <input
+                    id="invite-shop-name"
+                    type="text"
+                    value={inviteShopName}
+                    onChange={(e) => setInviteShopName(e.target.value)}
+                    placeholder="e.g., Laxmi Provision Store"
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] px-3 text-sm text-slate-900 focus:border-[#F97316] focus:bg-white focus:outline-none"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="invite-contact" className="block text-xs font-semibold text-slate-700">
+                    Owner Phone or Email
+                  </label>
+                  <input
+                    id="invite-contact"
+                    type="text"
+                    value={inviteContact}
+                    onChange={(e) => setInviteContact(e.target.value)}
+                    placeholder="+919820011223 or owner@store.in"
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] px-3 text-sm text-slate-900 focus:border-[#F97316] focus:bg-white focus:outline-none"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="invite-plan" className="block text-xs font-semibold text-slate-700">
+                    Plan Tier
+                  </label>
+                  <select
+                    id="invite-plan"
+                    value={invitePlanTier}
+                    onChange={(e) => setInvitePlanTier(e.target.value as AdminPlanTier)}
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] px-3 text-sm font-medium text-slate-900 focus:border-[#F97316] focus:bg-white focus:outline-none"
+                  >
+                    <option value="trial">Trial (₹0 / 60 min)</option>
+                    <option value="starter">Starter (₹299 / 300 min)</option>
+                    <option value="pro">Pro (₹499 / 900 min)</option>
+                  </select>
+                </div>
+
+                {inviteError && (
+                  <p className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-[#DC2626]">
+                    {inviteError}
+                  </p>
+                )}
+
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={closeInviteModal}
+                    className="min-h-[42px] flex-1 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={inviteBusy || !inviteShopName.trim() || !inviteContact.trim()}
+                    className="min-h-[42px] flex-1 rounded-xl bg-[#F97316] text-xs font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600 disabled:opacity-50"
+                  >
+                    {inviteBusy ? 'Generating...' : 'Generate Invite Code'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* IVR Log Detail Drawer */}
       {selectedLog && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex justify-end bg-slate-950/45"
           role="dialog"
           aria-label="IVR Session Detail"
         >
-          <div className="flex h-full w-full max-w-lg flex-col border-l border-slate-200 bg-white shadow-2xl">
+          <div className="flex h-full w-full max-w-lg flex-col border-l border-[#E5E7EB] bg-white shadow-2xl">
             <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
               <div className="min-w-0">
                 <h3 className="truncate text-base font-bold text-slate-900">
@@ -877,7 +1192,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               {/* HTML5 Audio Recording Player */}
-              <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-4">
+              <div className="rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] p-4">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
                     <Headphones className="h-4 w-4 text-[#F97316]" />

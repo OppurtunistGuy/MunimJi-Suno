@@ -86,11 +86,11 @@ export const ExcelUploadModal: React.FC<ExcelUploadModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4"
       role="dialog"
       aria-label="Upload Excel or CSV"
     >
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <div className="flex items-center gap-2.5">
             <FileSpreadsheet className="h-5 w-5 text-emerald-700" />
@@ -113,7 +113,7 @@ export const ExcelUploadModal: React.FC<ExcelUploadModalProps> = ({
 
         <div className="flex-1 space-y-4 overflow-y-auto p-6">
           {/* File Dropzone */}
-          <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-[#F8FAFC] px-5 py-7 text-center transition-colors hover:border-slate-400 hover:bg-slate-100/70">
+          <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-[#FAF9F6] px-5 py-7 text-center transition-colors hover:border-slate-400 hover:bg-slate-100/70">
             <Upload className="h-7 w-7 text-slate-600" />
             <span className="mt-2 text-sm font-semibold text-slate-900">
               {parsed ? parsed.fileName : 'Choose .xlsx, .xls, or .csv file'}

@@ -7,6 +7,7 @@ import {
   RefreshCw,
   ShieldCheck,
   ShieldEllipsis,
+  Store,
   Upload,
   X,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ interface SettingsModalProps {
   onOpenExcelModal: () => void;
   onOpenPinModal: () => void;
   onOpenAdminPin: () => void;
+  onOpenShopLogin: () => void;
   onSignOut: () => void;
   onRefreshGoogleToken: () => Promise<void>;
   onCreateGoogleSheet: () => Promise<void>;
@@ -43,6 +45,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenExcelModal,
   onOpenPinModal,
   onOpenAdminPin,
+  onOpenShopLogin,
   onSignOut,
   onRefreshGoogleToken,
   onCreateGoogleSheet,
@@ -61,17 +64,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4"
       role="dialog"
       aria-label={sCopy.title}
     >
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-xl">
         <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3">
           <h2 className="text-base font-bold text-slate-900">{sCopy.title}</h2>
           <button
             type="button"
             onClick={onClose}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50"
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#E5E7EB] text-slate-600 transition-transform active:scale-[0.98] hover:bg-[#FAF9F6]"
             aria-label={sCopy.closeBtn}
           >
             <X className="h-4 w-4" />
@@ -80,7 +83,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         <div className="mt-4 space-y-4">
           {/* Excel Import Section */}
-          <section className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-4">
+          <section className="rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] p-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">{sCopy.excelTitle}</h3>
@@ -94,7 +97,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onClose();
                 onOpenExcelModal();
               }}
-              className="mt-3 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#F97316] px-4 text-xs font-semibold text-white hover:bg-orange-600"
+              className="mt-3 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#F97316] px-4 text-xs font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600"
             >
               <Upload className="h-4 w-4" />
               <span>{sCopy.uploadExcelBtn}</span>
@@ -102,7 +105,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Google Sheets Section */}
-          <section className="rounded-xl border border-slate-200 bg-white p-4">
+          <section className="rounded-xl border border-[#E5E7EB] bg-white p-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">{sCopy.sheetsTitle}</h3>
@@ -117,7 +120,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="button"
                   disabled={syncBusy}
                   onClick={onRefreshGoogleToken}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-[#FAF9F6]"
                 >
                   {sCopy.authorizeSheets}
                 </button>
@@ -129,7 +132,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     href={`https://docs.google.com/spreadsheets/d/${sheetId}/edit`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-[#FAF9F6]"
                   >
                     <span>{sCopy.openSheet}</span>
                     <ExternalLink className="h-3.5 w-3.5" />
@@ -166,7 +169,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setConfirmSyncStep(false)}
-                    className="min-h-[36px] flex-1 rounded-lg border border-slate-300 bg-white px-3 font-semibold text-slate-700"
+                    className="min-h-[36px] flex-1 rounded-lg border border-[#E5E7EB] bg-white px-3 font-semibold text-slate-700"
                   >
                     {copy.counter.cancelBtn}
                   </button>
@@ -200,11 +203,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   value={manualSheetId}
                   onChange={(e) => setManualSheetId(e.target.value)}
                   placeholder={sCopy.connectSheetPlaceholder}
-                  className="min-h-[40px] flex-1 rounded-xl border border-slate-300 px-3 font-mono text-xs text-slate-900"
+                  className="min-h-[40px] flex-1 rounded-xl border border-[#E5E7EB] px-3 font-mono text-xs text-slate-900"
                 />
                 <button
                   type="submit"
-                  className="min-h-[40px] rounded-xl border border-slate-300 px-4 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  className="min-h-[40px] rounded-xl border border-[#E5E7EB] px-4 text-xs font-semibold text-slate-800 hover:bg-[#FAF9F6] whitespace-nowrap shrink-0"
                 >
                   {sCopy.connectSheetBtn}
                 </button>
@@ -220,17 +223,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </section>
 
-          {/* Role, Install & Sign Out */}
-          <section className="rounded-xl border border-slate-200 bg-white p-4">
+          {/* Role, Shop Switcher, Install & Sign Out */}
+          <section className="rounded-xl border border-[#E5E7EB] bg-white p-4">
             <h3 className="text-sm font-bold text-slate-900">{sCopy.accountTitle}</h3>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => {
                   onClose();
+                  onOpenShopLogin();
+                }}
+                className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-[#F97316] bg-orange-50/50 px-3 text-xs font-semibold text-[#F97316] transition-transform active:scale-[0.98] hover:bg-orange-50"
+              >
+                <Store className="h-4 w-4" />
+                <span>{sCopy.switchShopBtn}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
                   onOpenPinModal();
                 }}
-                className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-[#FAF9F6]"
               >
                 {activeRole === 'owner' ? (
                   <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
@@ -260,7 +275,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Operator Admin Panel Link (PIN Protected) */}
-          <section className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-4">
+          <section className="rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] p-4">
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="text-sm font-bold text-slate-900">{sCopy.adminTitle}</h3>
@@ -272,7 +287,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onClose();
                   onOpenAdminPin();
                 }}
-                className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:border-[#F97316] hover:text-[#F97316]"
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3.5 text-xs font-semibold text-slate-800 transition-transform active:scale-[0.98] hover:border-[#F97316] hover:text-[#F97316]"
               >
                 <ShieldEllipsis className="h-4 w-4 text-[#F97316]" />
                 <span>{sCopy.adminBtn}</span>
