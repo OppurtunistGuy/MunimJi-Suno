@@ -47,7 +47,7 @@ function buildTimelineEntries(rows: VoiceLogRowDTO[]): TimelineEntry[] {
 
         entries.push({
           key: row.transferGroupId,
-          summaryLine: `${inRow.skuName} · ${outRow.locationName} se ${inRow.locationName} · +${Math.abs(
+          summaryLine: `${inRow.skuName} · ${outRow.locationName} → ${inRow.locationName} · +${Math.abs(
             inRow.spokenQty
           )} ${inRow.unit} · ${timeStr}`,
           isPositive: true,

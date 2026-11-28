@@ -8,12 +8,14 @@ import {
   Store,
 } from 'lucide-react';
 import { motion } from 'motion/react';
+import { UI_COPY, type AppLang } from '../lib/i18n';
 import { ADMIN_PLAN_CONFIG, type StoreOptionDTO } from '../shared/toolsContract';
 
 interface ShopLoginGateProps {
   currentShopId: string;
   availableShops: StoreOptionDTO[];
   userEmail: string;
+  lang: AppLang;
   onActivateInvite: (input: { inviteCode: string; ownerContact: string }) => Promise<void>;
   onSwitchShop: (shopId: string) => Promise<void>;
   onBackToShop: () => void;
@@ -24,11 +26,13 @@ export const ShopLoginGate: React.FC<ShopLoginGateProps> = ({
   currentShopId,
   availableShops,
   userEmail,
+  lang,
   onActivateInvite,
   onSwitchShop,
   onBackToShop,
   onSignOut,
 }) => {
+  const copy = UI_COPY[lang].shopLogin;
   const [ownerContact, setOwnerContact] = useState('');
   const [inviteCode, setInviteCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -73,10 +77,10 @@ export const ShopLoginGate: React.FC<ShopLoginGateProps> = ({
             </span>
             <div className="min-w-0">
               <h1 className="truncate text-sm font-extrabold tracking-tight sm:text-base">
-                VoiceMunim · Shop Login &amp; Switcher
+                {copy.headerTitle}
               </h1>
               <p className="hidden truncate text-[11px] text-slate-400 sm:block">
-                Signed in as {userEmail} · Strict shop_id tenant isolation
+                {copy.signedInAs(userEmail)}
               </p>
             </div>
           </div>
@@ -88,7 +92,7 @@ export const ShopLoginGate: React.FC<ShopLoginGateProps> = ({
               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 text-xs font-semibold text-white transition-transform active:scale-[0.98] hover:bg-slate-800"
             >
               <ArrowLeft className="h-3.5 w-3.5 text-[#F97316]" />
-              <span>Back to Shop</span>
+              <span>{copy.backToShop}</span>
             </button>
             <button
               type="button"
@@ -96,7 +100,7 @@ export const ShopLoginGate: React.FC<ShopLoginGateProps> = ({
               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-700 px-3 text-xs font-semibold text-slate-300 transition-transform active:scale-[0.98] hover:bg-slate-800 hover:text-white"
             >
               <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Sign Out</span>
+              <span className="hidden sm:inline">{copy.signOut}</span>
             </button>
           </div>
         </div>
@@ -116,10 +120,8 @@ export const ShopLoginGate: React.FC<ShopLoginGateProps> = ({
                 <KeyRound className="h-4 w-4" />
               </span>
               <div>
-                <h2 className="text-base font-bold text-slate-900">Enter Shop Invite Code</h2>
-                <p className="text-xs text-slate-500">
-                  Single-use 48h code issued from Admin Panel
-                </p>
+                <h2 className="text-base font-bold text-slate-900">{copy.inviteTitle}</h2>
+                <p className="text-xs text-slate-500">{copy.inviteSub}</p>
               </div>
             </div>
 
@@ -129,14 +131,14 @@ export const ShopLoginGate: React.FC<ShopLoginGateProps> = ({
                   htmlFor="invite-owner-contact"
                   className="block text-xs font-semibold text-slate-700"
                 >
-                  Owner Phone or Email
+                  {copy.ownerContactLabel}
                 </label>
                 <input
                   id="invite-owner-contact"
                   type="text"
                   value={ownerContact}
                   onChange={(e) => setOwnerContact(e.target.value)}
-                  placeholder="+9198XXXXXXXX or owner@shop.com"
+                  placeholder={copy.ownerContactPlaceholder}
                   className="mt-1.5 min-h-[44px] w-full rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:bg-white focus:outline-none"
                   required
                 />
@@ -147,7 +149,7 @@ export const ShopLoginGate: React.FC<ShopLoginGateProps> = ({
                   htmlFor="invite-code-input"
                   className="block text-xs font-semibold text-slate-700"
                 >
-                  Invitation Code
+                  {copy.inviteCodeLabel}
                 </label>
                 <input
                   id="invite-code-input"
@@ -172,7 +174,7 @@ export const ShopLoginGate: React.FC<ShopLoginGateProps> = ({
                 disabled={busy || !inviteCode.trim() || !ownerContact.trim()}
                 className="flex min-h-[46px] w-full items-center justify-center rounded-xl bg-[#F97316] px-4 text-sm font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600 disabled:opacity-50"
               >
-                {busy ? 'Activating Store...' : 'Verify Invite & Provision Shop'}
+                {busy ? copy.activatingBtn : copy.activateBtn}
               </button>
             </form>
           </section>
@@ -180,11 +182,9 @@ export const ShopLoginGate: React.FC<ShopLoginGateProps> = ({
           {/* Right: Isolated Shops Switcher */}
           <section className="rounded-2xl border border-[#E5E7EB] bg-white p-5 sm:p-6 lg:col-span-6">
             <h2 className="text-base font-bold text-slate-900">
-              Isolated Shop Workspaces ({availableShops.length})
+              {copy.workspacesTitle(availableShops.length)}
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Each shop keeps completely isolated SKUs, sales, udhaar, and history via <code className="font-mono">shop_id</code>.
-            </p>
+            <p className="mt-0.5 text-xs text-slate-500">{copy.workspacesSub}</p>
 
             <div className="mt-4 space-y-2.5">
               {availableShops.map((shop) => {
@@ -213,7 +213,7 @@ export const ShopLoginGate: React.FC<ShopLoginGateProps> = ({
                       </div>
                       <p className="mt-0.5 text-xs text-slate-500">
                         {shop.city} · {ADMIN_PLAN_CONFIG[shop.planTier].badgeText}
-                        {shop.status === 'paused' ? ' · Paused' : ''}
+                        {shop.status === 'paused' ? ` · ${copy.pausedTag}` : ''}
                       </p>
                     </div>
 
@@ -224,7 +224,7 @@ export const ShopLoginGate: React.FC<ShopLoginGateProps> = ({
                           : 'border border-[#E5E7EB] bg-white text-slate-700'
                       }`}
                     >
-                      {isBusy ? 'Opening...' : isActive ? 'Active' : 'Open Shop'}
+                      {isBusy ? copy.openingBtn : isActive ? copy.activeBadge : copy.openShopBtn}
                     </span>
                   </button>
                 );

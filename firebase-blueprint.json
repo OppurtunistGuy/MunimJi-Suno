@@ -53,6 +53,7 @@
         "ownerPhone": { "type": "string", "minLength": 5, "maxLength": 80 },
         "sheetId": { "type": "string", "maxLength": 200 },
         "sheetTitle": { "type": "string", "maxLength": 200 },
+        "preferredLanguage": { "type": "string", "enum": ["hi", "mr", "gu", "te", "kn", "bn", "ta", "en"] },
         "morningRoutineEnabled": { "type": "boolean" },
         "eveningRoutineEnabled": { "type": "boolean" },
         "isSeeded": { "type": "boolean" },

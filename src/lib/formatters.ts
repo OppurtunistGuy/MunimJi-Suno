@@ -1,3 +1,5 @@
+import type { AppLang } from '../shared/toolsContract';
+
 const SHORT_MONTHS = [
   'Jan',
   'Feb',
@@ -13,8 +15,52 @@ const SHORT_MONTHS = [
   'Dec',
 ] as const;
 
-export function formatDisplayPhone(phone?: string | null): string {
-  if (!phone) return 'Phone missing';
+const MISSING_PHONE_BY_LANG: Record<AppLang, string> = {
+  hi: 'फ़ोन नंबर नहीं है',
+  mr: 'फोन नंबर नाही',
+  gu: 'ફોન નંબર નથી',
+  te: 'ఫోన్ నంబర్ లేదు',
+  kn: 'ಫೋನ್ ಸಂಖ್ಯೆ ಇಲ್ಲ',
+  bn: 'ফোন নম্বর নেই',
+  ta: 'தொலைபேசி எண் இல்லை',
+  en: 'Phone missing',
+};
+
+const TODAY_BY_LANG: Record<AppLang, string> = {
+  hi: 'आज',
+  mr: 'आज',
+  gu: 'આજ',
+  te: 'ఈరోజు',
+  kn: 'ಇಂದು',
+  bn: 'আজ',
+  ta: 'இன்று',
+  en: 'Today',
+};
+
+const TOMORROW_BY_LANG: Record<AppLang, string> = {
+  hi: 'कल',
+  mr: 'उद्या',
+  gu: 'આવતીકાલ',
+  te: 'రేపు',
+  kn: 'ನಾಳೆ',
+  bn: 'আগামীকাল',
+  ta: 'நாளை',
+  en: 'Tomorrow',
+};
+
+const YESTERDAY_BY_LANG: Record<AppLang, string> = {
+  hi: 'कल',
+  mr: 'काल',
+  gu: 'ગઈકાલ',
+  te: 'నిన్న',
+  kn: 'ನಿನ್ನೆ',
+  bn: 'গতকাল',
+  ta: 'நேற்று',
+  en: 'Yesterday',
+};
+
+export function formatDisplayPhone(phone?: string | null, lang: AppLang = 'hi'): string {
+  if (!phone) return MISSING_PHONE_BY_LANG[lang];
   const digitsOnly = phone.replace(/\D/g, '');
   let local10 = digitsOnly;
   if (digitsOnly.length === 12 && digitsOnly.startsWith('91')) {
@@ -25,10 +71,10 @@ export function formatDisplayPhone(phone?: string | null): string {
   if (local10.length === 10) {
     return `${local10.slice(0, 5)} ${local10.slice(5)}`;
   }
-  return phone.replace(/^\+91[\s-]?/, '').trim() || 'Phone missing';
+  return phone.replace(/^\+91[\s-]?/, '').trim() || MISSING_PHONE_BY_LANG[lang];
 }
 
-export function formatFriendlyDate(isoOrYmd?: string | null): string {
+export function formatFriendlyDate(isoOrYmd?: string | null, lang: AppLang = 'hi'): string {
   if (!isoOrYmd) return '';
   const trimmed = isoOrYmd.trim();
   let parsed: Date;
@@ -49,8 +95,9 @@ export function formatFriendlyDate(isoOrYmd?: string | null): string {
   ).getTime();
   const diffDays = Math.round((targetMidnight - todayMidnight) / 86_400_000);
 
-  if (diffDays === 0) return 'Aaj';
-  if (diffDays === 1 || diffDays === -1) return 'Kal';
+  if (diffDays === 0) return TODAY_BY_LANG[lang];
+  if (diffDays === 1) return TOMORROW_BY_LANG[lang];
+  if (diffDays === -1) return YESTERDAY_BY_LANG[lang];
   return `${parsed.getDate()} ${SHORT_MONTHS[parsed.getMonth()]}`;
 }
 

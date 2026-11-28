@@ -60,6 +60,11 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       color: '#0F172A',
     },
   ];
+  const localizedWeeklyTrend = report.weeklyTrend.map((pt, idx) => ({
+    ...pt,
+    weekLabel: copy.weekLabels[idx] || pt.weekLabel,
+  }));
+
   const hasSales = report.paymentModeSplit.totalInr > 0;
 
   return (
@@ -116,7 +121,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             ) : (
               <div className="mt-4 h-56 w-full min-w-0">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={report.weeklyTrend} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                  <BarChart data={localizedWeeklyTrend} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
                     <XAxis
                       dataKey="weekLabel"
@@ -131,7 +136,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                       tickLine={false}
                     />
                     <Tooltip
-                      formatter={(value) => [`₹${Number(value ?? 0).toLocaleString('en-IN')}`, 'Sales']}
+                      formatter={(value) => [`₹${Number(value ?? 0).toLocaleString('en-IN')}`, copy.salesTooltip]}
                       contentStyle={{
                         borderRadius: '12px',
                         border: '1px solid #E5E7EB',
@@ -359,7 +364,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                 <div className="min-w-0">
                   <p className="truncate font-bold text-slate-900">{b.locationName}</p>
                   <p className="font-mono text-[11px] text-slate-500 tabular-nums">
-                    {b.totalUnits.toLocaleString('en-IN')} {copy.unitsLabel} · {b.skuCount} SKUs
+                    {b.totalUnits.toLocaleString('en-IN')} {copy.unitsLabel} · {b.skuCount} {copy.skusSuffix}
                   </p>
                 </div>
                 <span className="font-mono text-sm font-bold text-slate-900 tabular-nums shrink-0">

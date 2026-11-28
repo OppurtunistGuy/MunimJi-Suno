@@ -30,8 +30,9 @@ import {
   type IvrLogDTO,
   type ShopInviteDTO,
 } from '../shared/toolsContract';
+import { RevenueEstimatorView } from './RevenueEstimatorView';
 
-type AdminTab = 'overview' | 'plans' | 'ivr';
+type AdminTab = 'overview' | 'plans' | 'ivr' | 'estimator';
 
 interface AdminDashboardProps {
   shops: AdminShopDTO[];
@@ -246,6 +247,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             { id: 'overview' as const, label: 'Overview' },
             { id: 'plans' as const, label: 'Plans & Usage' },
             { id: 'ivr' as const, label: `IVR Logs (${ivrLogs.length})` },
+            { id: 'estimator' as const, label: 'Revenue & Estimator' },
           ].map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -989,6 +991,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   )}
                 </div>
               </section>
+            )}
+
+            {/* REVENUE & MARGIN ESTIMATOR TAB */}
+            {activeTab === 'estimator' && (
+              <RevenueEstimatorView liveShopsCount={shops.length} />
             )}
           </motion.div>
         )}

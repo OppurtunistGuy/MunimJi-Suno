@@ -17,27 +17,34 @@ interface StockViewProps {
   onOpenPinModal: () => void;
 }
 
-function StatusLabel({ status }: { status: 'in_stock' | 'low' | 'critical' }) {
+function StatusLabel({
+  status,
+  lang,
+}: {
+  status: 'in_stock' | 'low' | 'critical';
+  lang: AppLang;
+}) {
+  const copy = UI_COPY[lang].stock;
   if (status === 'critical') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-semibold text-[#DC2626]">
-        <AlertOctagon className="h-3.5 w-3.5" />
-        Critical
+        <AlertOctagon className="h-3.5 w-3.5 shrink-0" />
+        {copy.criticalBadge}
       </span>
     );
   }
   if (status === 'low') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-700">
-        <AlertTriangle className="h-3.5 w-3.5" />
-        Low
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+        {copy.lowBadge}
       </span>
     );
   }
   return (
     <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#16A34A]">
-      <CheckCircle2 className="h-3.5 w-3.5" />
-      In Stock
+      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+      {copy.inStockBadge}
     </span>
   );
 }
@@ -136,7 +143,7 @@ export const StockView: React.FC<StockViewProps> = ({
         <div className="min-w-0">
           <h2 className="text-base font-bold text-slate-900 sm:text-lg">{copy.title}</h2>
           <p className="mt-0.5 truncate text-xs text-slate-500">
-            {data.skus.length} SKUs · {data.locations.map((l) => l.name).join(' · ')}
+            {data.skus.length} {UI_COPY[lang].analytics.skusSuffix} · {data.locations.map((l) => l.name).join(' · ')}
           </p>
         </div>
 
@@ -207,7 +214,7 @@ export const StockView: React.FC<StockViewProps> = ({
                       {cell.locationName}
                     </span>
                     <div className="flex items-center gap-3 shrink-0">
-                      <StatusLabel status={cell.status} />
+                      <StatusLabel status={cell.status} lang={lang} />
                       <span
                         className={`min-w-[4.5rem] text-right font-mono font-bold tabular-nums ${qtyColorClass(
                           cell.status
@@ -253,37 +260,35 @@ export const StockView: React.FC<StockViewProps> = ({
             <h3 className="text-base font-bold text-slate-900">
               {copy.adjustBtn} · {adjustTarget.canonicalName}
             </h3>
-            <p className="mt-1 text-xs text-slate-500">
-              Stages a 25-second read-back confirmation before saving.
-            </p>
+            <p className="mt-1 text-xs text-slate-500">{copy.stageSubtitle}</p>
             <div className="mt-4 space-y-3">
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => setActionType('add')}
-                  className={`min-h-[40px] rounded-xl border text-xs font-semibold ${
+                  className={`min-h-[40px] rounded-xl border text-xs font-semibold px-2 ${
                     actionType === 'add'
                       ? 'border-[#F97316] bg-[#F97316] text-white'
                       : 'border-slate-300 text-slate-700'
                   }`}
                 >
-                  Add Stock (+)
+                  {copy.addStockBtn}
                 </button>
                 <button
                   type="button"
                   onClick={() => setActionType('deduct')}
-                  className={`min-h-[40px] rounded-xl border text-xs font-semibold ${
+                  className={`min-h-[40px] rounded-xl border text-xs font-semibold px-2 ${
                     actionType === 'deduct'
                       ? 'border-[#F97316] bg-[#F97316] text-white'
                       : 'border-slate-300 text-slate-700'
                   }`}
                 >
-                  Deduct Stock (-)
+                  {copy.deductStockBtn}
                 </button>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">Branch</label>
+                <label className="block text-xs font-semibold text-slate-700">{copy.branchLabel}</label>
                 <select
                   value={locationId}
                   onChange={(e) => setLocationId(e.target.value)}
@@ -299,7 +304,7 @@ export const StockView: React.FC<StockViewProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">Quantity</label>
+                  <label className="block text-xs font-semibold text-slate-700">{copy.qtyLabel}</label>
                   <input
                     type="number"
                     min="1"
@@ -311,7 +316,7 @@ export const StockView: React.FC<StockViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">Unit</label>
+                  <label className="block text-xs font-semibold text-slate-700">{copy.unitLabel}</label>
                   <select
                     value={unit}
                     onChange={(e) => setUnit(e.target.value)}
@@ -334,13 +339,13 @@ export const StockView: React.FC<StockViewProps> = ({
                 onClick={() => setAdjustTarget(null)}
                 className="min-h-[44px] flex-1 rounded-xl border border-slate-300 text-sm font-semibold text-slate-700"
               >
-                Cancel
+                {copy.cancelBtn}
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] flex-1 rounded-xl bg-[#F97316] text-sm font-semibold text-white hover:bg-orange-600"
+                className="min-h-[44px] flex-1 rounded-xl bg-[#F97316] px-2 text-sm font-semibold text-white hover:bg-orange-600"
               >
-                Stage Read-Back
+                {copy.stageReadbackBtn}
               </button>
             </div>
           </form>
@@ -360,7 +365,7 @@ export const StockView: React.FC<StockViewProps> = ({
             <div className="mt-4 space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">From</label>
+                  <label className="block text-xs font-semibold text-slate-700">{copy.fromLabel}</label>
                   <select
                     value={srcLocId}
                     onChange={(e) => setSrcLocId(e.target.value)}
@@ -374,7 +379,7 @@ export const StockView: React.FC<StockViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">To</label>
+                  <label className="block text-xs font-semibold text-slate-700">{copy.toLabel}</label>
                   <select
                     value={dstLocId}
                     onChange={(e) => setDstLocId(e.target.value)}
@@ -390,7 +395,7 @@ export const StockView: React.FC<StockViewProps> = ({
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">Quantity</label>
+                  <label className="block text-xs font-semibold text-slate-700">{copy.qtyLabel}</label>
                   <input
                     type="number"
                     min="1"
@@ -402,7 +407,7 @@ export const StockView: React.FC<StockViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">Unit</label>
+                  <label className="block text-xs font-semibold text-slate-700">{copy.unitLabel}</label>
                   <select
                     value={unit}
                     onChange={(e) => setUnit(e.target.value)}
@@ -425,13 +430,13 @@ export const StockView: React.FC<StockViewProps> = ({
                 onClick={() => setTransferTarget(null)}
                 className="min-h-[44px] flex-1 rounded-xl border border-slate-300 text-sm font-semibold text-slate-700"
               >
-                Cancel
+                {copy.cancelBtn}
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] flex-1 rounded-xl bg-[#F97316] text-sm font-semibold text-white hover:bg-orange-600"
+                className="min-h-[44px] flex-1 rounded-xl bg-[#F97316] px-2 text-sm font-semibold text-white hover:bg-orange-600"
               >
-                Stage Transfer
+                {copy.stageTransferBtn}
               </button>
             </div>
           </form>

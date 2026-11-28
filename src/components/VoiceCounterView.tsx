@@ -62,12 +62,6 @@ interface VoiceCounterViewProps {
   onOpenAnalytics: () => void;
 }
 
-const QUICK_PROMPTS = [
-  'Is hafte ki bikri batao',
-  'Godown mein 10 carton Fortune oil add karo',
-  'Kiska udhaar overdue hai?',
-] as const;
-
 function buildWhatsappHref(text: string): string {
   return `https://wa.me/?text=${encodeURIComponent(text)}`;
 }
@@ -264,8 +258,8 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                   isShopPaused
                     ? copy.pausedNoticeTitle
                     : isMicActive
-                    ? 'Stop live voice session'
-                    : 'Start live voice session'
+                    ? copy.micStopAria
+                    : copy.micStartAria
                 }
               >
                 {isShopPaused ? (
@@ -313,7 +307,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                 {copy.quickPromptsTitle}
               </p>
               <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-                {QUICK_PROMPTS.map((prompt) => (
+                {copy.quickPrompts.map((prompt) => (
                   <button
                     key={prompt}
                     type="button"
@@ -322,7 +316,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                     className="inline-flex min-h-[38px] max-w-full items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 py-1.5 text-left text-xs font-semibold text-slate-800 shadow-2xs transition-all duration-150 active:scale-[0.98] hover:border-[#F97316] hover:bg-orange-50/50 disabled:opacity-50"
                   >
                     <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
-                    <span className="truncate sm:whitespace-normal">{prompt}</span>
+                    <span className="leading-snug break-words">{prompt}</span>
                   </button>
                 ))}
               </div>
@@ -449,7 +443,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                           target="_blank"
                           rel="noopener noreferrer"
                           className="ml-auto inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-green-300 bg-white px-2.5 text-xs font-semibold text-[#16A34A] transition-transform active:scale-[0.98] hover:bg-green-50"
-                          aria-label="Share on WhatsApp"
+                          aria-label={copy.shareOnWhatsapp}
                         >
                           <MessageCircle className="h-3.5 w-3.5" />
                           <span>{copy.whatsappShort}</span>
@@ -466,7 +460,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                       className="ml-auto max-w-[85%] rounded-2xl rounded-br-sm border border-orange-200 bg-orange-50 px-3.5 py-2.5 text-sm text-slate-900"
                     >
                       <div className="flex items-center justify-between gap-3 text-[11px] text-orange-800/80">
-                        <span className="font-semibold">You</span>
+                        <span className="font-semibold">{copy.youLabel}</span>
                         <span className="font-mono tabular-nums">{t.timestamp}</span>
                       </div>
                       <p className="mt-1 leading-relaxed break-words">{t.text}</p>
@@ -519,8 +513,8 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
             <div className="flex items-baseline justify-between gap-2">
               <h3 className="text-sm font-bold text-slate-900">{copy.thisWeeksSales}</h3>
               <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
-                {formatFriendlyDate(data.salesSummary.startDate)} ·{' '}
-                {formatFriendlyDate(data.salesSummary.endDate)}
+                {formatFriendlyDate(data.salesSummary.startDate, lang)} ·{' '}
+                {formatFriendlyDate(data.salesSummary.endDate, lang)}
               </span>
             </div>
 

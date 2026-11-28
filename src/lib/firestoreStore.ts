@@ -22,10 +22,13 @@ import {
   UNDO_WINDOW_SECONDS,
   WRITE_DEDUP_WINDOW_SECONDS,
   formatDigitSpacedNumber,
+  isValidAppLang,
+  normalizeAppLang,
   type AdminPlanTier,
   type AdminShopDTO,
   type AdminShopStatus,
   type AnalyticsReportDTO,
+  type AppLang,
   type CashflowBriefingDTO,
   type ErrorCode,
   type InviteStatus,
@@ -43,6 +46,7 @@ import {
   type WeeklySalesPointDTO,
 } from '../shared/toolsContract';
 import { firestore, handleFirestoreError, OperationType } from './firebase';
+import { LEDGER_COPY } from './ledgerCopy';
 
 export interface ToolErrorPayload {
   code: ErrorCode;
@@ -63,6 +67,7 @@ export interface ClientExecContext {
   shopId: string;
   uid: string;
   role: UserRole;
+  lang?: AppLang;
   source?: 'voice' | 'ui' | 'undo' | 'whatsapp';
 }
 
@@ -127,7 +132,8 @@ function computeStockStatus(qty: number, threshold: number): 'in_stock' | 'low' 
 function resolveUnitMultiplier(
   baseUnit: string,
   unitMultipliers: Record<string, number>,
-  spokenUnit?: string | null
+  spokenUnit?: string | null,
+  lang: AppLang = 'hi'
 ): { unit: string; multiplier: number } {
   if (!spokenUnit) return { unit: baseUnit, multiplier: 1 };
   const norm = spokenUnit.trim().toLowerCase();
@@ -140,40 +146,46 @@ function resolveUnitMultiplier(
     }
   }
   const validUnits = [baseUnit, ...Object.keys(unitMultipliers)].join(', ');
+  const lc = LEDGER_COPY[normalizeAppLang(lang)];
   throw new ClientGuardrailError({
     code: ERROR_CODES.VALIDATION_ERROR,
     message: `Unknown unit '${spokenUnit}'. Valid units: ${validUnits}`,
-    voiceHintHinglish: `Is item ke liye sirf ${validUnits} unit valid hai.`,
+    voiceHintHinglish: lc.unknownUnit(validUnits),
   });
 }
 
-export function enforceRbac(role: UserRole, toolName: string): void {
+export function enforceRbac(role: UserRole, toolName: string, lang: AppLang = 'hi'): void {
+  const lc = LEDGER_COPY[normalizeAppLang(lang)];
   const spec = TOOL_REGISTRY[toolName as ToolName];
   if (!spec) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.VALIDATION_ERROR,
       message: `Unknown tool: ${toolName}`,
-      voiceHintHinglish: 'Yeh action supported nahi hai.',
+      voiceHintHinglish: lc.unsupportedAction,
     });
   }
   if (!(spec.allowedRoles as readonly string[]).includes(role)) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.FORBIDDEN_RBAC,
       message: `Role '${role}' is not authorized to invoke '${toolName}'.`,
-      voiceHintHinglish: 'Yeh financial details sirf owner PIN ke saath available hain.',
+      voiceHintHinglish: lc.ownerPinRequired,
     });
   }
 }
 
-function enforceConfirmationWindow(confirmation: {
-  confirmedByUser?: boolean;
-  confirmationPromptedAt?: string | null;
-}) {
+function enforceConfirmationWindow(
+  confirmation: {
+    confirmedByUser?: boolean;
+    confirmationPromptedAt?: string | null;
+  },
+  lang: AppLang = 'hi'
+) {
+  const lc = LEDGER_COPY[normalizeAppLang(lang)];
   if (!confirmation.confirmedByUser) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.CONFIRMATION_REQUIRED,
       message: 'Read-back confirmation is required before committing write.',
-      voiceHintHinglish: 'Pehle user se read-back confirmation lein.',
+      voiceHintHinglish: lc.readbackRequired,
     });
   }
   if (confirmation.confirmationPromptedAt) {
@@ -184,7 +196,7 @@ function enforceConfirmationWindow(confirmation: {
         throw new ClientGuardrailError({
           code: ERROR_CODES.CONFIRMATION_EXPIRED,
           message: `Pending confirmation expired after ${elapsedSeconds.toFixed(1)}s (limit ${CONFIRMATION_TTL_SECONDS}s).`,
-          voiceHintHinglish: 'Confirmation ka 25 second time nikal gaya, dobara confirm karwayein.',
+          voiceHintHinglish: lc.confirmationWindowExpired,
         });
       }
     }
@@ -721,7 +733,13 @@ export async function ensureMultiShopSeeded(user: User): Promise<string> {
   return activeShopId;
 }
 
-export async function switchRoleInFirestore(uid: string, targetRole: UserRole, pin: string): Promise<void> {
+export async function switchRoleInFirestore(
+  uid: string,
+  targetRole: UserRole,
+  pin: string,
+  lang: AppLang = 'hi'
+): Promise<void> {
+  const lc = LEDGER_COPY[normalizeAppLang(lang)];
   const shopPath = `shops/${uid}`;
   const shopRef = doc(firestore, 'shops', uid);
   let snap;
@@ -737,13 +755,30 @@ export async function switchRoleInFirestore(uid: string, targetRole: UserRole, p
   if (targetRole === 'owner') {
     const hash = await sha256Hex(pin);
     if (hash !== shopData.ownerPinHash) {
-      throw new Error('Galat Owner PIN. Demo PIN: 1234');
+      throw new Error(lc.invalidOwnerPin);
     }
   }
   try {
     await updateDoc(shopRef, { activeRole: targetRole, updatedAt: serverTimestamp() });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, shopPath);
+  }
+}
+
+export async function updateShopPreferredLanguage(
+  accountUid: string,
+  shopId: string,
+  preferredLanguage: AppLang
+): Promise<void> {
+  const cleanLang = normalizeAppLang(preferredLanguage);
+  const storePath = `shops/${accountUid}/stores/${shopId}`;
+  try {
+    await updateDoc(storeDocRef(accountUid, shopId), {
+      preferredLanguage: cleanLang,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, storePath);
   }
 }
 
@@ -1072,7 +1107,9 @@ export async function getSalesSummaryTool(
   ctx: ClientExecContext,
   args: { period?: 'today' | 'this_week' | 'this_month' | 'custom'; comparePrevious?: boolean }
 ): Promise<SalesSummaryDTO> {
-  enforceRbac(ctx.role, 'get_sales_summary');
+  const lang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[lang];
+  enforceRbac(ctx.role, 'get_sales_summary', lang);
   const period = args.period ?? 'this_week';
   const now = new Date();
   const startOfToday = new Date(now);
@@ -1081,14 +1118,14 @@ export async function getSalesSummaryTool(
   let curStart = new Date(startOfToday);
   let prevStart = new Date(startOfToday);
   let prevEnd = new Date(startOfToday);
-  let periodLabel = 'Is hafte';
+  let periodLabel = lc.periodThisWeek;
 
   if (period === 'today') {
-    periodLabel = 'Aaj';
+    periodLabel = lc.periodToday;
     prevStart = new Date(startOfToday.getTime() - 24 * 3600 * 1000);
     prevEnd = curStart;
   } else if (period === 'this_month') {
-    periodLabel = 'Is mahine';
+    periodLabel = lc.periodThisMonth;
     curStart = new Date(now.getFullYear(), now.getMonth(), 1);
     prevEnd = curStart;
     prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
@@ -1182,7 +1219,7 @@ export async function getCashflowBriefingTool(
   ctx: ClientExecContext,
   args: { payableHorizonHours?: number; maxItemsPerSection?: number }
 ): Promise<CashflowBriefingDTO> {
-  enforceRbac(ctx.role, 'get_cashflow_briefing');
+  enforceRbac(ctx.role, 'get_cashflow_briefing', normalizeAppLang(ctx.lang));
   const horizonHours = args.payableHorizonHours ?? 48;
   const maxItems = args.maxItemsPerSection ?? 10;
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -1258,13 +1295,18 @@ export async function getCashflowBriefingTool(
 }
 
 export async function triggerRoutinePreviewInFirestore(ctx: ClientExecContext, slot: 'morning' | 'evening') {
+  const lang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[lang];
   const briefing = await getCashflowBriefingTool(ctx, {});
-  const label = slot === 'evening' ? '9:00 PM Evening' : '9:30 AM Morning';
+  const label = slot === 'evening' ? lc.routineEveningLabel : lc.routineMorningLabel;
   const topCustomer = briefing.overdueReceivables[0];
-  const message =
-    `${label} Cash Flow Briefing: Rs.${briefing.totalOverdueReceivablesInr} overdue udhaar` +
-    (topCustomer ? ` (${topCustomer.partyName} Rs.${topCustomer.amountDueInr})` : '') +
-    ` · Rs.${briefing.totalUpcomingPayablesInr} upcoming payables in 48h.`;
+  const message = lc.routineBriefingMsg(
+    label,
+    briefing.totalOverdueReceivablesInr,
+    topCustomer ? topCustomer.partyName : null,
+    topCustomer ? topCustomer.amountDueInr : null,
+    briefing.totalUpcomingPayablesInr
+  );
 
   try {
     await setDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
@@ -1282,7 +1324,7 @@ export async function triggerRoutinePreviewInFirestore(ctx: ClientExecContext, s
   return message;
 }
 
-export async function loadShopBootstrap(user: User): Promise<ShopBootstrapDTO> {
+export async function loadShopBootstrap(user: User, preferredLangHint?: AppLang): Promise<ShopBootstrapDTO> {
   const activeShopId = await ensureMultiShopSeeded(user);
   const accountRef = doc(firestore, 'shops', user.uid);
   const activeStoreRef = storeDocRef(user.uid, activeShopId);
@@ -1305,8 +1347,15 @@ export async function loadShopBootstrap(user: User): Promise<ShopBootstrapDTO> {
 
   const accountData = accountSnap.data()!;
   const storeData = activeStoreSnap.exists() ? activeStoreSnap.data()! : accountData;
+  const savedStoreLang = isValidAppLang(storeData.preferredLanguage) ? storeData.preferredLanguage : null;
   const activeRole: UserRole = accountData.activeRole === 'staff' ? 'staff' : 'owner';
-  const ctx: ClientExecContext = { shopId: activeShopId, uid: user.uid, role: activeRole, source: 'ui' };
+  const ctx: ClientExecContext = {
+    shopId: activeShopId,
+    uid: user.uid,
+    role: activeRole,
+    lang: savedStoreLang || preferredLangHint || 'hi',
+    source: 'ui',
+  };
 
   const [
     locs,
@@ -1507,6 +1556,7 @@ export async function loadShopBootstrap(user: User): Promise<ShopBootstrapDTO> {
       morningRoutineEnabled: Boolean(storeData.morningRoutineEnabled ?? true),
       eveningRoutineEnabled: Boolean(storeData.eveningRoutineEnabled ?? true),
       adminStatus,
+      preferredLanguage: savedStoreLang,
     },
     user: {
       uid: user.uid,
@@ -1574,7 +1624,7 @@ async function resolveSkuTool(
   ctx: ClientExecContext,
   args: { spokenQuery: string; spokenUnit?: string | null; limit?: number }
 ) {
-  enforceRbac(ctx.role, 'resolve_sku');
+  enforceRbac(ctx.role, 'resolve_sku', normalizeAppLang(ctx.lang));
   const allSkus = await listStoreSubcollection<{
     canonicalName: string;
     aliases: string[];
@@ -1646,13 +1696,15 @@ async function resolveSkuTool(
 }
 
 async function checkStockAllLocationsTool(ctx: ClientExecContext, args: { skuId: string }) {
-  enforceRbac(ctx.role, 'check_stock_all_locations');
+  const lang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[lang];
+  enforceRbac(ctx.role, 'check_stock_all_locations', lang);
   const skuSnap = await getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', args.skuId));
   if (!skuSnap.exists()) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.UNKNOWN_ENTITY_ID,
       message: `Unknown skuId=${args.skuId}`,
-      voiceHintHinglish: 'Yeh item catalog mein nahi mila.',
+      voiceHintHinglish: lc.itemNotFound,
     });
   }
   const sku = skuSnap.data()!;
@@ -1699,15 +1751,17 @@ async function resolvePartyStrict(
   accountUid: string,
   shopId: string,
   partyId?: string | null,
-  partyQuery?: string | null
+  partyQuery?: string | null,
+  lang: AppLang = 'hi'
 ) {
+  const lc = LEDGER_COPY[normalizeAppLang(lang)];
   if (partyId) {
     const snap = await getDoc(storeSubdocRef(accountUid, shopId, 'parties', partyId));
     if (!snap.exists()) {
       throw new ClientGuardrailError({
         code: ERROR_CODES.UNKNOWN_ENTITY_ID,
         message: `Unknown partyId=${partyId}`,
-        voiceHintHinglish: 'Yeh party database mein nahi mili.',
+        voiceHintHinglish: lc.partyNotFoundById,
       });
     }
     return {
@@ -1738,7 +1792,7 @@ async function resolvePartyStrict(
     throw new ClientGuardrailError({
       code: ERROR_CODES.UNKNOWN_ENTITY_ID,
       message: `No party matching '${partyQuery}'`,
-      voiceHintHinglish: `${partyQuery} naam ki koi party nahi mili.`,
+      voiceHintHinglish: lc.partyNotFoundByName(partyQuery || ''),
     });
   }
 
@@ -1754,7 +1808,7 @@ async function resolvePartyStrict(
     throw new ClientGuardrailError({
       code: ERROR_CODES.DISAMBIGUATION_REQUIRED,
       message: `Multiple parties matched '${partyQuery}': ${names}`,
-      voiceHintHinglish: `Kaunsi party — ${names}?`,
+      voiceHintHinglish: lc.multipleParties(names),
       details: { candidates },
     });
   }
@@ -1765,14 +1819,16 @@ async function resolvePartyStrict(
 async function resolveLocationStrict(
   accountUid: string,
   shopId: string,
-  idOrName?: string | null
+  idOrName?: string | null,
+  lang: AppLang = 'hi'
 ): Promise<{ id: string; name: string; isDefault: boolean }> {
+  const lc = LEDGER_COPY[normalizeAppLang(lang)];
   const raw = String(idOrName || '').trim();
   if (!raw) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.UNKNOWN_ENTITY_ID,
       message: 'Missing locationId or branch name.',
-      voiceHintHinglish: 'Yeh location store list mein nahi mili.',
+      voiceHintHinglish: lc.locationNotFound,
     });
   }
   const directSnap = await getDoc(storeSubdocRef(accountUid, shopId, 'locations', raw));
@@ -1793,7 +1849,7 @@ async function resolveLocationStrict(
     throw new ClientGuardrailError({
       code: ERROR_CODES.UNKNOWN_ENTITY_ID,
       message: `Unknown location=${raw}`,
-      voiceHintHinglish: 'Yeh location store list mein nahi mili.',
+      voiceHintHinglish: lc.locationNotFound,
     });
   }
   return { id: matched.id, name: matched.name, isDefault: Boolean(matched.isDefault) };
@@ -1811,18 +1867,20 @@ async function updateStockTool(
     forceDuplicate?: boolean;
   }
 ) {
-  enforceRbac(ctx.role, 'update_stock');
-  enforceConfirmationWindow(args.confirmation);
+  const lang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[lang];
+  enforceRbac(ctx.role, 'update_stock', lang);
+  enforceConfirmationWindow(args.confirmation, lang);
 
   const [skuSnap, loc] = await Promise.all([
     getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', args.skuId)),
-    resolveLocationStrict(ctx.uid, ctx.shopId, args.locationId),
+    resolveLocationStrict(ctx.uid, ctx.shopId, args.locationId, lang),
   ]);
   if (!skuSnap.exists()) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.UNKNOWN_ENTITY_ID,
       message: `Unknown skuId=${args.skuId}`,
-      voiceHintHinglish: 'Yeh item catalog mein nahi mila.',
+      voiceHintHinglish: lc.itemNotFound,
     });
   }
 
@@ -1831,7 +1889,8 @@ async function updateStockTool(
   const { unit: resolvedUnit, multiplier } = resolveUnitMultiplier(
     String(sku.baseUnit),
     (sku.unitMultipliers as Record<string, number>) || {},
-    args.unit
+    args.unit,
+    lang
   );
   const signedBaseDelta =
     args.actionType === 'deduct' ? -(args.deltaQty * multiplier) : args.deltaQty * multiplier;
@@ -1861,7 +1920,7 @@ async function updateStockTool(
       throw new ClientGuardrailError({
         code: ERROR_CODES.DUPLICATE_WRITE_DETECTED,
         message: `Identical write detected ${secondsAgo}s ago.`,
-        voiceHintHinglish: `${dup.spokenQty} ${dup.unit} abhi ${secondsAgo} second pehle add hua tha—ek aur baar add karoon?`,
+        voiceHintHinglish: lc.duplicateWrite(dup.spokenQty, dup.unit, secondsAgo),
         details: { previousTxId: dup.id, secondsAgo },
       });
     }
@@ -1881,7 +1940,7 @@ async function updateStockTool(
         throw new ClientGuardrailError({
           code: ERROR_CODES.INSUFFICIENT_STOCK,
           message: `Insufficient stock at ${loc.name}: available=${currentQty}.`,
-          voiceHintHinglish: `${loc.name} mein sirf ${currentQty} ${sku.baseUnit} available hai.`,
+          voiceHintHinglish: lc.insufficientStock(loc.name, currentQty, String(sku.baseUnit)),
         });
       }
 
@@ -1919,7 +1978,16 @@ async function updateStockTool(
       });
 
       const sign = args.actionType === 'add' ? '+' : '-';
-      const receiptPreview = `VoiceMunim Update: ${sign}${args.deltaQty} ${resolvedUnit} (${sign}${Math.abs(signedBaseDelta)} ${sku.baseUnit}) | ${sku.canonicalName} at ${loc.name} · New Total: ${nextQty} ${sku.baseUnit}. Reply UNDO within 5 mins to revert.`;
+      const receiptPreview = lc.stockReceiptFull(
+        sign,
+        args.deltaQty,
+        resolvedUnit,
+        Math.abs(signedBaseDelta),
+        String(sku.baseUnit),
+        String(sku.canonicalName),
+        loc.name,
+        nextQty
+      );
       tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
         ownerUid: ctx.uid,
         shop_id: ctx.shopId,
@@ -1939,7 +2007,16 @@ async function updateStockTool(
   }
 
   const sign = args.actionType === 'add' ? '+' : '-';
-  const receiptPreview = `VoiceMunim Update: ${sign}${args.deltaQty} ${resolvedUnit} (${sign}${Math.abs(signedBaseDelta)} ${sku.baseUnit}) | ${sku.canonicalName} at ${loc.name} · New Total: ${newQty} ${sku.baseUnit}.`;
+  const receiptPreview = lc.stockReceiptShort(
+    sign,
+    args.deltaQty,
+    resolvedUnit,
+    Math.abs(signedBaseDelta),
+    String(sku.baseUnit),
+    String(sku.canonicalName),
+    loc.name,
+    newQty
+  );
 
   return {
     txId,
@@ -1968,22 +2045,25 @@ async function transferStockTool(
     confirmation: { confirmedByUser: boolean; confirmationPromptedAt?: string | null };
   }
 ) {
-  enforceRbac(ctx.role, 'transfer_stock');
-  enforceConfirmationWindow(args.confirmation);
+  const lang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[lang];
+  enforceRbac(ctx.role, 'transfer_stock', lang);
+  enforceConfirmationWindow(args.confirmation, lang);
 
   const skuSnap = await getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', args.skuId));
   if (!skuSnap.exists()) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.UNKNOWN_ENTITY_ID,
       message: `Unknown skuId=${args.skuId}`,
-      voiceHintHinglish: 'Yeh item catalog mein nahi mila.',
+      voiceHintHinglish: lc.itemNotFound,
     });
   }
   const sku = skuSnap.data()!;
   const { unit: resolvedUnit, multiplier } = resolveUnitMultiplier(
     String(sku.baseUnit),
     (sku.unitMultipliers as Record<string, number>) || {},
-    args.unit
+    args.unit,
+    lang
   );
   const baseQty = args.qty * multiplier;
 
@@ -1993,14 +2073,14 @@ async function transferStockTool(
     'locations'
   );
   const [srcLoc, dstLoc] = await Promise.all([
-    resolveLocationStrict(ctx.uid, ctx.shopId, args.sourceLocationId),
-    resolveLocationStrict(ctx.uid, ctx.shopId, args.destinationLocationId),
+    resolveLocationStrict(ctx.uid, ctx.shopId, args.sourceLocationId, lang),
+    resolveLocationStrict(ctx.uid, ctx.shopId, args.destinationLocationId, lang),
   ]);
   if (srcLoc.id === dstLoc.id) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.VALIDATION_ERROR,
       message: 'Source and destination locations must be different.',
-      voiceHintHinglish: 'Source aur destination branch alag honi chahiye.',
+      voiceHintHinglish: lc.differentBranchesRequired,
     });
   }
 
@@ -2042,12 +2122,12 @@ async function transferStockTool(
           .sort((a, b) => b.availableBaseQty - a.availableBaseQty);
         const bestAlt = alternatives.find((a) => a.canFulfillFullRequest);
         const hint = bestAlt
-          ? ` Par ${bestAlt.locationName} mein ${bestAlt.availableBaseQty} ${sku.baseUnit} hain—kya ${bestAlt.locationName} se transfer karoon?`
+          ? lc.transferInsufficientHint(bestAlt.locationName, bestAlt.availableBaseQty, String(sku.baseUnit))
           : '';
         throw new ClientGuardrailError({
           code: ERROR_CODES.INSUFFICIENT_STOCK,
           message: `${srcLoc.name} has ${srcQty} ${sku.baseUnit}, requested ${baseQty}.`,
-          voiceHintHinglish: `${srcLoc.name} mein sirf ${srcQty} ${sku.baseUnit} bache hain.${hint}`,
+          voiceHintHinglish: lc.transferInsufficient(srcLoc.name, srcQty, String(sku.baseUnit), hint),
           details: { availableAtSource: srcQty, alternatives },
         });
       }
@@ -2121,7 +2201,15 @@ async function transferStockTool(
         createdAt: serverTimestamp(),
       });
 
-      const receiptPreview = `VoiceMunim Transfer: ${args.qty} ${resolvedUnit} | ${sku.canonicalName} · ${srcLoc.name} (${newSrcQty}) -> ${dstLoc.name} (${newDstQty}).`;
+      const receiptPreview = lc.transferReceipt(
+        args.qty,
+        resolvedUnit,
+        String(sku.canonicalName),
+        srcLoc.name,
+        newSrcQty,
+        dstLoc.name,
+        newDstQty
+      );
       tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
         ownerUid: ctx.uid,
         shop_id: ctx.shopId,
@@ -2165,10 +2253,12 @@ async function logUdhaarTransactionTool(
     confirmation: { confirmedByUser: boolean; confirmationPromptedAt?: string | null };
   }
 ) {
-  enforceRbac(ctx.role, 'log_udhaar_transaction');
-  enforceConfirmationWindow(args.confirmation);
+  const lang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[lang];
+  enforceRbac(ctx.role, 'log_udhaar_transaction', lang);
+  enforceConfirmationWindow(args.confirmation, lang);
 
-  const party = await resolvePartyStrict(ctx.uid, ctx.shopId, args.partyId, args.partyQuery);
+  const party = await resolvePartyStrict(ctx.uid, ctx.shopId, args.partyId, args.partyQuery, lang);
   const partyRef = storeSubdocRef(ctx.uid, ctx.shopId, 'parties', party.id);
 
   try {
@@ -2203,9 +2293,9 @@ async function logUdhaarTransactionTool(
       tx.update(partyRef, { currentBalanceInr: newBalance });
 
       const breakdown = args.lines
-        .map((l) => `Rs.${l.amountInr} (${l.paymentMode.replace('_', ' ')})`)
+        .map((l) => `₹${Math.round(Number(l.amountInr)).toLocaleString('en-IN')} (${lc.paymentModeLabel(l.paymentMode)})`)
         .join(', ');
-      const receiptPreview = `Udhaar Update | ${party.name}: ${breakdown}. Remaining Balance: Rs.${newBalance}.`;
+      const receiptPreview = lc.udhaarReceipt(party.name, breakdown, newBalance);
 
       tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
         ownerUid: ctx.uid,
@@ -2242,18 +2332,18 @@ async function scheduleReminderTool(
     confirmation: { confirmedByUser: boolean; confirmationPromptedAt?: string | null };
   }
 ) {
-  enforceRbac(ctx.role, 'schedule_reminder');
-  enforceConfirmationWindow(args.confirmation);
+  const lang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[lang];
+  enforceRbac(ctx.role, 'schedule_reminder', lang);
+  enforceConfirmationWindow(args.confirmation, lang);
 
   const [party, storeSnap] = await Promise.all([
-    resolvePartyStrict(ctx.uid, ctx.shopId, args.partyId, args.partyQuery),
+    resolvePartyStrict(ctx.uid, ctx.shopId, args.partyId, args.partyQuery, lang),
     getDoc(storeDocRef(ctx.uid, ctx.shopId)),
   ]);
   const shopName = storeSnap.exists() ? String(storeSnap.data()?.name || 'VoiceMunim Store') : 'VoiceMunim Store';
   const bal = Number(party.currentBalanceInr);
-  const messageText =
-    args.customMessage?.trim() ||
-    `Namaste ${party.name}, aapka Rs.${bal} ka payment pending hai. Kripya jald settle karein. - ${shopName} (VoiceMunim)`;
+  const messageText = args.customMessage?.trim() || lc.whatsappReminder(party.name, bal, shopName);
 
   const reminderId = crypto.randomUUID();
   try {
@@ -2285,7 +2375,9 @@ export async function undoLastActionTool(
   ctx: ClientExecContext,
   args: { targetTxId?: string | null }
 ) {
-  enforceRbac(ctx.role, 'undo_last_action');
+  const lang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[lang];
+  enforceRbac(ctx.role, 'undo_last_action', lang);
 
   const allLedgerRows = await listStoreSubcollection<{
     skuId: string;
@@ -2325,7 +2417,7 @@ export async function undoLastActionTool(
     throw new ClientGuardrailError({
       code: ERROR_CODES.NOTHING_TO_UNDO,
       message: 'No eligible recent transaction found to undo.',
-      voiceHintHinglish: 'Undo karne ke liye koi recent entry nahi mili.',
+      voiceHintHinglish: lc.nothingToUndo,
     });
   }
 
@@ -2334,7 +2426,7 @@ export async function undoLastActionTool(
     throw new ClientGuardrailError({
       code: ERROR_CODES.UNDO_WINDOW_EXPIRED,
       message: `Transaction is ${Math.round(ageSeconds)}s old; voice undo limit is ${UNDO_WINDOW_SECONDS}s.`,
-      voiceHintHinglish: '5 minute se zyada ho gaye hain, ab manual stock adjustment log karna hoga.',
+      voiceHintHinglish: lc.undoExpired,
     });
   }
 
@@ -2386,13 +2478,13 @@ export async function undoLastActionTool(
         });
       }
 
-      const summary = `Reverted ${target.spokenQty} ${target.unit} ${target.skuName} (${target.locationName})`;
+      const summary = lc.undoSummary(Number(target.spokenQty), target.unit, target.skuName, target.locationName);
       tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
         ownerUid: ctx.uid,
         shop_id: ctx.shopId,
         channel: 'whatsapp_preview',
         recipient: 'Shop Owner',
-        messageText: `Undo Applied: ${summary}`,
+        messageText: lc.undoReceipt(summary),
         relatedTxId: target.id,
         createdAtMs: nowMs,
         createdAt: serverTimestamp(),
@@ -2419,16 +2511,19 @@ export async function buildClientReadback(
   summaryHinglish: string;
   spokenReadback: string;
 }> {
+  const lang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[lang];
+
   if (toolName === 'update_stock') {
     const [skuSnap, loc] = await Promise.all([
       getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', String(rawArgs.skuId))),
-      resolveLocationStrict(ctx.uid, ctx.shopId, String(rawArgs.locationId || '')),
+      resolveLocationStrict(ctx.uid, ctx.shopId, String(rawArgs.locationId || ''), lang),
     ]);
     if (!skuSnap.exists()) {
       throw new ClientGuardrailError({
         code: ERROR_CODES.UNKNOWN_ENTITY_ID,
         message: 'Unknown skuId.',
-        voiceHintHinglish: 'Item database mein nahi mila.',
+        voiceHintHinglish: lc.itemNotFound,
       });
     }
     const sku = skuSnap.data()!;
@@ -2436,13 +2531,32 @@ export async function buildClientReadback(
     const { unit: resolvedUnit, multiplier } = resolveUnitMultiplier(
       String(sku.baseUnit),
       (sku.unitMultipliers as Record<string, number>) || {},
-      String(rawArgs.unit || sku.baseUnit)
+      String(rawArgs.unit || sku.baseUnit),
+      lang
     );
     const baseTotal = qty * multiplier;
-    const actionWord = rawArgs.actionType === 'deduct' ? 'minus' : 'add';
+    const isDeduct = rawArgs.actionType === 'deduct';
+    const actionWord = isDeduct ? lc.readbackDeductWord : lc.readbackAddWord;
+    const sign = isDeduct ? '-' : '+';
     const spaced = formatDigitSpacedNumber(qty);
-    const summaryHinglish = `${actionWord === 'add' ? '+' : '-'}${qty} ${resolvedUnit} (${baseTotal} ${sku.baseUnit}) ${sku.canonicalName} · ${loc.name}`;
-    const spokenReadback = `${loc.name} mein ${spaced} ${resolvedUnit} ${sku.canonicalName} (${baseTotal} ${sku.baseUnit}) ${actionWord} karoon?`;
+    const summaryHinglish = lc.readbackUpdateSummary(
+      sign,
+      qty,
+      resolvedUnit,
+      baseTotal,
+      String(sku.baseUnit),
+      String(sku.canonicalName),
+      loc.name
+    );
+    const spokenReadback = lc.readbackUpdateSpoken(
+      loc.name,
+      spaced,
+      resolvedUnit,
+      String(sku.canonicalName),
+      baseTotal,
+      String(sku.baseUnit),
+      actionWord
+    );
     return {
       normalizedArgs: { ...rawArgs, locationId: loc.id, unit: resolvedUnit },
       summaryHinglish,
@@ -2453,21 +2567,21 @@ export async function buildClientReadback(
   if (toolName === 'transfer_stock') {
     const [skuSnap, src, dst] = await Promise.all([
       getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', String(rawArgs.skuId))),
-      resolveLocationStrict(ctx.uid, ctx.shopId, String(rawArgs.sourceLocationId || '')),
-      resolveLocationStrict(ctx.uid, ctx.shopId, String(rawArgs.destinationLocationId || '')),
+      resolveLocationStrict(ctx.uid, ctx.shopId, String(rawArgs.sourceLocationId || ''), lang),
+      resolveLocationStrict(ctx.uid, ctx.shopId, String(rawArgs.destinationLocationId || ''), lang),
     ]);
     if (!skuSnap.exists()) {
       throw new ClientGuardrailError({
         code: ERROR_CODES.UNKNOWN_ENTITY_ID,
         message: 'Invalid SKU for transfer.',
-        voiceHintHinglish: 'Transfer ke liye item sahi nahi hai.',
+        voiceHintHinglish: lc.readbackTransferInvalidSku,
       });
     }
     if (src.id === dst.id) {
       throw new ClientGuardrailError({
         code: ERROR_CODES.VALIDATION_ERROR,
         message: 'Source and destination locations must be different.',
-        voiceHintHinglish: 'Source aur destination branch alag honi chahiye.',
+        voiceHintHinglish: lc.differentBranchesRequired,
       });
     }
     const sku = skuSnap.data()!;
@@ -2475,12 +2589,27 @@ export async function buildClientReadback(
     const { unit: resolvedUnit, multiplier } = resolveUnitMultiplier(
       String(sku.baseUnit),
       (sku.unitMultipliers as Record<string, number>) || {},
-      String(rawArgs.unit || sku.baseUnit)
+      String(rawArgs.unit || sku.baseUnit),
+      lang
     );
     const baseTotal = qty * multiplier;
     const spaced = formatDigitSpacedNumber(qty);
-    const summaryHinglish = `Transfer ${qty} ${resolvedUnit} (${baseTotal} ${sku.baseUnit}) ${sku.canonicalName} · ${src.name} -> ${dst.name}`;
-    const spokenReadback = `${src.name} se ${dst.name} mein ${spaced} ${resolvedUnit} ${sku.canonicalName} bhej doon?`;
+    const summaryHinglish = lc.readbackTransferSummary(
+      qty,
+      resolvedUnit,
+      baseTotal,
+      String(sku.baseUnit),
+      String(sku.canonicalName),
+      src.name,
+      dst.name
+    );
+    const spokenReadback = lc.readbackTransferSpoken(
+      src.name,
+      dst.name,
+      spaced,
+      resolvedUnit,
+      String(sku.canonicalName)
+    );
     return {
       normalizedArgs: {
         ...rawArgs,
@@ -2498,17 +2627,19 @@ export async function buildClientReadback(
       ctx.uid,
       ctx.shopId,
       rawArgs.partyId as string | null,
-      rawArgs.partyQuery as string | null
+      rawArgs.partyQuery as string | null,
+      lang
     );
     const lines = Array.isArray(rawArgs.lines)
       ? (rawArgs.lines as Array<{ amountInr: number; paymentMode: string }>)
       : [];
     const total = lines.reduce((s, l) => s + Number(l.amountInr), 0);
     const breakdown = lines
-      .map((l) => `${formatDigitSpacedNumber(Number(l.amountInr))} ${l.paymentMode.replace('_', ' ')}`)
+      .map((l) => `${formatDigitSpacedNumber(Number(l.amountInr))} ${lc.paymentModeLabel(l.paymentMode)}`)
       .join(', ');
-    const summaryHinglish = `${party.name}: Rs.${total.toLocaleString('en-IN')} (${lines.map((l) => l.paymentMode).join(' + ')})`;
-    const spokenReadback = `${party.name} ke liye Rs.${formatDigitSpacedNumber(total)} (${breakdown}) entry save karoon?`;
+    const modesText = lines.map((l) => lc.paymentModeLabel(l.paymentMode)).join(' + ');
+    const summaryHinglish = lc.readbackUdhaarSummary(party.name, total, modesText);
+    const spokenReadback = lc.readbackUdhaarSpoken(party.name, formatDigitSpacedNumber(total), breakdown);
     return { normalizedArgs: { ...rawArgs, partyId: party.id }, summaryHinglish, spokenReadback };
   }
 
@@ -2516,11 +2647,12 @@ export async function buildClientReadback(
     ctx.uid,
     ctx.shopId,
     rawArgs.partyId as string | null,
-    rawArgs.partyQuery as string | null
+    rawArgs.partyQuery as string | null,
+    lang
   );
   const bal = Number(party.currentBalanceInr);
-  const summaryHinglish = `WhatsApp Reminder -> ${party.name} (Rs.${bal.toLocaleString('en-IN')} due)`;
-  const spokenReadback = `${party.name} ko Rs.${formatDigitSpacedNumber(bal)} ka WhatsApp reminder bhej doon?`;
+  const summaryHinglish = lc.readbackReminderSummary(party.name, bal);
+  const spokenReadback = lc.readbackReminderSpoken(party.name, formatDigitSpacedNumber(bal));
   return { normalizedArgs: { ...rawArgs, partyId: party.id }, summaryHinglish, spokenReadback };
 }
 
@@ -2531,7 +2663,7 @@ export async function stageClientConfirmation(
   summaryHinglish: string,
   spokenReadback: string
 ): Promise<PendingConfirmationDTO> {
-  enforceRbac(ctx.role, toolName);
+  enforceRbac(ctx.role, toolName, normalizeAppLang(ctx.lang));
   const nowMs = Date.now();
   const expiresAtMs = nowMs + CONFIRMATION_TTL_SECONDS * 1000;
   const allPending = await listStoreSubcollection<{ status: string }>(
@@ -2591,14 +2723,16 @@ export async function dispatchClientTool(
   toolName: string,
   rawArgs: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
-  enforceRbac(ctx.role, toolName);
+  const lang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[lang];
+  enforceRbac(ctx.role, toolName, lang);
   const spec = TOOL_REGISTRY[toolName as ToolName];
   const parsed = spec.inputSchema.safeParse(rawArgs);
   if (!parsed.success) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.VALIDATION_ERROR,
       message: parsed.error.issues.map((i) => i.message).join('; '),
-      voiceHintHinglish: 'Input details sahi format mein nahi hain.',
+      voiceHintHinglish: lc.validationFormatError,
     });
   }
   const data = parsed.data as any;
@@ -2629,6 +2763,8 @@ export async function confirmClientAction(
   confirmationId: string,
   forceDuplicate = false
 ) {
+  const lang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[lang];
   const confRef = storeSubdocRef(ctx.uid, ctx.shopId, 'pending_confirmations', confirmationId);
   let snap;
   try {
@@ -2644,7 +2780,7 @@ export async function confirmClientAction(
     throw new ClientGuardrailError({
       code: ERROR_CODES.CONFIRMATION_EXPIRED,
       message: 'Pending confirmation not found or already closed.',
-      voiceHintHinglish: 'Yeh confirmation ab active nahi hai, dobara bolen.',
+      voiceHintHinglish: lc.confirmationInactive,
     });
   }
 
@@ -2654,7 +2790,7 @@ export async function confirmClientAction(
     throw new ClientGuardrailError({
       code: ERROR_CODES.CONFIRMATION_EXPIRED,
       message: 'Confirmation window (25s) expired.',
-      voiceHintHinglish: '25 second ka time nikal gaya, dobara confirm karein.',
+      voiceHintHinglish: lc.confirmation25sExpired,
     });
   }
 
@@ -2703,6 +2839,8 @@ export async function executeGeminiToolCallOnClient(
   args: Record<string, unknown>,
   onUiEvent?: (ev: { type: string; payload: unknown }) => void
 ): Promise<Record<string, unknown>> {
+  const lang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[lang];
   try {
     if (name === 'confirm_pending_action') {
       const confId = String(args.confirmationId || '');
@@ -2721,12 +2859,12 @@ export async function executeGeminiToolCallOnClient(
     if (!spec) {
       return {
         ok: false,
-        error: { code: ERROR_CODES.VALIDATION_ERROR, voiceHintHinglish: 'Yeh tool valid nahi hai.' },
+        error: { code: ERROR_CODES.VALIDATION_ERROR, voiceHintHinglish: lc.invalidTool },
       };
     }
 
     if (spec.requiresConfirmation && args.confirmedByUser !== true) {
-      enforceRbac(ctx.role, name);
+      enforceRbac(ctx.role, name, lang);
       const { normalizedArgs, summaryHinglish, spokenReadback } = await buildClientReadback(
         ctx,
         name as ToolName,
@@ -2774,7 +2912,7 @@ export async function executeGeminiToolCallOnClient(
       error: {
         code: ERROR_CODES.VALIDATION_ERROR,
         message: err instanceof Error ? err.message : 'Internal tool error',
-        voiceHintHinglish: 'Abhi request process karne mein dikkat aayi, kripya dobara try karein.',
+        voiceHintHinglish: lc.genericToolError,
       },
     };
   }
@@ -2827,7 +2965,8 @@ export interface ExcelImportResult {
 export async function importExcelDataToFirestore(
   accountUid: string,
   shopId: string,
-  input: ExcelImportInput
+  input: ExcelImportInput,
+  lang: AppLang = 'hi'
 ): Promise<ExcelImportResult> {
   const [existingLocs, existingSkus, existingBalances, existingParties] = await Promise.all([
     listStoreSubcollection<{ name: string; isDefault: boolean }>(accountUid, shopId, 'locations'),
@@ -3065,12 +3204,14 @@ export async function importExcelDataToFirestore(
     partiesUpserted += 1;
   }
 
-  const parts: string[] = [];
-  if (skusUpserted > 0) parts.push(`${skusUpserted} SKUs`);
-  if (balancesUpdated > 0) parts.push(`${balancesUpdated} stock rows`);
-  if (salesImported > 0) parts.push(`${salesImported} sales`);
-  if (partiesUpserted > 0) parts.push(`${partiesUpserted} udhaar entries`);
-  const summaryText = `Excel Import (${input.fileName}): ${parts.join(', ') || '0 rows'} synced to live store.`;
+  const lc = LEDGER_COPY[normalizeAppLang(lang)];
+  const summaryText = lc.excelSummary(
+    input.fileName,
+    skusUpserted,
+    balancesUpdated,
+    salesImported,
+    partiesUpserted
+  );
 
   ops.push((b) =>
     b.set(storeSubdocRef(accountUid, shopId, 'receipt_logs', crypto.randomUUID()), {
@@ -3110,7 +3251,7 @@ export async function importExcelDataToFirestore(
 export async function verifyAdminPinInFirestore(uid: string, pin: string): Promise<void> {
   const cleanPin = pin.trim();
   if (!cleanPin) {
-    throw new Error('4-digit PIN daalein (Demo PIN: 1234)');
+    throw new Error('Please enter the 4-digit Admin PIN (Demo PIN: 1234)');
   }
   const shopPath = `shops/${uid}`;
   let snap;
@@ -3125,7 +3266,7 @@ export async function verifyAdminPinInFirestore(uid: string, pin: string): Promi
   const shopData = snap.data();
   const hash = await sha256Hex(cleanPin);
   if (hash !== shopData.ownerPinHash) {
-    throw new Error('Galat Admin PIN. Demo PIN: 1234');
+    throw new Error('Incorrect Admin PIN. Demo PIN: 1234');
   }
 }
 
@@ -3298,9 +3439,9 @@ function buildSeedIvrLogs(currentShopName: string): Array<{
       guardrailStatus: 'normal',
       transcriptLines: [
         'User: गोदाम में 10 कार्टन फॉर्च्यून तेल जोड़ दो।',
-        'VoiceMunim: Godown mein 1-0 carton Fortune Sunlite Refined Oil 1L (120 pouch) add karoon? Pakka batayein.',
+        'VoiceMunim: गोदाम में 10 (1-0) कार्टन Fortune Sunlite Refined Oil 1L (120 pouch) जोड़ें? पक्का बताएं।',
         'User: हाँ पक्का कर दो।',
-        'VoiceMunim: Save ho gaya! Godown mein ab Fortune Oil stock update ho chuka hai.',
+        'VoiceMunim: सेव हो गया! गोदाम में अब Fortune Oil का स्टॉक अपडेट हो गया है।',
       ],
       hasSampleAudio: true,
       createdAtMs: now - 25 * min,
@@ -3417,7 +3558,7 @@ export async function createShopInvite(
   const cleanShop = input.shopName.trim().slice(0, 120);
   const cleanContact = input.ownerContact.trim().slice(0, 160);
   if (!cleanShop || cleanContact.length < 3) {
-    throw new Error('Shop Name aur Owner Phone/Email daalna zaroori hai.');
+    throw new Error('Shop Name and Owner Phone/Email are required.');
   }
   const existingInvites = await listShopInvites(accountUid);
   const existingCodes = new Set(existingInvites.map((i) => i.inviteCode));
@@ -3483,31 +3624,33 @@ function contactsMatch(expectedContact: string, enteredContact: string): boolean
 
 export async function activateShopWithInvite(
   accountUid: string,
-  input: { inviteCode: string; ownerContact: string }
+  input: { inviteCode: string; ownerContact: string },
+  lang: AppLang = 'hi'
 ): Promise<{ shopId: string; shopName: string }> {
+  const lc = LEDGER_COPY[normalizeAppLang(lang)];
   const cleanCode = input.inviteCode.trim().toUpperCase();
   const cleanContact = input.ownerContact.trim();
   if (!cleanCode || !cleanContact) {
-    throw new Error('Invite Code aur Owner Phone/Email dono daalein.');
+    throw new Error(lc.inviteFieldsRequired);
   }
 
   const invites = await listShopInvites(accountUid);
   const match = invites.find((i) => i.inviteCode.toUpperCase() === cleanCode);
   if (!match) {
-    throw new Error('Invite code galat hai ya mila nahi.');
+    throw new Error(lc.inviteInvalidOrMissing);
   }
   if (match.status === 'used') {
-    throw new Error('Yeh invite code pehle hi use ho chuka hai (Single-use only).');
+    throw new Error(lc.inviteAlreadyUsed);
   }
   if (match.status === 'expired' || Date.now() > match.expiresAtMs) {
     await updateDoc(doc(firestore, 'shops', accountUid, 'shop_invitations', match.id), {
       status: 'expired',
       updatedAt: serverTimestamp(),
     }).catch(() => undefined);
-    throw new Error('Yeh invite code 48 hours ke baad expire ho gaya hai.');
+    throw new Error(lc.inviteExpired);
   }
   if (!contactsMatch(match.ownerContact, cleanContact)) {
-    throw new Error(`Yeh invite code sirf ${match.ownerContact} ke liye valid hai.`);
+    throw new Error(lc.inviteWrongContact(match.ownerContact));
   }
 
   const newShopId = `shop_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -3551,7 +3694,11 @@ export async function activateShopWithInvite(
     shop_id: newShopId,
     channel: 'whatsapp_preview',
     recipient: match.ownerContact,
-    messageText: `Welcome to VoiceMunim, ${match.shopName}! Activated with ${ADMIN_PLAN_CONFIG[match.planTier].label} plan via invite ${match.inviteCode}.`,
+    messageText: lc.welcomeInviteReceipt(
+      match.shopName,
+      ADMIN_PLAN_CONFIG[match.planTier].label,
+      match.inviteCode
+    ),
     createdAtMs: Date.now(),
     createdAt: serverTimestamp(),
   });
@@ -3861,7 +4008,7 @@ export async function recordLiveIvrSession(
     tenantShopId: tenantId,
     shopName: cleanShopName,
     actorRole: input.actorRole,
-    language: (input.language || 'Hinglish').slice(0, 40),
+    language: (input.language || 'Hindi').slice(0, 40),
     durationSeconds: durationSec,
     toolsTriggered: boundedTools,
     guardrailStatus: input.guardrailStatus,

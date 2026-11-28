@@ -79,7 +79,7 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'ownerUid', 'shop_id', 'name', 'city', 'ownerPhone', 'sheetId', 'sheetTitle',
-        'morningRoutineEnabled', 'eveningRoutineEnabled', 'isSeeded', 'createdAt', 'updatedAt'
+        'preferredLanguage', 'morningRoutineEnabled', 'eveningRoutineEnabled', 'isSeeded', 'createdAt', 'updatedAt'
       ])
       && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
       && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
@@ -88,6 +88,7 @@ service cloud.firestore {
       && data.ownerPhone is string && data.ownerPhone.size() >= 5 && data.ownerPhone.size() <= 80
       && (!('sheetId' in data) || (data.sheetId is string && data.sheetId.size() <= 200))
       && (!('sheetTitle' in data) || (data.sheetTitle is string && data.sheetTitle.size() <= 200))
+      && (!('preferredLanguage' in data) || (data.preferredLanguage is string && data.preferredLanguage in ['hi', 'mr', 'gu', 'te', 'kn', 'bn', 'ta', 'en']))
       && data.morningRoutineEnabled is bool
       && data.eveningRoutineEnabled is bool
       && data.isSeeded is bool
@@ -376,6 +377,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['sheetId', 'sheetTitle', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['preferredLanguage', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['morningRoutineEnabled', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['eveningRoutineEnabled', 'updatedAt'])
           );

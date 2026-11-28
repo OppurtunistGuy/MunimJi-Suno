@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck, X } from 'lucide-react';
+import { UI_COPY, type AppLang } from '../lib/i18n';
 import type { UserRole } from '../shared/toolsContract';
 
 interface PinModalProps {
   open: boolean;
   currentRole: UserRole;
+  lang: AppLang;
   onClose: () => void;
   onSwitchRole: (targetRole: UserRole, pin: string) => Promise<void>;
 }
@@ -12,9 +14,11 @@ interface PinModalProps {
 export const PinModal: React.FC<PinModalProps> = ({
   open,
   currentRole,
+  lang,
   onClose,
   onSwitchRole,
 }) => {
+  const copy = UI_COPY[lang].pinModal;
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -30,7 +34,7 @@ export const PinModal: React.FC<PinModalProps> = ({
       setPin('');
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid PIN');
+      setError(err instanceof Error ? err.message : copy.invalidPin);
     } finally {
       setBusy(false);
     }
@@ -44,7 +48,7 @@ export const PinModal: React.FC<PinModalProps> = ({
       setPin('');
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to switch to Staff');
+      setError(err instanceof Error ? err.message : copy.switchFailed);
     } finally {
       setBusy(false);
     }
@@ -56,22 +60,24 @@ export const PinModal: React.FC<PinModalProps> = ({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-5 w-5 text-[#F97316]" />
-            <h3 className="text-base font-bold text-slate-900">Counter Role Access</h3>
+            <h3 className="text-base font-bold text-slate-900">{copy.title}</h3>
           </div>
           <button
             type="button"
             onClick={onClose}
             className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
-            aria-label="Close"
+            aria-label={copy.closeAria}
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <p className="mt-2 text-sm text-slate-600">
-          Current mode: <strong className="text-slate-900 capitalize">{currentRole}</strong>. Staff
-          helpers can add or check stock, while sales totals, transfers, and udhaar require Owner PIN
-          (<span className="font-mono">1234</span>).
+        <p className="mt-2 text-sm text-slate-600 leading-relaxed">
+          {copy.currentModePrefix}{' '}
+          <strong className="text-slate-900">
+            {currentRole === 'owner' ? copy.ownerName : copy.staffName}
+          </strong>
+          . {copy.descBody}
         </p>
 
         {currentRole === 'owner' ? (
@@ -82,21 +88,21 @@ export const PinModal: React.FC<PinModalProps> = ({
               onClick={handleLockToStaff}
               className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#F97316] px-4 text-sm font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
             >
-              <Lock className="h-4 w-4" />
-              Switch Counter to Staff Mode
+              <Lock className="h-4 w-4 shrink-0" />
+              <span>{copy.switchToStaffBtn}</span>
             </button>
             <button
               type="button"
               onClick={onClose}
               className="w-full min-h-[44px] rounded-xl border border-slate-300 text-sm font-semibold text-slate-700 hover:bg-slate-50"
             >
-              Stay as Owner
+              {copy.stayOwnerBtn}
             </button>
           </div>
         ) : (
           <form onSubmit={handleUnlockOwner} className="mt-4 space-y-3">
             <label className="block text-xs font-semibold text-slate-700" htmlFor="owner-pin-input">
-              Enter Owner PIN (Demo: 1234)
+              {copy.enterPinLabel}
             </label>
             <input
               id="owner-pin-input"
@@ -115,7 +121,7 @@ export const PinModal: React.FC<PinModalProps> = ({
               disabled={busy || !pin}
               className="w-full min-h-[44px] rounded-xl bg-[#F97316] text-sm font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
             >
-              Unlock Owner Access
+              {copy.unlockBtn}
             </button>
           </form>
         )}

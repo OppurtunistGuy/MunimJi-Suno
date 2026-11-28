@@ -24,7 +24,12 @@ export const InlineAnalyticsCard: React.FC<InlineAnalyticsCardProps> = ({
   onOpenAnalytics,
 }) => {
   const copy = UI_COPY[lang].counter;
+  const weekLabels = UI_COPY[lang].analytics.weekLabels;
   const { kind, analytics, cashflow } = payload;
+  const localizedWeeklyTrend = analytics.weeklyTrend.map((pt, idx) => ({
+    ...pt,
+    weekLabel: weekLabels[idx] || pt.weekLabel,
+  }));
 
   return (
     <div className="mt-2.5 rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] p-3">
@@ -39,7 +44,7 @@ export const InlineAnalyticsCard: React.FC<InlineAnalyticsCardProps> = ({
 
           <div className="mt-2 h-[108px] w-full min-w-0">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={analytics.weeklyTrend} margin={{ top: 6, right: 4, left: 4, bottom: 0 }}>
+              <BarChart data={localizedWeeklyTrend} margin={{ top: 6, right: 4, left: 4, bottom: 0 }}>
                 <XAxis
                   dataKey="weekLabel"
                   tick={{ fontSize: 10, fill: '#64748B' }}
@@ -47,7 +52,7 @@ export const InlineAnalyticsCard: React.FC<InlineAnalyticsCardProps> = ({
                   tickLine={false}
                 />
                 <Tooltip
-                  formatter={(value) => [`₹${Number(value ?? 0).toLocaleString('en-IN')}`, 'Sales']}
+                  formatter={(value) => [`₹${Number(value ?? 0).toLocaleString('en-IN')}`, copy.salesTooltip]}
                   contentStyle={{
                     borderRadius: '10px',
                     border: '1px solid #E5E7EB',
@@ -176,7 +181,7 @@ export const InlineAnalyticsCard: React.FC<InlineAnalyticsCardProps> = ({
           onClick={onOpenAnalytics}
           className="inline-flex items-center gap-1 text-[11px] font-bold text-[#F97316] transition-transform active:scale-[0.98] hover:underline"
         >
-          <span>{copy.fullReportLink}</span>
+          <span>{copy.fullReportLink.replace(/\s*→$/, '')}</span>
           <ArrowRight className="h-3 w-3" />
         </button>
       </div>

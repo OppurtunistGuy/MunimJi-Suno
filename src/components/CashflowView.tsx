@@ -66,7 +66,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
       lines.push({
         amountInr: Number(creditNoteAmt),
         paymentMode: 'credit_note',
-        note: 'Damaged return',
+        note: copy.damagedReturnNote,
       });
     }
     if (lines.length === 0) return;
@@ -122,7 +122,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
                     <div className="min-w-0">
                       <p className="truncate text-sm font-bold text-slate-900">{party.name}</p>
                       <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                        <span className="font-mono">{formatDisplayPhone(party.phone)}</span>
+                        <span className="font-mono">{formatDisplayPhone(party.phone, lang)}</span>
                         {dueIso && (
                           <>
                             <span>·</span>
@@ -131,7 +131,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
                                 isOverdue ? 'font-semibold text-[#DC2626]' : 'text-slate-600'
                               }
                             >
-                              Due {formatFriendlyDate(dueIso)}
+                              {copy.duePrefix} {formatFriendlyDate(dueIso, lang)}
                             </span>
                           </>
                         )}
@@ -188,7 +188,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
                   <div className="min-w-0">
                     <p className="truncate font-semibold text-slate-900">{pay.partyName}</p>
                     <p className="text-xs text-slate-500">
-                      {pay.category} · Due {formatFriendlyDate(pay.dueDate)}
+                      {pay.category} · {copy.duePrefix} {formatFriendlyDate(pay.dueDate, lang)}
                     </p>
                   </div>
                   <span className="font-mono text-base font-bold text-[#DC2626] tabular-nums shrink-0">
@@ -208,8 +208,8 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
             <div className="mt-3 space-y-3">
               <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E7EB] p-3">
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-slate-900">9:30 AM Morning Briefing</p>
-                  <p className="text-xs text-slate-500">Overdue udhaar &amp; today&apos;s urgent payables</p>
+                  <p className="text-sm font-semibold text-slate-900">{copy.morningTitle}</p>
+                  <p className="text-xs text-slate-500">{copy.morningDesc}</p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <button
@@ -217,7 +217,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
                     onClick={() => onTriggerRoutine('morning')}
                     className="min-h-[36px] rounded-lg border border-slate-300 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   >
-                    Preview
+                    {copy.previewBtn}
                   </button>
                   <button
                     type="button"
@@ -228,15 +228,15 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
                         : 'bg-slate-200 text-slate-700'
                     }`}
                   >
-                    {data.shop.morningRoutineEnabled ? 'On' : 'Off'}
+                    {data.shop.morningRoutineEnabled ? copy.onLabel : copy.offLabel}
                   </button>
                 </div>
               </div>
 
               <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3">
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-slate-900">9:00 PM Evening Summary</p>
-                  <p className="text-xs text-slate-500">Day closing sales &amp; pending collections</p>
+                  <p className="text-sm font-semibold text-slate-900">{copy.eveningTitle}</p>
+                  <p className="text-xs text-slate-500">{copy.eveningDesc}</p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <button
@@ -244,7 +244,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
                     onClick={() => onTriggerRoutine('evening')}
                     className="min-h-[36px] rounded-lg border border-slate-300 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   >
-                    Preview
+                    {copy.previewBtn}
                   </button>
                   <button
                     type="button"
@@ -255,7 +255,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
                         : 'bg-slate-200 text-slate-700'
                     }`}
                   >
-                    {data.shop.eveningRoutineEnabled ? 'On' : 'Off'}
+                    {data.shop.eveningRoutineEnabled ? copy.onLabel : copy.offLabel}
                   </button>
                 </div>
               </div>
@@ -275,11 +275,11 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
               {copy.partPaymentBtn} · {settleParty.name}
             </h3>
             <p className="mt-1 text-xs text-slate-500">
-              Current balance: ₹{settleParty.currentBalanceInr.toLocaleString('en-IN')}
+              {copy.currentBalanceLabel} ₹{settleParty.currentBalanceInr.toLocaleString('en-IN')}
             </p>
             <div className="mt-4 space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700">Cash Received (₹)</label>
+                <label className="block text-xs font-semibold text-slate-700">{copy.cashReceivedLabel}</label>
                 <input
                   type="number"
                   min="0"
@@ -289,7 +289,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700">UPI Received (₹)</label>
+                <label className="block text-xs font-semibold text-slate-700">{copy.upiReceivedLabel}</label>
                 <input
                   type="number"
                   min="0"
@@ -300,7 +300,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700">
-                  Damaged Return Credit Note (₹)
+                  {copy.creditNoteLabel}
                 </label>
                 <input
                   type="number"
@@ -317,13 +317,13 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
                 onClick={() => setSettleParty(null)}
                 className="min-h-[44px] flex-1 rounded-xl border border-slate-300 text-sm font-semibold text-slate-700"
               >
-                Cancel
+                {copy.cancelBtn}
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] flex-1 rounded-xl bg-[#F97316] text-sm font-semibold text-white hover:bg-orange-600"
+                className="min-h-[44px] flex-1 rounded-xl bg-[#F97316] px-2 text-sm font-semibold text-white hover:bg-orange-600"
               >
-                Stage Payment
+                {copy.stagePaymentBtn}
               </button>
             </div>
           </form>

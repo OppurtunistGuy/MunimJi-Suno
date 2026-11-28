@@ -3,6 +3,46 @@ import { z } from 'zod';
 export const USER_ROLES = ['owner', 'staff'] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 
+export const APP_LANGS = ['hi', 'mr', 'gu', 'te', 'kn', 'bn', 'ta', 'en'] as const;
+export type AppLang = (typeof APP_LANGS)[number];
+
+export interface LanguageMeta {
+  code: AppLang;
+  nativeName: string;
+  englishName: string;
+  regionHint: string;
+}
+
+export const LANGUAGE_META: readonly LanguageMeta[] = [
+  { code: 'hi', nativeName: 'हिन्दी', englishName: 'Hindi', regionHint: 'भारत' },
+  { code: 'mr', nativeName: 'मराठी', englishName: 'Marathi', regionHint: 'महाराष्ट्र' },
+  { code: 'gu', nativeName: 'ગુજરાતી', englishName: 'Gujarati', regionHint: 'ગુજરાત' },
+  { code: 'te', nativeName: 'తెలుగు', englishName: 'Telugu', regionHint: 'తెలంగాణ / ఆంధ్ర' },
+  { code: 'kn', nativeName: 'ಕನ್ನಡ', englishName: 'Kannada', regionHint: 'ಕರ್ನಾಟಕ' },
+  { code: 'bn', nativeName: 'বাংলা', englishName: 'Bengali', regionHint: 'বাংলা' },
+  { code: 'ta', nativeName: 'தமிழ்', englishName: 'Tamil', regionHint: 'தமிழ்நாடு' },
+  { code: 'en', nativeName: 'English', englishName: 'English', regionHint: 'India' },
+] as const;
+
+export const LANGUAGE_META_BY_CODE: Record<AppLang, LanguageMeta> = {
+  hi: LANGUAGE_META[0],
+  mr: LANGUAGE_META[1],
+  gu: LANGUAGE_META[2],
+  te: LANGUAGE_META[3],
+  kn: LANGUAGE_META[4],
+  bn: LANGUAGE_META[5],
+  ta: LANGUAGE_META[6],
+  en: LANGUAGE_META[7],
+};
+
+export function isValidAppLang(val: unknown): val is AppLang {
+  return typeof val === 'string' && (APP_LANGS as readonly string[]).includes(val);
+}
+
+export function normalizeAppLang(val?: unknown): AppLang {
+  return isValidAppLang(val) ? val : 'hi';
+}
+
 export const EXECUTION_MODES = ['NON_BLOCKING', 'BLOCKING'] as const;
 export type ExecutionMode = (typeof EXECUTION_MODES)[number];
 
@@ -483,6 +523,7 @@ export interface ShopBootstrapDTO {
     morningRoutineEnabled: boolean;
     eveningRoutineEnabled: boolean;
     adminStatus?: AdminShopStatus;
+    preferredLanguage?: AppLang | null;
   };
   user: {
     uid: string;

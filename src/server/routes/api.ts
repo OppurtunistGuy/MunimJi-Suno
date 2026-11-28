@@ -1,7 +1,24 @@
 import { Router } from 'express';
-import { ERROR_CODES, type StockSkuDTO, type UserRole } from '../../shared/toolsContract.ts';
+import {
+  ERROR_CODES,
+  normalizeAppLang,
+  type AppLang,
+  type StockSkuDTO,
+  type UserRole,
+} from '../../shared/toolsContract.ts';
 import { requireAuth, type AuthedRequest } from '../middleware/auth.ts';
 import { runTextCommandTurn } from '../services/geminiOrchestrator.ts';
+
+const SERVER_ERROR_BY_LANG: Record<AppLang, string> = {
+  hi: 'सर्वर में त्रुटि आई, कृपया फिर से प्रयास करें।',
+  mr: 'सर्व्हरमध्ये त्रुटी आली, कृपया पुन्हा प्रयत्न करा.',
+  gu: 'સર્વરમાં ભૂલ આવી, કૃપા કરીને ફરી પ્રયાસ કરો.',
+  te: 'సర్వర్‌లో లోపం వచ్చింది, దయచేసి మళ్లీ ప్రయత్నించండి.',
+  kn: 'ಸರ್ವರ್‌ನಲ್ಲಿ ದೋಷ ಉಂಟಾಗಿದೆ, ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
+  bn: 'সার্ভারে সমস্যা হয়েছে, অনুগ্রহ করে আবার চেষ্টা করুন।',
+  ta: 'சர்வரில் பிழை ஏற்பட்டது, தயவுசெய்து மீண்டும் முயற்சிக்கவும்.',
+  en: 'A server error occurred. Please try again.',
+};
 
 export const apiRouter = Router();
 
@@ -12,6 +29,7 @@ apiRouter.get('/health', (_req, res) => {
 apiRouter.use(requireAuth);
 
 apiRouter.post('/command', async (req: AuthedRequest, res) => {
+  const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
   try {
     const role: UserRole = req.body?.role === 'staff' ? 'staff' : 'owner';
     const locations = Array.isArray(req.body?.locations) ? req.body.locations : [];
@@ -26,7 +44,7 @@ apiRouter.post('/command', async (req: AuthedRequest, res) => {
       });
     }
 
-    const result = await runTextCommandTurn({ role, locations, contents });
+    const result = await runTextCommandTurn({ role, preferredLanguage, locations, contents });
     res.json({ ok: true, ...result });
   } catch (err) {
     console.error('POST /api/command error:', err);
@@ -35,7 +53,7 @@ apiRouter.post('/command', async (req: AuthedRequest, res) => {
       error: {
         code: ERROR_CODES.VALIDATION_ERROR,
         message: err instanceof Error ? err.message : 'Gemini command processing failed',
-        voiceHintHinglish: 'Server par error aaya, kripya dobara try karein.',
+        voiceHintHinglish: SERVER_ERROR_BY_LANG[preferredLanguage],
       },
     });
   }

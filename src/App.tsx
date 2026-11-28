@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   BarChart3,
+  Globe,
   History,
   IndianRupee,
   Lock,
@@ -19,6 +20,7 @@ import { CashflowView } from './components/CashflowView';
 import { ConfirmationDrawer } from './components/ConfirmationDrawer';
 import { ExcelUploadModal } from './components/ExcelUploadModal';
 import { type InlineAnalyticsKind, type InlineAnalyticsPayload } from './components/InlineAnalyticsCard';
+import { LanguagePickerModal } from './components/LanguagePickerModal';
 import { PinModal } from './components/PinModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
@@ -62,11 +64,17 @@ import {
   toggleRoutineInFirestore,
   triggerRoutinePreviewInFirestore,
   updateAdminShopPlan,
+  updateShopPreferredLanguage,
   verifyAdminPinInFirestore,
   type ClientExecContext,
   type ExcelImportInput,
 } from './lib/firestoreStore';
-import { UI_COPY, type AppLang } from './lib/i18n';
+import {
+  isValidAppLang,
+  LANGUAGE_META_BY_CODE,
+  UI_COPY,
+  type AppLang,
+} from './lib/i18n';
 import { LiveAudioController } from './lib/liveAudio';
 import {
   ERROR_CODES,
@@ -111,7 +119,7 @@ function nowTimeStr() {
   });
 }
 
-function detectIndianLanguageFromText(lines: string[]): string {
+function detectIndianLanguageFromText(lines: string[], fallbackLang: AppLang): string {
   const combined = lines.join(' ');
   if (/[\u0C00-\u0C7F]/.test(combined)) return 'Telugu';
   if (/[\u0A80-\u0AFF]/.test(combined)) return 'Gujarati';
@@ -121,9 +129,12 @@ function detectIndianLanguageFromText(lines: string[]): string {
   if (/[\u0980-\u09FF]/.test(combined)) return 'Bengali';
   if (/[\u0A00-\u0A7F]/.test(combined)) return 'Punjabi';
   if (/[\u0900-\u097F]/.test(combined)) {
-    return /\b(आहे|नाही|मध्ये|किती|पाठवा|दुकानात)\b/.test(combined) ? 'Marathi' : 'Hindi';
+    if (fallbackLang === 'mr' || /\b(आहे|नाही|मध्ये|किती|पाठवा|दुकानात)\b/.test(combined)) {
+      return 'Marathi';
+    }
+    return 'Hindi';
   }
-  return 'Hinglish';
+  return LANGUAGE_META_BY_CODE[fallbackLang].englishName;
 }
 
 function detectGuardrailRefusal(lines: string[]): IvrGuardrailStatus {
@@ -157,12 +168,14 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('counter');
   const [lang, setLang] = useState<AppLang>(() => {
     try {
-      const saved = localStorage.getItem('voicemunim_ui_lang_v2');
-      return saved === 'en' ? 'en' : 'hinglish';
+      const saved = localStorage.getItem('voicemunim_last_lang');
+      return isValidAppLang(saved) ? saved : 'hi';
     } catch {
-      return 'hinglish';
+      return 'hi';
     }
   });
+  const [languagePickerOpen, setLanguagePickerOpen] = useState(false);
+  const [languagePickerFirstLaunch, setLanguagePickerFirstLaunch] = useState(false);
 
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [adminPinModalOpen, setAdminPinModalOpen] = useState(false);
@@ -200,6 +213,8 @@ export default function App() {
   const liveRunIdRef = useRef(0);
   const bootstrapRef = useRef<ShopBootstrapDTO | null>(null);
   bootstrapRef.current = bootstrap;
+  const langRef = useRef<AppLang>(lang);
+  langRef.current = lang;
 
   // Live voice session IVR telemetry refs
   const ivrActiveRef = useRef(false);
@@ -209,15 +224,6 @@ export default function App() {
   const ivrLinesRef = useRef<string[]>([]);
   const ivrCurrentTurnRoleRef = useRef<'user' | 'assistant' | null>(null);
   const ivrCurrentTurnTextRef = useRef('');
-
-  const handleChangeLang = (next: AppLang) => {
-    setLang(next);
-    try {
-      localStorage.setItem('voicemunim_ui_lang_v2', next);
-    } catch {
-      // ignore storage errors
-    }
-  };
 
   const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
     const id = crypto.randomUUID();
@@ -394,9 +400,41 @@ export default function App() {
     if (!user) return;
     try {
       setBootstrapError(null);
-      const data = await loadShopBootstrap(user);
+      const data = await loadShopBootstrap(user, langRef.current);
       setBootstrap(data);
       setPendingConfirmation(data.pendingConfirmation);
+
+      const shopId = data.shop.id;
+      const firestoreLang = data.shop.preferredLanguage;
+      let localShopLang: AppLang | null = null;
+      try {
+        const stored = localStorage.getItem(`voicemunim_lang_${shopId}`);
+        if (isValidAppLang(stored)) {
+          localShopLang = stored;
+        }
+      } catch {
+        // ignore storage errors
+      }
+
+      const resolvedLang =
+        firestoreLang && isValidAppLang(firestoreLang) ? firestoreLang : localShopLang;
+
+      if (resolvedLang) {
+        langRef.current = resolvedLang;
+        setLang(resolvedLang);
+        try {
+          localStorage.setItem(`voicemunim_lang_${shopId}`, resolvedLang);
+          localStorage.setItem('voicemunim_last_lang', resolvedLang);
+        } catch {
+          // ignore storage errors
+        }
+        if (!firestoreLang) {
+          void updateShopPreferredLanguage(user.uid, shopId, resolvedLang).catch(() => {});
+        }
+      } else {
+        setLanguagePickerFirstLaunch(true);
+        setLanguagePickerOpen(true);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load shop data';
       setBootstrapError(msg);
@@ -436,6 +474,8 @@ export default function App() {
         setAdminUnlocked(false);
         setAdminPinModalOpen(false);
         setShopLoginOpen(false);
+        setLanguagePickerOpen(false);
+        setLanguagePickerFirstLaunch(false);
         setAdminInvites([]);
       }
     });
@@ -507,7 +547,7 @@ export default function App() {
       const toolsTriggered = [...ivrToolsRef.current];
       const actorRole = ivrRoleRef.current;
       const currShop = bootstrapRef.current;
-      const language = detectIndianLanguageFromText(lines);
+      const language = detectIndianLanguageFromText(lines, langRef.current);
       const guardrailStatus = detectGuardrailRefusal(lines);
 
       if (lines.length > 0 || toolsTriggered.length > 0 || recordedAudioUrl || durationSeconds >= 2) {
@@ -542,7 +582,7 @@ export default function App() {
       window.clearTimeout(clientIdleTimerRef.current);
     }
     clientIdleTimerRef.current = window.setTimeout(() => {
-      void stopLiveVoice('20 second inactivity ke baad mic disconnect ho gaya.');
+      void stopLiveVoice(UI_COPY[langRef.current].app.idleDisconnect);
     }, 20000);
   }, [stopLiveVoice]);
 
@@ -578,7 +618,7 @@ export default function App() {
                 : typeof res.txOutId === 'string'
                 ? res.txOutId
                 : undefined;
-            const summaryMsg = receipt || msgText || 'Update saved to ledger.';
+            const summaryMsg = receipt || msgText || UI_COPY[langRef.current].app.ledgerSaved;
             showToast(summaryMsg, 'success');
             if (p.toolName && p.toolName !== 'undo_last_action') {
               setTranscripts((prev) => {
@@ -693,6 +733,7 @@ export default function App() {
             type: 'init',
             role: curr?.user.activeRole || 'owner',
             locations: curr?.locations || [],
+            preferredLanguage: langRef.current,
           })
         );
         resetClientIdleTimer();
@@ -790,6 +831,7 @@ export default function App() {
               shopId: currShopId,
               uid: user.uid,
               role: currRole,
+              lang: langRef.current,
               source: 'voice',
             };
             const queuedEvents: Array<{ type: string; payload: unknown }> = [];
@@ -819,7 +861,7 @@ export default function App() {
           ) {
             await applyServerEvents([{ type: msg.type, payload: msg.payload }]);
           } else if (msg.type === 'idle_timeout') {
-            await stopLiveVoice('20 second inactivity ke baad live session band ho gaya.');
+            await stopLiveVoice(UI_COPY[langRef.current].app.idleDisconnect);
           } else if (msg.type === 'error') {
             showToast(msg.message || 'Live voice session error', 'error');
             await stopLiveVoice();
@@ -902,6 +944,7 @@ export default function App() {
           body: JSON.stringify({
             role: currRole,
             locations: curr?.locations || [],
+            preferredLanguage: langRef.current,
             contents,
           }),
         });
@@ -915,7 +958,7 @@ export default function App() {
           ? (res.functionCalls as Array<{ id: string; name: string; args: Record<string, unknown> }>)
           : [];
         if (calls.length === 0) {
-          finalReply = res.reply || 'Ji, request complete ho gayi.';
+          finalReply = res.reply || UI_COPY[langRef.current].app.fallbackDone;
           break;
         }
 
@@ -932,6 +975,7 @@ export default function App() {
           shopId: currShopId,
           uid: user.uid,
           role: currRole,
+          lang: langRef.current,
           source: 'voice',
         };
         const queuedEvents: Array<{ type: string; payload: unknown }> = [];
@@ -987,13 +1031,15 @@ export default function App() {
       setDuplicateWarning(null);
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+      const currLang = langRef.current;
       const execCtx: ClientExecContext = {
         shopId: currShopId,
         uid: user.uid,
         role: currRole,
+        lang: currLang,
         source: 'ui',
       };
-      enforceRbac(execCtx.role, toolName);
+      enforceRbac(execCtx.role, toolName, currLang);
       const { normalizedArgs, summaryHinglish, spokenReadback } = await buildClientReadback(
         execCtx,
         toolName as ToolName,
@@ -1025,10 +1071,12 @@ export default function App() {
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+      const currLang = langRef.current;
       const execCtx: ClientExecContext = {
         shopId: currShopId,
         uid: user.uid,
         role: currRole,
+        lang: currLang,
         source: 'ui',
       };
       const out = await confirmClientAction(execCtx, id, forceDuplicate);
@@ -1055,9 +1103,9 @@ export default function App() {
           txId,
           ...(receiptText ? { whatsappText: receiptText } : {}),
         },
-        receiptText || 'Saved to store ledger'
+        receiptText || UI_COPY[currLang].app.ledgerSaved
       );
-      showToast(receiptText || 'Ledger entry saved cleanly.', 'success');
+      showToast(receiptText || UI_COPY[currLang].app.ledgerSaved, 'success');
       await refreshBootstrap();
     } catch (err) {
       if (err instanceof ClientGuardrailError) {
@@ -1086,7 +1134,7 @@ export default function App() {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       await cancelClientAction(
-        { shopId: currShopId, uid: user.uid, role: currRole, source: 'ui' },
+        { shopId: currShopId, uid: user.uid, role: currRole, lang: langRef.current, source: 'ui' },
         id
       );
       setPendingConfirmation(null);
@@ -1111,8 +1159,14 @@ export default function App() {
 
   const handleSwitchRole = async (targetRole: UserRole, pin: string) => {
     if (!user) return;
-    await switchRoleInFirestore(user.uid, targetRole, pin);
-    showToast(`Switched to ${targetRole === 'owner' ? 'Owner' : 'Staff'} mode.`, 'success');
+    const currLang = langRef.current;
+    await switchRoleInFirestore(user.uid, targetRole, pin, currLang);
+    showToast(
+      targetRole === 'owner'
+        ? UI_COPY[currLang].app.roleSwitchedOwner
+        : UI_COPY[currLang].app.roleSwitchedStaff,
+      'success'
+    );
     await refreshBootstrap();
   };
 
@@ -1127,8 +1181,9 @@ export default function App() {
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+      const currLang = langRef.current;
       await dispatchClientTool(
-        { shopId: currShopId, uid: user.uid, role: currRole, source: 'undo' },
+        { shopId: currShopId, uid: user.uid, role: currRole, lang: currLang, source: 'undo' },
         'undo_last_action',
         { targetTxId: txId }
       );
@@ -1139,8 +1194,8 @@ export default function App() {
             : item
         )
       );
-      showToast('Transaction reversed cleanly in ledger.', 'success');
-      appendTranscript('system', 'Action reversed via 5-minute Undo.');
+      showToast(UI_COPY[currLang].app.txReversed, 'success');
+      appendTranscript('system', UI_COPY[currLang].app.txReversedTimeline);
       await refreshBootstrap();
     } catch (err) {
       const msg =
@@ -1158,11 +1213,12 @@ export default function App() {
       throw new Error('Sign in required');
     }
     const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
-    const result = await importExcelDataToFirestore(user.uid, currShopId, payload);
+    const currLang = langRef.current;
+    const result = await importExcelDataToFirestore(user.uid, currShopId, payload, currLang);
     showToast(result.summaryText, 'success');
     appendTranscript('assistant', result.summaryText, {
       toolName: 'excel_import',
-      title: `Excel Synced: ${payload.fileName}`,
+      title: UI_COPY[currLang].app.excelSyncedTitle(payload.fileName),
       detail: result.summaryText,
       whatsappText: result.summaryText,
       status: 'confirmed',
@@ -1176,12 +1232,13 @@ export default function App() {
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+      const currLang = langRef.current;
       await dispatchClientTool(
-        { shopId: currShopId, uid: user.uid, role: currRole, source: 'whatsapp' },
+        { shopId: currShopId, uid: user.uid, role: currRole, lang: currLang, source: 'whatsapp' },
         'undo_last_action',
         { targetTxId: null }
       );
-      showToast('WhatsApp UNDO reply processed & entry reversed.', 'success');
+      showToast(UI_COPY[currLang].app.whatsappUndoProcessed, 'success');
       await refreshBootstrap();
     } catch (err) {
       const msg =
@@ -1210,11 +1267,12 @@ export default function App() {
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+      const currLang = langRef.current;
       const message = await triggerRoutinePreviewInFirestore(
-        { shopId: currShopId, uid: user.uid, role: currRole, source: 'ui' },
+        { shopId: currShopId, uid: user.uid, role: currRole, lang: currLang, source: 'ui' },
         slot
       );
-      showToast(message || 'Briefing preview logged.', 'success');
+      showToast(message || UI_COPY[currLang].app.briefingLogged, 'success');
       await refreshBootstrap();
     } catch (err) {
       const msg =
@@ -1225,6 +1283,44 @@ export default function App() {
           : 'Failed to trigger briefing';
       showToast(msg, 'error');
     }
+  };
+
+  const handleSelectLanguage = async (nextLang: AppLang) => {
+    setLanguagePickerOpen(false);
+    setLanguagePickerFirstLaunch(false);
+    langRef.current = nextLang;
+    setLang(nextLang);
+    const shopId = bootstrapRef.current?.shop.id;
+    try {
+      if (shopId) {
+        localStorage.setItem(`voicemunim_lang_${shopId}`, nextLang);
+      }
+      localStorage.setItem('voicemunim_last_lang', nextLang);
+    } catch {
+      // ignore storage errors
+    }
+    if (isMicActive) {
+      await stopLiveVoice();
+    }
+    if (user && shopId) {
+      setBootstrap((prev) =>
+        prev
+          ? {
+              ...prev,
+              shop: { ...prev.shop, preferredLanguage: nextLang },
+            }
+          : prev
+      );
+      try {
+        await updateShopPreferredLanguage(user.uid, shopId, nextLang);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to save language', 'error');
+      }
+    }
+    showToast(
+      UI_COPY[nextLang].app.languageSaved(LANGUAGE_META_BY_CODE[nextLang].nativeName),
+      'success'
+    );
   };
 
   const handleGoogleSignIn = async () => {
@@ -1243,7 +1339,7 @@ export default function App() {
     try {
       const tok = await refreshGoogleDrivePermission();
       setHasDriveToken(Boolean(tok));
-      showToast('Google Sheets access authorized.', 'success');
+      showToast(UI_COPY[langRef.current].app.sheetAuthorized, 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Google permission cancelled', 'error');
     }
@@ -1271,7 +1367,7 @@ export default function App() {
       );
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       await saveSheetConnectionInFirestore(user.uid, currShopId, res.sheetId, res.sheetTitle);
-      showToast('Created VoiceMunim Google Sheet with Voice_Logs tab.', 'success');
+      showToast(UI_COPY[langRef.current].app.sheetCreated, 'success');
       await refreshBootstrap();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to create Google Sheet', 'error');
@@ -1286,7 +1382,7 @@ export default function App() {
     try {
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       await saveSheetConnectionInFirestore(user.uid, currShopId, sheetId, 'Connected Sheet');
-      showToast('Google Sheet connected.', 'success');
+      showToast(UI_COPY[langRef.current].app.sheetConnected, 'success');
       await refreshBootstrap();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to connect sheet', 'error');
@@ -1309,9 +1405,10 @@ export default function App() {
         throw new Error('No Google Sheet connected yet. Create or connect a sheet first.');
       }
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+      const currLang = langRef.current;
       const rows = await getUnsyncedVoiceLogs(user.uid, currShopId);
       if (rows.length === 0) {
-        showToast('All ledger rows are already synced to Voice_Logs.', 'info');
+        showToast(UI_COPY[currLang].app.allSynced, 'info');
         return;
       }
       const res = await authedFetch(
@@ -1326,7 +1423,7 @@ export default function App() {
       if (syncedIds.length > 0) {
         await markLedgerSyncedInFirestore(user.uid, currShopId, syncedIds);
       }
-      showToast(`Appended ${res.appendedCount ?? 0} rows to Voice_Logs.`, 'success');
+      showToast(UI_COPY[currLang].app.rowsAppended(res.appendedCount ?? 0), 'success');
       await refreshBootstrap();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Sheet sync failed', 'error');
@@ -1335,10 +1432,12 @@ export default function App() {
     }
   };
 
+  const copy = UI_COPY[lang];
+
   if (authLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#FAF9F6] text-sm font-medium text-slate-600">
-        Loading VoiceMunim...
+        {copy.app.loading}
       </div>
     );
   }
@@ -1347,28 +1446,41 @@ export default function App() {
     return (
       <div className="min-h-screen bg-[#FAF9F6]">
         <header className="border-b border-slate-800 bg-[#0F172A] text-white">
-          <div className="mx-auto flex h-14 max-w-md items-center justify-between px-4">
+          <div className="mx-auto flex h-14 max-w-md items-center justify-between gap-2 px-4">
             <span className="text-base font-extrabold tracking-tight text-white">
               Voice<span className="text-[#F97316]">Munim</span>
             </span>
-            <PWAInstallButton />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setLanguagePickerFirstLaunch(false);
+                  setLanguagePickerOpen(true);
+                }}
+                aria-label={copy.header.languageAria}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <Globe className="h-3.5 w-3.5 text-[#F97316]" />
+                <span>{LANGUAGE_META_BY_CODE[lang].nativeName}</span>
+              </button>
+              <PWAInstallButton />
+            </div>
           </div>
         </header>
         <div className="px-4 py-8">
           <div className="mx-auto flex max-w-md flex-col justify-center">
             <main className="rounded-2xl border border-[#E5E7EB] bg-white p-7 shadow-xs">
               <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
-                Voice Operations &amp; Kirana Ledger Copilot
+                {copy.app.authTitle}
               </h1>
               <p className="mt-2.5 text-sm leading-relaxed text-slate-600">
-                Speak naturally in Hinglish at the counter to check weekly sales, adjust multi-branch
-                stock, settle customer udhaar, and append immutable delta rows to Google Sheets.
+                {copy.app.authSubtitle}
               </p>
 
               <ul className="mt-5 space-y-2 border-t border-slate-100 pt-4 text-xs text-slate-600">
-                <li>• Zero LLM math — deterministic Firestore balances &amp; WoW splits</li>
-                <li>• 25-second digit-spaced read-back before any inventory write</li>
-                <li>• Owner PIN (<span className="font-mono font-semibold">1234</span>) protection for financial &amp; udhaar tools</li>
+                <li>• {copy.app.authBullet1}</li>
+                <li>• {copy.app.authBullet2}</li>
+                <li>• {copy.app.authBullet3}</li>
               </ul>
 
               <button
@@ -1395,11 +1507,18 @@ export default function App() {
                     d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
                   />
                 </svg>
-                <span>{signingIn ? 'Signing in...' : 'Sign in with Google'}</span>
+                <span>{signingIn ? copy.app.signingIn : copy.app.signInGoogle}</span>
               </button>
             </main>
           </div>
         </div>
+        <LanguagePickerModal
+          open={languagePickerOpen}
+          currentLang={lang}
+          isFirstLaunch={false}
+          onSelectLanguage={(nextLang) => void handleSelectLanguage(nextLang)}
+          onClose={() => setLanguagePickerOpen(false)}
+        />
       </div>
     );
   }
@@ -1464,14 +1583,15 @@ export default function App() {
     if (isMicActive) {
       await stopLiveVoice();
     }
-    const res = await activateShopWithInvite(user.uid, input);
+    const currLang = langRef.current;
+    const res = await activateShopWithInvite(user.uid, input, currLang);
     setTranscripts([]);
     setPendingConfirmation(null);
     setDuplicateWarning(null);
     setShopLoginOpen(false);
     setActiveTab('counter');
     await refreshBootstrap();
-    showToast(`${res.shopName} activated with isolated shop_id!`, 'success');
+    showToast(UI_COPY[currLang].app.shopActivated(res.shopName), 'success');
   };
 
   const handleSwitchShop = async (shopId: string) => {
@@ -1486,7 +1606,7 @@ export default function App() {
     setShopLoginOpen(false);
     setActiveTab('counter');
     await refreshBootstrap();
-    showToast('Switched to isolated shop workspace.', 'success');
+    showToast(UI_COPY[langRef.current].app.shopSwitched, 'success');
   };
 
   if (adminUnlocked) {
@@ -1510,6 +1630,7 @@ export default function App() {
         currentShopId={bootstrap.shop.id}
         availableShops={bootstrap.availableShops}
         userEmail={bootstrap.user.email}
+        lang={lang}
         onActivateInvite={handleActivateInvite}
         onSwitchShop={handleSwitchShop}
         onBackToShop={() => setShopLoginOpen(false)}
@@ -1518,7 +1639,6 @@ export default function App() {
     );
   }
 
-  const copy = UI_COPY[lang];
   const navItems: Array<{ key: TabKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { key: 'counter', label: copy.nav.counter, icon: Mic },
     { key: 'stock', label: copy.nav.stock, icon: Package },
@@ -1528,6 +1648,7 @@ export default function App() {
   ];
 
   const activeRole = bootstrap?.user.activeRole || 'owner';
+  const activeLangMeta = LANGUAGE_META_BY_CODE[lang];
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-[#FAF9F6] text-slate-900">
@@ -1535,7 +1656,7 @@ export default function App() {
       {!isOnline && (
         <div className="flex items-center justify-center gap-2 bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white">
           <WifiOff className="h-3.5 w-3.5" />
-          <span>Offline — Read-only view active. Voice writes require connection.</span>
+          <span>{copy.app.offlineBanner}</span>
         </div>
       )}
 
@@ -1624,35 +1745,19 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
-          {/* Hinglish | EN Toggle */}
-          <div
-            className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 p-0.5"
-            role="group"
-            aria-label="Language toggle"
+          {/* Native-Script Language Picker Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setLanguagePickerFirstLaunch(false);
+              setLanguagePickerOpen(true);
+            }}
+            aria-label={copy.header.languageAria}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-orange-50 hover:border-orange-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <button
-              type="button"
-              onClick={() => handleChangeLang('hinglish')}
-              className={`min-h-[30px] rounded-full px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                lang === 'hinglish'
-                  ? 'bg-[#F97316] text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Hinglish
-            </button>
-            <button
-              type="button"
-              onClick={() => handleChangeLang('en')}
-              className={`min-h-[30px] rounded-full px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                lang === 'en'
-                  ? 'bg-[#F97316] text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              EN
-            </button>
-          </div>
+            <Globe className="h-3.5 w-3.5 text-[#F97316]" />
+            <span>{activeLangMeta.nativeName}</span>
+          </button>
 
           <button
             type="button"
@@ -1678,7 +1783,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Mobile Compact Header (<lg, Store Name + Language Toggle + Owner Badge + Settings Gear) */}
+      {/* Mobile Compact Header (<lg, Store Name + Language Picker + Owner Badge + Settings Gear) */}
       <header className="sticky top-0 z-30 flex h-12 items-center justify-between gap-2 border-b border-[#E5E7EB] bg-white px-3 lg:hidden">
         <div className="min-w-0 flex-1">
           <span className="block truncate text-sm font-extrabold text-slate-900">
@@ -1686,30 +1791,18 @@ export default function App() {
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <div
-            className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 p-0.5"
-            role="group"
-            aria-label="Language toggle"
+          <button
+            type="button"
+            onClick={() => {
+              setLanguagePickerFirstLaunch(false);
+              setLanguagePickerOpen(true);
+            }}
+            aria-label={copy.header.languageAria}
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 hover:bg-orange-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <button
-              type="button"
-              onClick={() => handleChangeLang('hinglish')}
-              className={`rounded-full px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
-                lang === 'hinglish' ? 'bg-[#F97316] text-white' : 'text-slate-600'
-              }`}
-            >
-              Hi
-            </button>
-            <button
-              type="button"
-              onClick={() => handleChangeLang('en')}
-              className={`rounded-full px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
-                lang === 'en' ? 'bg-[#F97316] text-white' : 'text-slate-600'
-              }`}
-            >
-              EN
-            </button>
-          </div>
+            <Globe className="h-3.5 w-3.5 text-[#F97316]" />
+            <span>{activeLangMeta.nativeName}</span>
+          </button>
 
           <button
             type="button"
@@ -1745,14 +1838,14 @@ export default function App() {
               onClick={() => void refreshBootstrap()}
               className="rounded-lg bg-[#DC2626] px-3 py-1.5 text-xs font-semibold text-white shrink-0"
             >
-              Retry
+              {copy.app.retry}
             </button>
           </div>
         )}
 
         {!bootstrap ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
-            Syncing kirana ledger...
+            {copy.app.syncingLedger}
           </div>
         ) : (
           <>
@@ -1850,6 +1943,7 @@ export default function App() {
         confirmation={pendingConfirmation}
         duplicateWarning={duplicateWarning}
         busy={confirmationBusy}
+        lang={lang}
         onConfirm={handleConfirmPending}
         onCancel={handleCancelPending}
         onExpired={handleExpiredConfirmation}
@@ -1859,6 +1953,7 @@ export default function App() {
       <PinModal
         open={pinModalOpen}
         currentRole={activeRole}
+        lang={lang}
         onClose={() => setPinModalOpen(false)}
         onSwitchRole={handleSwitchRole}
       />
@@ -1866,11 +1961,12 @@ export default function App() {
       {/* Excel (.xlsx / .csv) Upload & Live Import Modal */}
       <ExcelUploadModal
         open={excelModalOpen}
+        lang={lang}
         onClose={() => setExcelModalOpen(false)}
         onImport={handleImportExcel}
       />
 
-      {/* Settings Modal (Excel Upload + Google Sheets Setup + Switch Shop + Account + Admin) */}
+      {/* Settings Modal (Language + Excel Upload + Google Sheets Setup + Switch Shop + Account + Admin) */}
       <SettingsModal
         open={settingsModalOpen}
         lang={lang}
@@ -1879,6 +1975,10 @@ export default function App() {
         hasGoogleDriveToken={hasDriveToken}
         syncBusy={syncBusy}
         onClose={() => setSettingsModalOpen(false)}
+        onOpenLanguagePicker={() => {
+          setLanguagePickerFirstLaunch(false);
+          setLanguagePickerOpen(true);
+        }}
         onOpenExcelModal={() => setExcelModalOpen(true)}
         onOpenPinModal={() => setPinModalOpen(true)}
         onOpenAdminPin={() => setAdminPinModalOpen(true)}
@@ -1888,6 +1988,18 @@ export default function App() {
         onCreateGoogleSheet={handleCreateGoogleSheet}
         onConnectExistingSheet={handleConnectExistingSheet}
         onSyncUnsyncedRows={handleSyncUnsyncedRows}
+      />
+
+      {/* Native-Script Language Picker Modal */}
+      <LanguagePickerModal
+        open={languagePickerOpen}
+        currentLang={lang}
+        isFirstLaunch={languagePickerFirstLaunch}
+        onSelectLanguage={(nextLang) => void handleSelectLanguage(nextLang)}
+        onClose={() => {
+          setLanguagePickerOpen(false);
+          setLanguagePickerFirstLaunch(false);
+        }}
       />
 
       {/* Admin 4-Digit PIN Modal */}

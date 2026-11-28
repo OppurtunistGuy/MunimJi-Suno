@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ExternalLink,
   FileSpreadsheet,
+  Globe,
   Lock,
   LogOut,
   RefreshCw,
@@ -11,7 +12,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { UI_COPY, type AppLang } from '../lib/i18n';
+import { LANGUAGE_META_BY_CODE, UI_COPY, type AppLang } from '../lib/i18n';
 import type { ShopBootstrapDTO, UserRole } from '../shared/toolsContract';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -23,6 +24,7 @@ interface SettingsModalProps {
   hasGoogleDriveToken: boolean;
   syncBusy: boolean;
   onClose: () => void;
+  onOpenLanguagePicker: () => void;
   onOpenExcelModal: () => void;
   onOpenPinModal: () => void;
   onOpenAdminPin: () => void;
@@ -42,6 +44,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   hasGoogleDriveToken,
   syncBusy,
   onClose,
+  onOpenLanguagePicker,
   onOpenExcelModal,
   onOpenPinModal,
   onOpenAdminPin,
@@ -54,6 +57,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const copy = UI_COPY[lang];
   const sCopy = copy.settings;
+  const langMeta = LANGUAGE_META_BY_CODE[lang];
   const [manualSheetId, setManualSheetId] = useState('');
   const [confirmSyncStep, setConfirmSyncStep] = useState(false);
 
@@ -82,6 +86,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="mt-4 space-y-4">
+          {/* App & Voice Language Picker */}
+          <section className="rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] p-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900">{sCopy.languageTitle}</h3>
+                <p className="mt-0.5 text-xs text-slate-600">{sCopy.languageDesc}</p>
+              </div>
+              <Globe className="h-5 w-5 shrink-0 text-[#F97316]" />
+            </div>
+            <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-[#E5E7EB] bg-white px-3.5 py-2.5">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-900">{langMeta.nativeName}</p>
+                <p className="text-[11px] text-slate-500">
+                  {langMeta.regionHint} · {langMeta.englishName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenLanguagePicker();
+                }}
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-[#F97316] px-3.5 text-xs font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600"
+              >
+                <Globe className="h-3.5 w-3.5" />
+                <span>{sCopy.changeLanguageBtn}</span>
+              </button>
+            </div>
+          </section>
+
           {/* Excel Import Section */}
           <section className="rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] p-4">
             <div className="flex items-start justify-between gap-3">
@@ -162,8 +196,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {confirmSyncStep && sheetId && (
               <div className="mt-3 rounded-xl border border-orange-200 bg-orange-50 p-3 text-xs text-slate-800">
                 <p className="font-semibold">
-                  {unsyncedCount} rows Google Sheet ({data?.shop.sheetTitle || sheetId}) ke
-                  Voice_Logs tab mein append karein?
+                  {sCopy.confirmSyncPrompt(unsyncedCount, data?.shop.sheetTitle || sheetId)}
                 </p>
                 <div className="mt-2.5 flex gap-2">
                   <button
@@ -216,9 +249,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {sheetId && (
               <p className="mt-2.5 text-xs text-slate-500">
-                Connected: <strong className="text-slate-900">{data?.shop.sheetTitle || sheetId}</strong>
+                {sCopy.connectedLabel} <strong className="text-slate-900">{data?.shop.sheetTitle || sheetId}</strong>
                 {' · '}
-                <span className="font-mono tabular-nums">{unsyncedCount} pending</span>
+                <span className="font-mono tabular-nums">
+                  {unsyncedCount} {sCopy.pendingLabel}
+                </span>
               </p>
             )}
           </section>
