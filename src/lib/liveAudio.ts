@@ -70,12 +70,110 @@ function createAudioContext(preferredRate: number): AudioContext {
   }
 }
 
+function pickRecorderMimeType(): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
+  for (const mime of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(mime)) return mime;
+    } catch {
+      // ignore unsupported query
+    }
+  }
+  return '';
+}
+
+function blobToCompactDataUrl(blob: Blob, maxLength = 420000): Promise<string | null> {
+  return new Promise((resolve) => {
+    if (!blob || blob.size === 0 || blob.size > 310000) {
+      resolve(null);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const res = typeof reader.result === 'string' ? reader.result : null;
+      if (res && res.length <= maxLength) {
+        resolve(res);
+      } else {
+        resolve(null);
+      }
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Generates an authentic-sounding short WAV preview clip (tone cadence simulating IVR prompt + speech pauses)
+ * for seeded sample IVR logs that have no live MediaRecorder WebM recording.
+ */
+export function createSynthesizedVoiceSampleWavUrl(durationSeconds: number, seed = 1): string {
+  const sampleRate = 8000;
+  const clampedSec = Math.max(4, Math.min(18, Math.round(durationSeconds || 8)));
+  const numSamples = sampleRate * clampedSec;
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+
+  const baseFreq = 165 + (seed % 5) * 22;
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    let sample = 0;
+    if (t < 0.35) {
+      // Soft IVR chime start
+      sample = Math.sin(2 * Math.PI * 587.33 * t) * Math.exp(-t * 6) * 0.22;
+    } else {
+      // Alternating conversational syllables & natural pauses
+      const block = Math.floor((t - 0.35) / 0.28);
+      const localT = (t - 0.35) % 0.28;
+      const isPause = block % 7 === 3 || block % 11 === 8;
+      const speakerShift = block >= Math.floor((clampedSec * 0.45) / 0.28) ? 1.28 : 1.0;
+      if (!isPause && localT < 0.21) {
+        const env = Math.sin((localT / 0.21) * Math.PI);
+        const f = baseFreq * speakerShift * (1 + 0.12 * Math.sin(block * 2.1 + seed));
+        sample =
+          (0.55 * Math.sin(2 * Math.PI * f * t) +
+            0.25 * Math.sin(2 * Math.PI * f * 2.02 * t)) *
+          env *
+          0.16;
+      }
+    }
+    const pcm = Math.max(-1, Math.min(1, sample));
+    view.setInt16(44 + i * 2, pcm < 0 ? pcm * 0x8000 : pcm * 0x7fff, true);
+  }
+
+  const blob = new Blob([buffer], { type: 'audio/wav' });
+  return URL.createObjectURL(blob);
+}
+
 export class LiveAudioController {
   private inputCtx: AudioContext | null = null;
   private outputCtx: AudioContext | null = null;
   private mediaStream: MediaStream | null = null;
   private processor: ScriptProcessorNode | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private mixDest: MediaStreamAudioDestinationNode | null = null;
+  private micMixSource: MediaStreamAudioSourceNode | null = null;
+  private micMixGain: GainNode | null = null;
+  private mediaRecorder: MediaRecorder | null = null;
+  private recordedChunks: Blob[] = [];
+  private recorderMimeType = '';
   private nextStartTime = 0;
   private activeSources = new Set<AudioBufferSourceNode>();
   private sessionSeq = 0;
@@ -106,10 +204,127 @@ export class LiveAudioController {
     return this.mediaStream.getAudioTracks().some((t) => t.readyState === 'live');
   }
 
+  private ensureMixDestination(): void {
+    if (!this.outputCtx || this.outputCtx.state === 'closed') return;
+    if (!this.mixDest) {
+      this.mixDest = this.outputCtx.createMediaStreamDestination();
+    }
+    if (this.mediaStream && !this.micMixSource) {
+      try {
+        this.micMixSource = this.outputCtx.createMediaStreamSource(this.mediaStream);
+        this.micMixGain = this.outputCtx.createGain();
+        this.micMixGain.gain.value = 1.0;
+        // Connect ONLY to mixDest (never outputCtx.destination) to prevent acoustic echo
+        this.micMixSource.connect(this.micMixGain);
+        this.micMixGain.connect(this.mixDest);
+      } catch {
+        this.micMixSource = null;
+        this.micMixGain = null;
+      }
+    }
+  }
+
+  public startSessionRecording(): void {
+    this.recordedChunks = [];
+    this.recorderMimeType = '';
+    if (typeof MediaRecorder === 'undefined') return;
+    this.ensureMixDestination();
+    if (!this.mixDest) return;
+    try {
+      const mimeType = pickRecorderMimeType();
+      this.recorderMimeType = mimeType;
+      const recorder = new MediaRecorder(this.mixDest.stream, {
+        ...(mimeType ? { mimeType } : {}),
+        audioBitsPerSecond: 24000,
+      });
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          this.recordedChunks.push(ev.data);
+        }
+      };
+      recorder.start(500);
+      this.mediaRecorder = recorder;
+    } catch {
+      this.mediaRecorder = null;
+      this.recordedChunks = [];
+    }
+  }
+
+  public async stopSessionRecording(): Promise<string | null> {
+    const recorder = this.mediaRecorder;
+    this.mediaRecorder = null;
+    if (!recorder) {
+      this.recordedChunks = [];
+      return null;
+    }
+
+    if (recorder.state === 'inactive') {
+      const chunks = this.recordedChunks;
+      this.recordedChunks = [];
+      if (chunks.length === 0) return null;
+      const blob = new Blob(chunks, { type: this.recorderMimeType || 'audio/webm' });
+      return blobToCompactDataUrl(blob);
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = async () => {
+        if (settled) return;
+        settled = true;
+        const chunks = this.recordedChunks;
+        this.recordedChunks = [];
+        if (chunks.length === 0) {
+          resolve(null);
+          return;
+        }
+        const blob = new Blob(chunks, {
+          type: recorder.mimeType || this.recorderMimeType || 'audio/webm',
+        });
+        resolve(await blobToCompactDataUrl(blob));
+      };
+      recorder.onstop = () => {
+        void finish();
+      };
+      recorder.onerror = () => {
+        void finish();
+      };
+      try {
+        recorder.stop();
+      } catch {
+        void finish();
+      }
+      window.setTimeout(() => {
+        void finish();
+      }, 600);
+    });
+  }
+
+  private teardownMixNodes(): void {
+    try {
+      this.micMixSource?.disconnect();
+      this.micMixGain?.disconnect();
+    } catch {
+      // ignore disconnect errors
+    }
+    this.micMixSource = null;
+    this.micMixGain = null;
+    this.mixDest = null;
+  }
+
   private async cleanupMediaAndContexts(): Promise<void> {
     this.capturing = false;
     this.frameHandler = null;
+    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+      try {
+        this.mediaRecorder.stop();
+      } catch {
+        // ignore stop error
+      }
+    }
+    this.mediaRecorder = null;
+    this.recordedChunks = [];
     this.stopPlayback();
+    this.teardownMixNodes();
     try {
       this.processor?.disconnect();
       this.sourceNode?.disconnect();
@@ -151,6 +366,7 @@ export class LiveAudioController {
       }
       if (!this.outputCtx || this.outputCtx.state === 'closed') {
         this.outputCtx = createAudioContext(24000);
+        this.teardownMixNodes();
       }
       if (this.outputCtx.state === 'suspended') {
         await this.outputCtx.resume().catch(() => {});
@@ -160,6 +376,7 @@ export class LiveAudioController {
       this.mediaStream.getAudioTracks().forEach((t) => {
         t.enabled = true;
       });
+      this.ensureMixDestination();
       this.capturing = true;
       return true;
     }
@@ -213,6 +430,7 @@ export class LiveAudioController {
     this.nextStartTime = outputCtx.currentTime;
     this.capturing = true;
     this.frameHandler = onAudioFrame;
+    this.ensureMixDestination();
 
     const sourceNode = inputCtx.createMediaStreamSource(stream);
     const processor = inputCtx.createScriptProcessor(2048, 1, 1);
@@ -256,10 +474,12 @@ export class LiveAudioController {
   public playPcm24kChunk(base64Pcm: string): void {
     if (!this.outputCtx || this.outputCtx.state === 'closed') {
       this.outputCtx = createAudioContext(24000);
+      this.teardownMixNodes();
     }
     if (this.outputCtx.state === 'suspended') {
       void this.outputCtx.resume().catch(() => {});
     }
+    this.ensureMixDestination();
 
     const floatData = pcm16Base64ToFloat32(base64Pcm);
     if (floatData.length === 0) return;
@@ -270,6 +490,9 @@ export class LiveAudioController {
     const src = this.outputCtx.createBufferSource();
     src.buffer = buffer;
     src.connect(this.outputCtx.destination);
+    if (this.mixDest) {
+      src.connect(this.mixDest);
+    }
 
     const now = this.outputCtx.currentTime;
     const startAt = Math.max(now + 0.01, this.nextStartTime);

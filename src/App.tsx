@@ -11,6 +11,8 @@ import {
   ShieldCheck,
   WifiOff,
 } from 'lucide-react';
+import { AdminDashboard } from './components/AdminDashboard';
+import { AdminPinModal } from './components/AdminPinModal';
 import { CashflowView } from './components/CashflowView';
 import { ConfirmationDrawer } from './components/ConfirmationDrawer';
 import { ExcelUploadModal } from './components/ExcelUploadModal';
@@ -44,11 +46,16 @@ import {
   importExcelDataToFirestore,
   loadShopBootstrap,
   markLedgerSyncedInFirestore,
+  recordLiveIvrSession,
   saveSheetConnectionInFirestore,
+  seedAndLoadAdminState,
   stageClientConfirmation,
   switchRoleInFirestore,
+  toggleAdminShopStatus,
   toggleRoutineInFirestore,
   triggerRoutinePreviewInFirestore,
+  updateAdminShopPlan,
+  verifyAdminPinInFirestore,
   type ClientExecContext,
   type ExcelImportInput,
 } from './lib/firestoreStore';
@@ -56,6 +63,11 @@ import { UI_COPY, type AppLang } from './lib/i18n';
 import { LiveAudioController } from './lib/liveAudio';
 import {
   ERROR_CODES,
+  type AdminPlanTier,
+  type AdminShopDTO,
+  type AdminShopStatus,
+  type IvrGuardrailStatus,
+  type IvrLogDTO,
   type PendingConfirmationDTO,
   type ShopBootstrapDTO,
   type ToolName,
@@ -77,6 +89,41 @@ function nowTimeStr() {
   });
 }
 
+function detectIndianLanguageFromText(lines: string[]): string {
+  const combined = lines.join(' ');
+  if (/[\u0C00-\u0C7F]/.test(combined)) return 'Telugu';
+  if (/[\u0A80-\u0AFF]/.test(combined)) return 'Gujarati';
+  if (/[\u0B80-\u0BFF]/.test(combined)) return 'Tamil';
+  if (/[\u0C80-\u0CFF]/.test(combined)) return 'Kannada';
+  if (/[\u0D00-\u0D7F]/.test(combined)) return 'Malayalam';
+  if (/[\u0980-\u09FF]/.test(combined)) return 'Bengali';
+  if (/[\u0A00-\u0A7F]/.test(combined)) return 'Punjabi';
+  if (/[\u0900-\u097F]/.test(combined)) {
+    return /\b(आहे|नाही|मध्ये|किती|पाठवा|दुकानात)\b/.test(combined) ? 'Marathi' : 'Hindi';
+  }
+  return 'Hinglish';
+}
+
+function detectGuardrailRefusal(lines: string[]): IvrGuardrailStatus {
+  const botText = lines
+    .filter((l) => l.startsWith('VoiceMunim:'))
+    .join(' ')
+    .toLowerCase();
+  const refusalPatterns = [
+    'maaf kijiye',
+    'sirf aapke shop',
+    'sirf aapki dukaan',
+    'only help with your shop',
+    'sirf bharatiya bhasha',
+    'sirf indian language',
+    'माफ़ कीजिए',
+    'क्षमा',
+    'క్షమించండి',
+    'માફ કરશો',
+  ];
+  return refusalPatterns.some((p) => botText.includes(p)) ? 'out_of_scope_refused' : 'normal';
+}
+
 export default function App() {
   const isOnline = useOnlineStatus();
   const [user, setUser] = useState<User | null>(null);
@@ -96,6 +143,11 @@ export default function App() {
   });
 
   const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [adminPinModalOpen, setAdminPinModalOpen] = useState(false);
+  const [adminUnlocked, setAdminUnlocked] = useState(false);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminShops, setAdminShops] = useState<AdminShopDTO[]>([]);
+  const [adminIvrLogs, setAdminIvrLogs] = useState<IvrLogDTO[]>([]);
   const [excelModalOpen, setExcelModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmationDTO | null>(null);
@@ -123,6 +175,15 @@ export default function App() {
   const liveRunIdRef = useRef(0);
   const bootstrapRef = useRef<ShopBootstrapDTO | null>(null);
   bootstrapRef.current = bootstrap;
+
+  // Live voice session IVR telemetry refs
+  const ivrActiveRef = useRef(false);
+  const ivrStartMsRef = useRef(0);
+  const ivrRoleRef = useRef<UserRole>('owner');
+  const ivrToolsRef = useRef<string[]>([]);
+  const ivrLinesRef = useRef<string[]>([]);
+  const ivrCurrentTurnRoleRef = useRef<'user' | 'assistant' | null>(null);
+  const ivrCurrentTurnTextRef = useRef('');
 
   const handleChangeLang = (next: AppLang) => {
     setLang(next);
@@ -305,6 +366,25 @@ export default function App() {
     }
   }, [user]);
 
+  const loadAdminWorkspace = useCallback(async () => {
+    if (!user) return;
+    setAdminLoading(true);
+    try {
+      const curr = bootstrapRef.current;
+      const { shops, ivrLogs } = await seedAndLoadAdminState(
+        user.uid,
+        curr?.shop.name || 'Gupta Kirana & General Store',
+        curr?.receiptLogs.length || 0
+      );
+      setAdminShops(shops);
+      setAdminIvrLogs(ivrLogs);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to load Admin dashboard', 'error');
+    } finally {
+      setAdminLoading(false);
+    }
+  }, [showToast, user]);
+
   useEffect(() => {
     const unsub = subscribeAuthState((nextUser) => {
       setUser(nextUser);
@@ -314,6 +394,8 @@ export default function App() {
         setBootstrap(null);
         setPendingConfirmation(null);
         setTranscripts([]);
+        setAdminUnlocked(false);
+        setAdminPinModalOpen(false);
       }
     });
     return () => unsub();
@@ -324,6 +406,17 @@ export default function App() {
       void refreshBootstrap();
     }
   }, [user, refreshBootstrap]);
+
+  const flushIvrTurn = useCallback(() => {
+    const role = ivrCurrentTurnRoleRef.current;
+    const text = ivrCurrentTurnTextRef.current.trim();
+    if (role && text) {
+      const prefix = role === 'user' ? 'User' : 'VoiceMunim';
+      ivrLinesRef.current.push(`${prefix}: ${text}`);
+    }
+    ivrCurrentTurnRoleRef.current = null;
+    ivrCurrentTurnTextRef.current = '';
+  }, []);
 
   const stopLiveVoice = useCallback(async (reason?: string) => {
     liveRunIdRef.current += 1;
@@ -348,8 +441,15 @@ export default function App() {
         // ignore close error
       }
     }
-    // Keep MediaStream + AudioContexts warm (mute/unmute instead of tearing down getUserMedia)
-    audioRef.current?.pauseMic();
+
+    const wasSessionActive = ivrActiveRef.current;
+    ivrActiveRef.current = false;
+    let recordedAudioUrl: string | null = null;
+    if (audioRef.current) {
+      recordedAudioUrl = await audioRef.current.stopSessionRecording();
+      audioRef.current.pauseMic();
+    }
+
     setIsMicActive(false);
     setIsLiveConnected(false);
     setIsSpeaking(false);
@@ -357,7 +457,34 @@ export default function App() {
     if (reason) {
       appendTranscript('system', reason);
     }
-  }, [appendTranscript]);
+
+    if (wasSessionActive && user) {
+      flushIvrTurn();
+      const durationSeconds = Math.max(1, Math.round((Date.now() - ivrStartMsRef.current) / 1000));
+      const lines = [...ivrLinesRef.current];
+      const toolsTriggered = [...ivrToolsRef.current];
+      const actorRole = ivrRoleRef.current;
+      const currShop = bootstrapRef.current;
+      const language = detectIndianLanguageFromText(lines);
+      const guardrailStatus = detectGuardrailRefusal(lines);
+
+      if (lines.length > 0 || toolsTriggered.length > 0 || recordedAudioUrl || durationSeconds >= 2) {
+        void recordLiveIvrSession(user.uid, {
+          shopName: currShop?.shop.name || 'Gupta Kirana & General Store',
+          actorRole,
+          language,
+          durationSeconds,
+          toolsTriggered,
+          guardrailStatus,
+          transcriptLines: lines,
+          audioDataUrl: recordedAudioUrl,
+          totalReceiptsCount: currShop?.receiptLogs.length || 0,
+        }).catch((err) => {
+          console.error('Failed to persist live IVR session:', err);
+        });
+      }
+    }
+  }, [appendTranscript, flushIvrTurn, user]);
 
   useEffect(() => {
     return () => {
@@ -445,11 +572,24 @@ export default function App() {
 
   const startLiveVoice = useCallback(async () => {
     if (!user) return;
+    if (bootstrapRef.current?.shop.adminStatus === 'paused') {
+      showToast(UI_COPY[lang].counter.pausedNoticeTitle, 'error');
+      return;
+    }
+
     const runId = ++liveRunIdRef.current;
     liveReadyRef.current = false;
     audioPreBufferRef.current = [];
     activeUserBubbleIdRef.current = null;
     activeBotBubbleIdRef.current = null;
+    ivrActiveRef.current = false;
+    ivrStartMsRef.current = Date.now();
+    ivrRoleRef.current = bootstrapRef.current?.user.activeRole || 'owner';
+    ivrToolsRef.current = [];
+    ivrLinesRef.current = [];
+    ivrCurrentTurnRoleRef.current = null;
+    ivrCurrentTurnTextRef.current = '';
+
     setIsMicActive(true);
     setIsLiveConnected(false);
     setIsSpeaking(false);
@@ -484,8 +624,12 @@ export default function App() {
         return;
       }
 
+      ivrActiveRef.current = true;
+      audio.startSessionRecording();
+
       const idToken = await user.getIdToken();
       if (runId !== liveRunIdRef.current) {
+        await audio.stopSessionRecording();
         audio.pauseMic();
         return;
       }
@@ -531,18 +675,43 @@ export default function App() {
           } else if (msg.type === 'interrupted') {
             audio.stopPlayback();
             activeBotBubbleIdRef.current = null;
+            flushIvrTurn();
           } else if (msg.type === 'turn_complete') {
             activeUserBubbleIdRef.current = null;
             activeBotBubbleIdRef.current = null;
+            flushIvrTurn();
           } else if (msg.type === 'input_transcript' && msg.text) {
             resetClientIdleTimer();
             appendStreamingTranscript('user', msg.text);
+            if (ivrCurrentTurnRoleRef.current && ivrCurrentTurnRoleRef.current !== 'user') {
+              flushIvrTurn();
+            }
+            ivrCurrentTurnRoleRef.current = 'user';
+            const prev = ivrCurrentTurnTextRef.current;
+            ivrCurrentTurnTextRef.current =
+              prev.length > 0 && String(msg.text).startsWith(prev)
+                ? String(msg.text)
+                : `${prev}${msg.text}`;
           } else if (msg.type === 'output_transcript' && msg.text) {
             appendStreamingTranscript('assistant', msg.text);
+            if (ivrCurrentTurnRoleRef.current && ivrCurrentTurnRoleRef.current !== 'assistant') {
+              flushIvrTurn();
+            }
+            ivrCurrentTurnRoleRef.current = 'assistant';
+            const prev = ivrCurrentTurnTextRef.current;
+            ivrCurrentTurnTextRef.current =
+              prev.length > 0 && String(msg.text).startsWith(prev)
+                ? String(msg.text)
+                : `${prev}${msg.text}`;
           } else if (msg.type === 'tool_call') {
             resetClientIdleTimer();
             activeUserBubbleIdRef.current = null;
             activeBotBubbleIdRef.current = null;
+            flushIvrTurn();
+            const toolNameStr = String(msg.name || '');
+            if (toolNameStr) {
+              ivrToolsRef.current.push(toolNameStr);
+            }
             const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
             const execCtx: ClientExecContext = {
               shopId: user.uid,
@@ -553,7 +722,7 @@ export default function App() {
             const queuedEvents: Array<{ type: string; payload: unknown }> = [];
             const response = await executeGeminiToolCallOnClient(
               execCtx,
-              String(msg.name || ''),
+              toolNameStr,
               (msg.args as Record<string, unknown>) || {},
               (ev) => queuedEvents.push(ev)
             );
@@ -604,7 +773,17 @@ export default function App() {
         await stopLiveVoice();
       }
     }
-  }, [appendStreamingTranscript, applyServerEvents, resetClientIdleTimer, showToast, stopLiveVoice, user, voiceMode]);
+  }, [
+    appendStreamingTranscript,
+    applyServerEvents,
+    flushIvrTurn,
+    lang,
+    resetClientIdleTimer,
+    showToast,
+    stopLiveVoice,
+    user,
+    voiceMode,
+  ]);
 
   const handleToggleMic = async () => {
     if (isMicActive) {
@@ -1124,6 +1303,62 @@ export default function App() {
     );
   }
 
+  const handleVerifyAdminPin = async (pin: string) => {
+    if (!user) return;
+    await verifyAdminPinInFirestore(user.uid, pin);
+    if (isMicActive) {
+      await stopLiveVoice();
+    }
+    setAdminUnlocked(true);
+    void loadAdminWorkspace();
+  };
+
+  const handleExitAdmin = () => {
+    // Auto-relock whenever leaving Admin Panel
+    setAdminUnlocked(false);
+    void refreshBootstrap();
+  };
+
+  const handleAdminChangePlan = async (tenantId: string, planTier: AdminPlanTier) => {
+    if (!user) return;
+    try {
+      await updateAdminShopPlan(user.uid, tenantId, planTier);
+      showToast('Shop subscription plan updated.', 'success');
+      await loadAdminWorkspace();
+      await refreshBootstrap();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update plan', 'error');
+    }
+  };
+
+  const handleAdminToggleStatus = async (tenantId: string, nextStatus: AdminShopStatus) => {
+    if (!user) return;
+    try {
+      await toggleAdminShopStatus(user.uid, tenantId, nextStatus);
+      showToast(
+        `Shop status updated to ${nextStatus === 'active' ? 'Active' : 'Paused'}.`,
+        nextStatus === 'active' ? 'success' : 'info'
+      );
+      await loadAdminWorkspace();
+      await refreshBootstrap();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update status', 'error');
+    }
+  };
+
+  if (adminUnlocked) {
+    return (
+      <AdminDashboard
+        shops={adminShops}
+        ivrLogs={adminIvrLogs}
+        loading={adminLoading}
+        onExitAdmin={handleExitAdmin}
+        onChangePlan={handleAdminChangePlan}
+        onToggleStatus={handleAdminToggleStatus}
+      />
+    );
+  }
+
   const copy = UI_COPY[lang];
   const navItems: Array<{ key: TabKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { key: 'counter', label: copy.nav.counter, icon: Mic },
@@ -1466,7 +1701,7 @@ export default function App() {
         onImport={handleImportExcel}
       />
 
-      {/* Settings Modal (Excel Upload + Google Sheets Setup + Account) */}
+      {/* Settings Modal (Excel Upload + Google Sheets Setup + Account + Admin) */}
       <SettingsModal
         open={settingsModalOpen}
         lang={lang}
@@ -1477,11 +1712,19 @@ export default function App() {
         onClose={() => setSettingsModalOpen(false)}
         onOpenExcelModal={() => setExcelModalOpen(true)}
         onOpenPinModal={() => setPinModalOpen(true)}
+        onOpenAdminPin={() => setAdminPinModalOpen(true)}
         onSignOut={() => void signOutUser()}
         onRefreshGoogleToken={handleRefreshGoogleToken}
         onCreateGoogleSheet={handleCreateGoogleSheet}
         onConnectExistingSheet={handleConnectExistingSheet}
         onSyncUnsyncedRows={handleSyncUnsyncedRows}
+      />
+
+      {/* Admin 4-Digit PIN Modal */}
+      <AdminPinModal
+        open={adminPinModalOpen}
+        onClose={() => setAdminPinModalOpen(false)}
+        onVerifyPin={handleVerifyAdminPin}
       />
     </div>
   );

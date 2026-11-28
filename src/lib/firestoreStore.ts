@@ -14,6 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  ADMIN_PLAN_CONFIG,
   CONFIRMATION_TTL_SECONDS,
   ERROR_CODES,
   SKU_DISAMBIGUATION_THRESHOLD,
@@ -21,8 +22,13 @@ import {
   UNDO_WINDOW_SECONDS,
   WRITE_DEDUP_WINDOW_SECONDS,
   formatDigitSpacedNumber,
+  type AdminPlanTier,
+  type AdminShopDTO,
+  type AdminShopStatus,
   type CashflowBriefingDTO,
   type ErrorCode,
+  type IvrGuardrailStatus,
+  type IvrLogDTO,
   type PendingConfirmationDTO,
   type SalesSummaryDTO,
   type ShopBootstrapDTO,
@@ -745,7 +751,17 @@ export async function loadShopBootstrap(user: User): Promise<ShopBootstrapDTO> {
   const activeRole: UserRole = shopData.activeRole === 'staff' ? 'staff' : 'owner';
   const ctx: ClientExecContext = { shopId, uid: user.uid, role: activeRole, source: 'ui' };
 
-  const [locs, allSkus, allBalances, allParties, allCashflow, allRawLogs, allRawReceipts, allRawPending] = await Promise.all([
+  const [
+    locs,
+    allSkus,
+    allBalances,
+    allParties,
+    allCashflow,
+    allRawLogs,
+    allRawReceipts,
+    allRawPending,
+    currentAdminShopSnap,
+  ] = await Promise.all([
     listShopSubcollection<{ name: string; isDefault: boolean }>(shopId, 'locations'),
     listShopSubcollection<{
       canonicalName: string;
@@ -802,7 +818,13 @@ export async function loadShopBootstrap(user: User): Promise<ShopBootstrapDTO> {
       expiresAtMs: number;
       createdAt: unknown;
     }>(shopId, 'pending_confirmations'),
+    getDoc(doc(firestore, 'shops', shopId, 'admin_shops', 'current_shop')).catch(() => null),
   ]);
+
+  const adminStatus: AdminShopStatus =
+    currentAdminShopSnap?.exists() && currentAdminShopSnap.data()?.status === 'paused'
+      ? 'paused'
+      : 'active';
 
   const rawLogs = [...allRawLogs]
     .sort((a, b) => Number(b.createdAtMs) - Number(a.createdAtMs))
@@ -895,6 +917,7 @@ export async function loadShopBootstrap(user: User): Promise<ShopBootstrapDTO> {
       eveningBriefingTime: String(shopData.eveningBriefingTime),
       morningRoutineEnabled: Boolean(shopData.morningRoutineEnabled),
       eveningRoutineEnabled: Boolean(shopData.eveningRoutineEnabled),
+      adminStatus,
     },
     user: {
       uid: user.uid,
@@ -2407,4 +2430,548 @@ export async function importExcelDataToFirestore(
     partiesUpserted,
     summaryText,
   };
+}
+
+export async function verifyAdminPinInFirestore(uid: string, pin: string): Promise<void> {
+  const cleanPin = pin.trim();
+  if (!cleanPin) {
+    throw new Error('4-digit PIN daalein (Demo PIN: 1234)');
+  }
+  const shopPath = `shops/${uid}`;
+  let snap;
+  try {
+    snap = await getDoc(doc(firestore, 'shops', uid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, shopPath);
+  }
+  if (!snap.exists()) {
+    throw new Error('Shop profile not initialized.');
+  }
+  const shopData = snap.data();
+  const hash = await sha256Hex(cleanPin);
+  if (hash !== shopData.ownerPinHash) {
+    throw new Error('Galat Admin PIN. Demo PIN: 1234');
+  }
+}
+
+interface SeedAdminShopRow {
+  shopId: string;
+  tenantShopId: string;
+  shopName: string;
+  city: string;
+  isCurrentShop: boolean;
+  planTier: AdminPlanTier;
+  planPriceInr: number;
+  status: AdminShopStatus;
+  voiceMinutesUsed: number;
+  voiceMinutesLimit: number;
+  toolCallsCount: number;
+  whatsappReceiptsCount: number;
+  estimatedApiCostInr: number;
+}
+
+function buildSeedAdminShops(
+  shopId: string,
+  currentShopName: string,
+  totalReceiptsCount: number
+): SeedAdminShopRow[] {
+  const rows: Array<Omit<SeedAdminShopRow, 'shopId'>> = [
+    {
+      tenantShopId: 'current_shop',
+      shopName: (currentShopName || 'Gupta Kirana & General Store').slice(0, 120),
+      city: 'Pune, MH',
+      isCurrentShop: true,
+      planTier: 'pro',
+      planPriceInr: ADMIN_PLAN_CONFIG.pro.priceInr,
+      status: 'active',
+      voiceMinutesUsed: 42.5,
+      voiceMinutesLimit: ADMIN_PLAN_CONFIG.pro.voiceMinutesLimit,
+      toolCallsCount: 18,
+      whatsappReceiptsCount: Math.max(totalReceiptsCount, 6),
+      estimatedApiCostInr: 31,
+    },
+    {
+      tenantShopId: 'shop_annapurna',
+      shopName: 'Annapurna Super Mart',
+      city: 'Jaipur, RJ',
+      isCurrentShop: false,
+      planTier: 'starter',
+      planPriceInr: ADMIN_PLAN_CONFIG.starter.priceInr,
+      status: 'active',
+      voiceMinutesUsed: 264,
+      voiceMinutesLimit: ADMIN_PLAN_CONFIG.starter.voiceMinutesLimit,
+      toolCallsCount: 142,
+      whatsappReceiptsCount: 68,
+      estimatedApiCostInr: 190,
+    },
+    {
+      tenantShopId: 'shop_mahalaxmi',
+      shopName: 'Mahalaxmi Provision Stores',
+      city: 'Nashik, MH',
+      isCurrentShop: false,
+      planTier: 'trial',
+      planPriceInr: ADMIN_PLAN_CONFIG.trial.priceInr,
+      status: 'active',
+      voiceMinutesUsed: 54,
+      voiceMinutesLimit: ADMIN_PLAN_CONFIG.trial.voiceMinutesLimit,
+      toolCallsCount: 39,
+      whatsappReceiptsCount: 21,
+      estimatedApiCostInr: 39,
+    },
+    {
+      tenantShopId: 'shop_patel',
+      shopName: 'Patel Gruh Udhyog & Kirana',
+      city: 'Ahmedabad, GJ',
+      isCurrentShop: false,
+      planTier: 'pro',
+      planPriceInr: ADMIN_PLAN_CONFIG.pro.priceInr,
+      status: 'active',
+      voiceMinutesUsed: 512,
+      voiceMinutesLimit: ADMIN_PLAN_CONFIG.pro.voiceMinutesLimit,
+      toolCallsCount: 295,
+      whatsappReceiptsCount: 134,
+      estimatedApiCostInr: 369,
+    },
+    {
+      tenantShopId: 'shop_sri_balaji',
+      shopName: 'Sri Balaji General Bazaar',
+      city: 'Hyderabad, TS',
+      isCurrentShop: false,
+      planTier: 'starter',
+      planPriceInr: ADMIN_PLAN_CONFIG.starter.priceInr,
+      status: 'active',
+      voiceMinutesUsed: 249,
+      voiceMinutesLimit: ADMIN_PLAN_CONFIG.starter.voiceMinutesLimit,
+      toolCallsCount: 118,
+      whatsappReceiptsCount: 54,
+      estimatedApiCostInr: 179,
+    },
+    {
+      tenantShopId: 'shop_sharma_bhandar',
+      shopName: 'Sharma Grain & Masala Bhandar',
+      city: 'Lucknow, UP',
+      isCurrentShop: false,
+      planTier: 'trial',
+      planPriceInr: ADMIN_PLAN_CONFIG.trial.priceInr,
+      status: 'active',
+      voiceMinutesUsed: 19,
+      voiceMinutesLimit: ADMIN_PLAN_CONFIG.trial.voiceMinutesLimit,
+      toolCallsCount: 11,
+      whatsappReceiptsCount: 5,
+      estimatedApiCostInr: 14,
+    },
+    {
+      tenantShopId: 'shop_kaveri',
+      shopName: 'Kaveri Daily Needs & Dairy',
+      city: 'Bengaluru, KA',
+      isCurrentShop: false,
+      planTier: 'starter',
+      planPriceInr: ADMIN_PLAN_CONFIG.starter.priceInr,
+      status: 'paused',
+      voiceMinutesUsed: 128,
+      voiceMinutesLimit: ADMIN_PLAN_CONFIG.starter.voiceMinutesLimit,
+      toolCallsCount: 64,
+      whatsappReceiptsCount: 31,
+      estimatedApiCostInr: 92,
+    },
+  ];
+  return rows.map((row) => ({ ...row, shopId }));
+}
+
+function buildSeedIvrLogs(shopId: string, currentShopName: string): Array<{
+  id: string;
+  tenantShopId: string;
+  shopName: string;
+  actorRole: UserRole;
+  language: string;
+  durationSeconds: number;
+  toolsTriggered: string[];
+  guardrailStatus: IvrGuardrailStatus;
+  transcriptLines: string[];
+  hasSampleAudio: boolean;
+  createdAtMs: number;
+}> {
+  const now = Date.now();
+  const min = 60 * 1000;
+  return [
+    {
+      id: 'seed_ivr_hi_1',
+      tenantShopId: 'current_shop',
+      shopName: (currentShopName || 'Gupta Kirana & General Store').slice(0, 120),
+      actorRole: 'owner',
+      language: 'Hindi',
+      durationSeconds: 46,
+      toolsTriggered: ['resolve_sku', 'update_stock'],
+      guardrailStatus: 'normal',
+      transcriptLines: [
+        'User: गोदाम में 10 कार्टन फॉर्च्यून तेल जोड़ दो।',
+        'VoiceMunim: Godown mein 1-0 carton Fortune Sunlite Refined Oil 1L (120 pouch) add karoon? Pakka batayein.',
+        'User: हाँ पक्का कर दो।',
+        'VoiceMunim: Save ho gaya! Godown mein ab Fortune Oil stock update ho chuka hai.',
+      ],
+      hasSampleAudio: true,
+      createdAtMs: now - 25 * min,
+    },
+    {
+      id: 'seed_ivr_mr_2',
+      tenantShopId: 'shop_mahalaxmi',
+      shopName: 'Mahalaxmi Provision Stores',
+      actorRole: 'staff',
+      language: 'Marathi',
+      durationSeconds: 38,
+      toolsTriggered: ['resolve_sku', 'check_stock_all_locations'],
+      guardrailStatus: 'normal',
+      transcriptLines: [
+        'User: मेन स्टोअर आणि गोडाऊनमध्ये आशीर्वाद आटा किती आहे?',
+        'VoiceMunim: Aashirvaad Atta 10kg चा स्टॉक: Main Store मध्ये 14 bag, Godown मध्ये 50 bag आणि Branch 2 मध्ये 3 bag उपलब्ध आहेत.',
+      ],
+      hasSampleAudio: true,
+      createdAtMs: now - 95 * min,
+    },
+    {
+      id: 'seed_ivr_gu_3',
+      tenantShopId: 'shop_patel',
+      shopName: 'Patel Gruh Udhyog & Kirana',
+      actorRole: 'owner',
+      language: 'Gujarati',
+      durationSeconds: 54,
+      toolsTriggered: ['get_cashflow_briefing', 'schedule_reminder'],
+      guardrailStatus: 'normal',
+      transcriptLines: [
+        'User: શર્મા ટ્રેડર્સનું કેટલું ઉધાર બાકી છે અને રિમાઇન્ડર મોકલો.',
+        'VoiceMunim: Sharma Traders પર ₹15,000 (1-5-0-0-0) બાકી છે. શું હું WhatsApp રિમાઇન્ડર મોકલું?',
+        'User: હા મોકલી દો.',
+        'VoiceMunim: WhatsApp પેમેન્ટ રિમાઇન્ડર Sharma Traders ને મોકલાઈ ગયું છે.',
+      ],
+      hasSampleAudio: true,
+      createdAtMs: now - 3 * 60 * min,
+    },
+    {
+      id: 'seed_ivr_te_4',
+      tenantShopId: 'shop_sri_balaji',
+      shopName: 'Sri Balaji General Bazaar',
+      actorRole: 'staff',
+      language: 'Telugu',
+      durationSeconds: 21,
+      toolsTriggered: [],
+      guardrailStatus: 'out_of_scope_refused',
+      transcriptLines: [
+        'User: ఈరోజు ఇండియా క్రికెట్ మ్యాచ్ స్కోర్ ఎంత అయింది?',
+        'VoiceMunim: క్షమించండి, నేను కేవలం మీ దుకాణం సేల్స్, స్టాక్ మరియు ఉధార్ ఖాతాలో మాత్రమే సహాయం చేయగలను. మీకు ఏదైనా ఐటమ్ స్టాక్ చెక్ చేయాలా?',
+      ],
+      hasSampleAudio: true,
+      createdAtMs: now - 6 * 60 * min,
+    },
+    {
+      id: 'seed_ivr_hi_5',
+      tenantShopId: 'shop_annapurna',
+      shopName: 'Annapurna Super Mart',
+      actorRole: 'owner',
+      language: 'Hindi',
+      durationSeconds: 19,
+      toolsTriggered: [],
+      guardrailStatus: 'out_of_scope_refused',
+      transcriptLines: [
+        'User: कल जयपुर का मौसम कैसा रहेगा और कोई बढ़िया जोक सुनाओ।',
+        'VoiceMunim: माफ़ कीजिए, मैं सिर्फ़ आपकी दुकान की बिक्री, स्टॉक, रीस्टॉकिंग और कैश फ्लो में मदद कर सकता हूँ। क्या आपको कोई स्टॉक या हिसाब चेक करना है?',
+      ],
+      hasSampleAudio: true,
+      createdAtMs: now - 11 * 60 * min,
+    },
+  ];
+}
+
+export async function seedAndLoadAdminState(
+  shopId: string,
+  currentShopName: string,
+  totalReceiptsCount: number
+): Promise<{ shops: AdminShopDTO[]; ivrLogs: IvrLogDTO[] }> {
+  const [existingShops, existingIvr] = await Promise.all([
+    listShopSubcollection<{
+      tenantShopId: string;
+      shopName: string;
+      city: string;
+      isCurrentShop: boolean;
+      planTier: AdminPlanTier;
+      planPriceInr: number;
+      status: AdminShopStatus;
+      voiceMinutesUsed: number;
+      voiceMinutesLimit: number;
+      toolCallsCount: number;
+      whatsappReceiptsCount: number;
+      estimatedApiCostInr: number;
+      createdAt: unknown;
+      updatedAt: unknown;
+    }>(shopId, 'admin_shops'),
+    listShopSubcollection<{
+      tenantShopId: string;
+      shopName: string;
+      actorRole: UserRole;
+      language: string;
+      durationSeconds: number;
+      toolsTriggered: string[];
+      guardrailStatus: IvrGuardrailStatus;
+      transcriptLines: string[];
+      audioDataUrl?: string;
+      hasSampleAudio: boolean;
+      createdAtMs: number;
+      createdAt: unknown;
+    }>(shopId, 'ivr_logs'),
+  ]);
+
+  const existingShopIds = new Set(existingShops.map((s) => s.id));
+  const existingIvrIds = new Set(existingIvr.map((l) => l.id));
+  const seedShops = buildSeedAdminShops(shopId, currentShopName, totalReceiptsCount);
+  const seedLogs = buildSeedIvrLogs(shopId, currentShopName);
+
+  const batch = writeBatch(firestore);
+  let pendingWrites = 0;
+
+  for (const s of seedShops) {
+    if (!existingShopIds.has(s.tenantShopId)) {
+      batch.set(doc(firestore, 'shops', shopId, 'admin_shops', s.tenantShopId), {
+        ...s,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      pendingWrites += 1;
+    }
+  }
+
+  for (const l of seedLogs) {
+    if (!existingIvrIds.has(l.id)) {
+      batch.set(doc(firestore, 'shops', shopId, 'ivr_logs', l.id), {
+        shopId,
+        tenantShopId: l.tenantShopId,
+        shopName: l.shopName,
+        actorRole: l.actorRole,
+        language: l.language,
+        durationSeconds: l.durationSeconds,
+        toolsTriggered: l.toolsTriggered,
+        guardrailStatus: l.guardrailStatus,
+        transcriptLines: l.transcriptLines,
+        hasSampleAudio: l.hasSampleAudio,
+        createdAtMs: l.createdAtMs,
+        createdAt: serverTimestamp(),
+      });
+      pendingWrites += 1;
+    }
+  }
+
+  // Keep live shop name & receipt counter synced on current_shop if already seeded
+  const existingCurrent = existingShops.find((s) => s.id === 'current_shop');
+  if (existingCurrent) {
+    const cleanName = (currentShopName || existingCurrent.shopName).slice(0, 120);
+    const nextReceipts = Math.max(Number(existingCurrent.whatsappReceiptsCount), totalReceiptsCount);
+    if (cleanName !== existingCurrent.shopName || nextReceipts !== existingCurrent.whatsappReceiptsCount) {
+      batch.update(doc(firestore, 'shops', shopId, 'admin_shops', 'current_shop'), {
+        shopName: cleanName,
+        whatsappReceiptsCount: nextReceipts,
+        updatedAt: serverTimestamp(),
+      });
+      pendingWrites += 1;
+    }
+  }
+
+  if (pendingWrites > 0) {
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `shops/${shopId}/admin_shops`);
+    }
+  }
+
+  const [finalShops, finalIvr] =
+    pendingWrites > 0
+      ? await Promise.all([
+          listShopSubcollection<{
+            tenantShopId: string;
+            shopName: string;
+            city: string;
+            isCurrentShop: boolean;
+            planTier: AdminPlanTier;
+            planPriceInr: number;
+            status: AdminShopStatus;
+            voiceMinutesUsed: number;
+            voiceMinutesLimit: number;
+            toolCallsCount: number;
+            whatsappReceiptsCount: number;
+            estimatedApiCostInr: number;
+            createdAt: unknown;
+            updatedAt: unknown;
+          }>(shopId, 'admin_shops'),
+          listShopSubcollection<{
+            tenantShopId: string;
+            shopName: string;
+            actorRole: UserRole;
+            language: string;
+            durationSeconds: number;
+            toolsTriggered: string[];
+            guardrailStatus: IvrGuardrailStatus;
+            transcriptLines: string[];
+            audioDataUrl?: string;
+            hasSampleAudio: boolean;
+            createdAtMs: number;
+            createdAt: unknown;
+          }>(shopId, 'ivr_logs'),
+        ])
+      : [existingShops, existingIvr];
+
+  const shops: AdminShopDTO[] = finalShops
+    .map((s) => ({
+      id: s.id,
+      tenantShopId: s.tenantShopId,
+      shopName: s.shopName,
+      city: s.city,
+      isCurrentShop: Boolean(s.isCurrentShop),
+      planTier: s.planTier,
+      planPriceInr: Number(s.planPriceInr),
+      status: s.status,
+      voiceMinutesUsed: Number(s.voiceMinutesUsed),
+      voiceMinutesLimit: Number(s.voiceMinutesLimit),
+      toolCallsCount: Number(s.toolCallsCount),
+      whatsappReceiptsCount: Number(s.whatsappReceiptsCount),
+      estimatedApiCostInr: Number(s.estimatedApiCostInr),
+      createdAt: tsToIso(s.createdAt),
+      updatedAt: tsToIso(s.updatedAt),
+    }))
+    .sort((a, b) => Number(b.isCurrentShop) - Number(a.isCurrentShop) || b.voiceMinutesUsed - a.voiceMinutesUsed);
+
+  const ivrLogs: IvrLogDTO[] = finalIvr
+    .map((l) => ({
+      id: l.id,
+      tenantShopId: l.tenantShopId,
+      shopName: l.shopName,
+      actorRole: l.actorRole,
+      language: l.language,
+      durationSeconds: Number(l.durationSeconds),
+      toolsTriggered: Array.isArray(l.toolsTriggered) ? l.toolsTriggered : [],
+      guardrailStatus: l.guardrailStatus,
+      transcriptLines: Array.isArray(l.transcriptLines) ? l.transcriptLines : [],
+      audioDataUrl: l.audioDataUrl || null,
+      hasSampleAudio: Boolean(l.hasSampleAudio),
+      createdAtMs: Number(l.createdAtMs),
+      createdAt: tsToIso(l.createdAt),
+    }))
+    .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+  return { shops, ivrLogs };
+}
+
+export async function updateAdminShopPlan(
+  shopId: string,
+  tenantId: string,
+  planTier: AdminPlanTier
+): Promise<void> {
+  const cfg = ADMIN_PLAN_CONFIG[planTier];
+  const path = `shops/${shopId}/admin_shops/${tenantId}`;
+  try {
+    await updateDoc(doc(firestore, 'shops', shopId, 'admin_shops', tenantId), {
+      planTier,
+      planPriceInr: cfg.priceInr,
+      voiceMinutesLimit: cfg.voiceMinutesLimit,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleAdminShopStatus(
+  shopId: string,
+  tenantId: string,
+  nextStatus: AdminShopStatus
+): Promise<void> {
+  const path = `shops/${shopId}/admin_shops/${tenantId}`;
+  try {
+    await updateDoc(doc(firestore, 'shops', shopId, 'admin_shops', tenantId), {
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function recordLiveIvrSession(
+  shopId: string,
+  input: {
+    shopName: string;
+    actorRole: UserRole;
+    language: string;
+    durationSeconds: number;
+    toolsTriggered: string[];
+    guardrailStatus: IvrGuardrailStatus;
+    transcriptLines: string[];
+    audioDataUrl: string | null;
+    totalReceiptsCount: number;
+  }
+): Promise<void> {
+  const cleanShopName = (input.shopName || 'Gupta Kirana & General Store').slice(0, 120);
+  const logId = crypto.randomUUID();
+  const durationSec = Math.max(1, Math.round(input.durationSeconds));
+  const boundedTools = Array.from(new Set(input.toolsTriggered)).slice(0, 20);
+  const boundedLines = input.transcriptLines
+    .map((line) => line.trim().slice(0, 420))
+    .filter(Boolean)
+    .slice(0, 60);
+
+  const logPayload: Record<string, unknown> = {
+    shopId,
+    tenantShopId: 'current_shop',
+    shopName: cleanShopName,
+    actorRole: input.actorRole,
+    language: (input.language || 'Hinglish').slice(0, 40),
+    durationSeconds: durationSec,
+    toolsTriggered: boundedTools,
+    guardrailStatus: input.guardrailStatus,
+    transcriptLines: boundedLines.length > 0 ? boundedLines : ['Session recorded (no speech transcribed).'],
+    hasSampleAudio: !input.audioDataUrl,
+    createdAtMs: Date.now(),
+    createdAt: serverTimestamp(),
+  };
+  if (input.audioDataUrl && input.audioDataUrl.length <= 450000) {
+    logPayload.audioDataUrl = input.audioDataUrl;
+  }
+
+  const currentShopRef = doc(firestore, 'shops', shopId, 'admin_shops', 'current_shop');
+  let currentSnap;
+  try {
+    currentSnap = await getDoc(currentShopRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `shops/${shopId}/admin_shops/current_shop`);
+  }
+
+  const addedMinutes = Math.max(0.1, Number((durationSec / 60).toFixed(1)));
+  const addedCostInr = Math.max(0.2, Number((addedMinutes * 0.72).toFixed(2)));
+  const batch = writeBatch(firestore);
+  batch.set(doc(firestore, 'shops', shopId, 'ivr_logs', logId), logPayload);
+
+  if (currentSnap.exists()) {
+    const prev = currentSnap.data();
+    batch.update(currentShopRef, {
+      shopName: cleanShopName,
+      voiceMinutesUsed: Number((Number(prev.voiceMinutesUsed || 0) + addedMinutes).toFixed(1)),
+      toolCallsCount: Number(prev.toolCallsCount || 0) + input.toolsTriggered.length,
+      whatsappReceiptsCount: Math.max(Number(prev.whatsappReceiptsCount || 0), input.totalReceiptsCount),
+      estimatedApiCostInr: Number((Number(prev.estimatedApiCostInr || 0) + addedCostInr).toFixed(2)),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    const seededCurrent = buildSeedAdminShops(shopId, cleanShopName, input.totalReceiptsCount)[0];
+    batch.set(currentShopRef, {
+      ...seededCurrent,
+      voiceMinutesUsed: Number((seededCurrent.voiceMinutesUsed + addedMinutes).toFixed(1)),
+      toolCallsCount: seededCurrent.toolCallsCount + input.toolsTriggered.length,
+      estimatedApiCostInr: Number((seededCurrent.estimatedApiCostInr + addedCostInr).toFixed(2)),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `shops/${shopId}/ivr_logs/${logId}`);
+  }
 }

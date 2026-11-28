@@ -216,6 +216,64 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidAdminShop(data, shopId) {
+      return data.keys().hasAll([
+        'shopId', 'tenantShopId', 'shopName', 'city', 'isCurrentShop', 'planTier',
+        'planPriceInr', 'status', 'voiceMinutesUsed', 'voiceMinutesLimit',
+        'toolCallsCount', 'whatsappReceiptsCount', 'estimatedApiCostInr',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'shopId', 'tenantShopId', 'shopName', 'city', 'isCurrentShop', 'planTier',
+        'planPriceInr', 'status', 'voiceMinutesUsed', 'voiceMinutesLimit',
+        'toolCallsCount', 'whatsappReceiptsCount', 'estimatedApiCostInr',
+        'createdAt', 'updatedAt'
+      ])
+      && data.shopId is string && data.shopId == shopId && data.shopId.size() <= 128
+      && data.tenantShopId is string && isValidId(data.tenantShopId)
+      && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
+      && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+      && data.isCurrentShop is bool
+      && data.planTier in ['trial', 'starter', 'pro']
+      && data.planPriceInr is number && data.planPriceInr >= 0
+      && data.status in ['active', 'paused']
+      && data.voiceMinutesUsed is number && data.voiceMinutesUsed >= 0
+      && data.voiceMinutesLimit is number && data.voiceMinutesLimit > 0
+      && data.toolCallsCount is number && data.toolCallsCount >= 0
+      && data.whatsappReceiptsCount is number && data.whatsappReceiptsCount >= 0
+      && data.estimatedApiCostInr is number && data.estimatedApiCostInr >= 0
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidIvrLog(data, shopId) {
+      return data.keys().hasAll([
+        'shopId', 'tenantShopId', 'shopName', 'actorRole', 'language',
+        'durationSeconds', 'toolsTriggered', 'guardrailStatus', 'transcriptLines',
+        'hasSampleAudio', 'createdAtMs', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'shopId', 'tenantShopId', 'shopName', 'actorRole', 'language',
+        'durationSeconds', 'toolsTriggered', 'guardrailStatus', 'transcriptLines',
+        'audioDataUrl', 'hasSampleAudio', 'createdAtMs', 'createdAt'
+      ])
+      && data.shopId is string && data.shopId == shopId && data.shopId.size() <= 128
+      && data.tenantShopId is string && isValidId(data.tenantShopId)
+      && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
+      && data.actorRole in ['owner', 'staff']
+      && data.language is string && data.language.size() >= 1 && data.language.size() <= 40
+      && data.durationSeconds is number && data.durationSeconds >= 0
+      && data.toolsTriggered is list && data.toolsTriggered.size() <= 20
+      && (data.toolsTriggered.size() == 0 || data.toolsTriggered[0] is string)
+      && data.guardrailStatus in ['normal', 'out_of_scope_refused']
+      && data.transcriptLines is list && data.transcriptLines.size() <= 60
+      && (data.transcriptLines.size() == 0 || data.transcriptLines[0] is string)
+      && (!('audioDataUrl' in data) || (data.audioDataUrl is string && data.audioDataUrl.size() <= 450000))
+      && data.hasSampleAudio is bool
+      && data.createdAtMs is number && data.createdAtMs > 0
+      && data.createdAt is timestamp;
+    }
+
     match /shops/{shopId} {
       allow get: if isValidId(shopId) && isShopOwner(shopId);
       allow list: if false;
@@ -368,6 +426,42 @@ service cloud.firestore {
         allow create: if isValidId(shopId) && isValidId(logId)
           && isShopOwner(shopId)
           && isValidReceiptLog(incoming(), shopId)
+          && incoming().createdAt == request.time
+          && shopExists(shopId);
+        allow update, delete: if false;
+      }
+
+      match /admin_shops/{tenantId} {
+        allow get: if isValidId(shopId) && isValidId(tenantId) && isShopOwner(shopId);
+        allow list: if isValidId(shopId) && isShopOwner(shopId) && resource.data.shopId == request.auth.uid;
+        allow create: if isValidId(shopId) && isValidId(tenantId)
+          && isShopOwner(shopId)
+          && isValidAdminShop(incoming(), shopId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && shopExists(shopId);
+        allow update: if isValidId(shopId) && isValidId(tenantId)
+          && isShopOwner(shopId)
+          && isValidAdminShop(incoming(), shopId)
+          && incoming().shopId == existing().shopId
+          && incoming().tenantShopId == existing().tenantShopId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['planTier', 'planPriceInr', 'voiceMinutesLimit', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'voiceMinutesUsed', 'toolCallsCount', 'whatsappReceiptsCount', 'estimatedApiCostInr', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'whatsappReceiptsCount', 'updatedAt'])
+          );
+        allow delete: if false;
+      }
+
+      match /ivr_logs/{logId} {
+        allow get: if isValidId(shopId) && isValidId(logId) && isShopOwner(shopId);
+        allow list: if isValidId(shopId) && isShopOwner(shopId) && resource.data.shopId == request.auth.uid;
+        allow create: if isValidId(shopId) && isValidId(logId)
+          && isShopOwner(shopId)
+          && isValidIvrLog(incoming(), shopId)
           && incoming().createdAt == request.time
           && shopExists(shopId);
         allow update, delete: if false;

@@ -338,6 +338,68 @@ export interface ReceiptLogDTO {
   createdAt: string;
 }
 
+export type AdminPlanTier = 'trial' | 'starter' | 'pro';
+export type AdminShopStatus = 'active' | 'paused';
+export type IvrGuardrailStatus = 'normal' | 'out_of_scope_refused';
+
+export const ADMIN_PLAN_CONFIG: Record<
+  AdminPlanTier,
+  { label: string; badgeText: string; priceInr: number; voiceMinutesLimit: number }
+> = {
+  trial: {
+    label: 'Trial',
+    badgeText: 'Trial',
+    priceInr: 0,
+    voiceMinutesLimit: 60,
+  },
+  starter: {
+    label: 'Starter ₹299',
+    badgeText: 'Starter ₹299',
+    priceInr: 299,
+    voiceMinutesLimit: 300,
+  },
+  pro: {
+    label: 'Pro ₹499',
+    badgeText: 'Pro ₹499',
+    priceInr: 499,
+    voiceMinutesLimit: 900,
+  },
+};
+
+export interface AdminShopDTO {
+  id: string;
+  tenantShopId: string;
+  shopName: string;
+  city: string;
+  isCurrentShop: boolean;
+  planTier: AdminPlanTier;
+  planPriceInr: number;
+  status: AdminShopStatus;
+  voiceMinutesUsed: number;
+  voiceMinutesLimit: number;
+  toolCallsCount: number;
+  whatsappReceiptsCount: number;
+  estimatedApiCostInr: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IvrLogDTO {
+  id: string;
+  tenantShopId: string;
+  shopName: string;
+  actorRole: UserRole;
+  language: string;
+  durationSeconds: number;
+  toolsTriggered: string[];
+  guardrailStatus: IvrGuardrailStatus;
+  transcriptLines: string[];
+  audioDataUrl: string | null;
+  hasSampleAudio: boolean;
+  createdAtMs: number;
+  createdAt: string;
+}
+
 export interface ShopBootstrapDTO {
   shop: {
     id: string;
@@ -349,6 +411,7 @@ export interface ShopBootstrapDTO {
     eveningBriefingTime: string;
     morningRoutineEnabled: boolean;
     eveningRoutineEnabled: boolean;
+    adminStatus?: AdminShopStatus;
   };
   user: {
     uid: string;

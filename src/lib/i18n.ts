@@ -55,6 +55,8 @@ export interface UiCopy {
     savedBadge: string;
     cancelledBadge: string;
     revertedBadge: string;
+    pausedNoticeTitle: string;
+    pausedNoticeBody: string;
     formatDeltaSubtext: (absDiffInr: number, isUp: boolean, absPct: number | null) => string;
   };
   stock: {
@@ -106,6 +108,9 @@ export interface UiCopy {
     connectSheetPlaceholder: string;
     connectSheetBtn: string;
     accountTitle: string;
+    adminTitle: string;
+    adminDesc: string;
+    adminBtn: string;
     closeBtn: string;
   };
 }
@@ -167,6 +172,9 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       savedBadge: 'Save Ho Gaya',
       cancelledBadge: 'Radd',
       revertedBadge: 'Wapas Liya',
+      pausedNoticeTitle: 'Voice Counter Abhi Paused Hai',
+      pausedNoticeBody:
+        'Admin Panel se is dukaan ka voice mic pause kiya gaya hai. Resume karne ke liye Settings -> Admin kholein.',
       formatDeltaSubtext: (absDiffInr, isUp, absPct) => {
         const amt = `₹${Math.round(absDiffInr).toLocaleString('en-IN')}`;
         const pctStr = absPct !== null ? ` (${isUp ? '↑' : '↓'} ${Math.round(absPct)}%)` : '';
@@ -226,6 +234,9 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       connectSheetPlaceholder: 'Ya maujooda Sheet ID paste karein...',
       connectSheetBtn: 'Sheet Jodein',
       accountTitle: 'Account & Role',
+      adminTitle: 'Admin Panel',
+      adminDesc: 'Dukaan plans, voice usage quotas aur IVR session logs dekhein (PIN protected).',
+      adminBtn: 'Admin',
       closeBtn: 'Band Karein',
     },
   },
@@ -285,6 +296,9 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       savedBadge: 'Saved',
       cancelledBadge: 'Cancelled',
       revertedBadge: 'Undone',
+      pausedNoticeTitle: 'Voice Counter Paused',
+      pausedNoticeBody:
+        'Voice mic has been paused from the Admin Panel. Open Settings -> Admin to reactivate this shop.',
       formatDeltaSubtext: (absDiffInr, isUp, absPct) => {
         const amt = `₹${Math.round(absDiffInr).toLocaleString('en-IN')}`;
         const pctStr = absPct !== null ? ` (${isUp ? '↑' : '↓'} ${Math.round(absPct)}%)` : '';
@@ -344,6 +358,9 @@ export const UI_COPY: Record<AppLang, UiCopy> = {
       connectSheetPlaceholder: 'Or paste an existing Google Sheet ID...',
       connectSheetBtn: 'Connect Sheet ID',
       accountTitle: 'Account & Role',
+      adminTitle: 'Admin Panel',
+      adminDesc: 'Monitor store plans, voice quotas, API costs, and IVR recording logs (PIN protected).',
+      adminBtn: 'Admin',
       closeBtn: 'Close',
     },
   },

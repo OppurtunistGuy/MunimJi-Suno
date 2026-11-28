@@ -225,6 +225,79 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["shopId", "channel", "recipient", "messageText", "createdAtMs", "createdAt"]
+    },
+    "AdminShop": {
+      "title": "AdminShop",
+      "description": "SaaS operator view of kirana tenant plan, monthly voice quota usage, tool calls, receipts, and active/paused status.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tenantShopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "isCurrentShop": { "type": "boolean" },
+        "planTier": { "type": "string", "enum": ["trial", "starter", "pro"] },
+        "planPriceInr": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "paused"] },
+        "voiceMinutesUsed": { "type": "number" },
+        "voiceMinutesLimit": { "type": "number" },
+        "toolCallsCount": { "type": "number" },
+        "whatsappReceiptsCount": { "type": "number" },
+        "estimatedApiCostInr": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shopId",
+        "tenantShopId",
+        "shopName",
+        "city",
+        "isCurrentShop",
+        "planTier",
+        "planPriceInr",
+        "status",
+        "voiceMinutesUsed",
+        "voiceMinutesLimit",
+        "toolCallsCount",
+        "whatsappReceiptsCount",
+        "estimatedApiCostInr",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "IvrLog": {
+      "title": "IvrLog",
+      "description": "Immutable IVR voice session log with transcript turns, triggered tools, guardrail classification, and optional WebM/Opus audio clip.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tenantShopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorRole": { "type": "string", "enum": ["owner", "staff"] },
+        "language": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "durationSeconds": { "type": "number" },
+        "toolsTriggered": { "type": "array", "description": "Bounded list (<=20) of tool names triggered." },
+        "guardrailStatus": { "type": "string", "enum": ["normal", "out_of_scope_refused"] },
+        "transcriptLines": { "type": "array", "description": "Bounded list (<=60) of conversation turn lines." },
+        "audioDataUrl": { "type": "string", "maxLength": 450000 },
+        "hasSampleAudio": { "type": "boolean" },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shopId",
+        "tenantShopId",
+        "shopName",
+        "actorRole",
+        "language",
+        "durationSeconds",
+        "toolsTriggered",
+        "guardrailStatus",
+        "transcriptLines",
+        "hasSampleAudio",
+        "createdAtMs",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -267,6 +340,14 @@
     "/shops/{shopId}/receipt_logs/{logId}": {
       "schema": { "$ref": "#/entities/ReceiptLog" },
       "description": "WhatsApp receipt previews and routine briefings."
+    },
+    "/shops/{shopId}/admin_shops/{tenantId}": {
+      "schema": { "$ref": "#/entities/AdminShop" },
+      "description": "Admin Panel store roster, plan tiers, monthly usage metrics, and Active/Paused state."
+    },
+    "/shops/{shopId}/ivr_logs/{logId}": {
+      "schema": { "$ref": "#/entities/IvrLog" },
+      "description": "Recorded live voice sessions and seeded multilingual IVR audit logs."
     }
   }
 }

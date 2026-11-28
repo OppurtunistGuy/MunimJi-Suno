@@ -7,6 +7,8 @@ import {
   Lock,
   MessageCircle,
   Mic,
+  MicOff,
+  PauseCircle,
   RotateCcw,
   Send,
   Sparkles,
@@ -119,6 +121,8 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
     [data.receiptLogs]
   );
 
+  const isShopPaused = data.shop.adminStatus === 'paused';
+
   const orbState: 'idle' | 'connecting' | 'listening' | 'processing' | 'speaking' = isSpeaking
     ? 'speaking'
     : commandBusy
@@ -196,11 +200,27 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
             </div>
           </div>
 
+          {/* Paused Store Notice Banner */}
+          {isShopPaused && (
+            <div
+              className="mt-4 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs text-[#DC2626]"
+              role="alert"
+            >
+              <PauseCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div>
+                <p className="font-bold">{copy.pausedNoticeTitle}</p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-red-700">
+                  {copy.pausedNoticeBody}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Centered Animated Saffron Voice Mic Orb */}
           <div className="mt-4 flex flex-col items-center justify-center rounded-2xl border border-orange-100 bg-gradient-to-b from-orange-50/50 to-[#F8FAFC] px-4 py-6">
             <div className="relative flex h-36 w-36 items-center justify-center">
               {/* Soft pulse animation when actively listening */}
-              {orbState === 'listening' && (
+              {!isShopPaused && orbState === 'listening' && (
                 <>
                   <span
                     className="absolute h-32 w-32 rounded-full bg-[#F97316]/20 transition-transform duration-150"
@@ -211,31 +231,42 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
               )}
 
               {/* Subtle connecting ring while WS handshakes */}
-              {orbState === 'connecting' && (
+              {!isShopPaused && orbState === 'connecting' && (
                 <span className="absolute h-32 w-32 animate-spin rounded-full border-2 border-orange-200 border-t-[#F97316]" />
               )}
 
-              {orbState === 'speaking' && (
+              {!isShopPaused && orbState === 'speaking' && (
                 <span className="absolute h-32 w-32 animate-pulse rounded-full bg-[#16A34A]/20 ring-4 ring-[#16A34A]/25" />
               )}
 
-              {orbState === 'processing' && (
+              {!isShopPaused && orbState === 'processing' && (
                 <span className="absolute h-32 w-32 animate-spin rounded-full border-2 border-orange-200 border-t-[#F97316]" />
               )}
 
               <button
                 type="button"
+                disabled={isShopPaused}
                 onClick={onToggleMic}
-                className={`relative flex h-28 w-28 items-center justify-center rounded-full shadow-lg transition-all active:scale-95 ${
-                  orbState === 'speaking'
+                className={`relative flex h-28 w-28 items-center justify-center rounded-full shadow-lg transition-all active:scale-95 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none ${
+                  isShopPaused
+                    ? ''
+                    : orbState === 'speaking'
                     ? 'bg-[#16A34A] text-white hover:bg-green-700'
                     : orbState === 'connecting'
                     ? 'bg-[#F97316]/85 text-white'
                     : 'bg-[#F97316] text-white hover:bg-orange-600'
                 }`}
-                aria-label={isMicActive ? 'Stop live voice session' : 'Start live voice session'}
+                aria-label={
+                  isShopPaused
+                    ? copy.pausedNoticeTitle
+                    : isMicActive
+                    ? 'Stop live voice session'
+                    : 'Start live voice session'
+                }
               >
-                {orbState === 'speaking' ? (
+                {isShopPaused ? (
+                  <MicOff className="h-10 w-10" />
+                ) : orbState === 'speaking' ? (
                   <div className="flex h-10 items-center gap-1.5" aria-hidden="true">
                     <span className="animate-voice-wave h-4 w-1.5 rounded-full bg-white" style={{ animationDelay: '0ms' }} />
                     <span className="animate-voice-wave h-8 w-1.5 rounded-full bg-white" style={{ animationDelay: '120ms' }} />
