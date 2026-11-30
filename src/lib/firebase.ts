@@ -1,21 +1,78 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   signOut,
+  type Auth,
   type User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
+import rawFirebaseConfig from '../../firebase-applet-config.json';
+import { pickConfiguredValue } from '../shared/envConfig';
 
-const app = initializeApp(firebaseConfig);
-export const auth = getAuth(app);
-export const firestore = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const env = import.meta.env as Record<string, string | undefined>;
 
-const googleProvider = new GoogleAuthProvider();
-googleProvider.addScope('https://www.googleapis.com/auth/drive.file');
+const resolvedFirebaseConfig = {
+  apiKey: pickConfiguredValue(env.VITE_FIREBASE_API_KEY, rawFirebaseConfig.apiKey),
+  authDomain: pickConfiguredValue(env.VITE_FIREBASE_AUTH_DOMAIN, rawFirebaseConfig.authDomain),
+  projectId: pickConfiguredValue(env.VITE_FIREBASE_PROJECT_ID, rawFirebaseConfig.projectId),
+  storageBucket: pickConfiguredValue(env.VITE_FIREBASE_STORAGE_BUCKET, rawFirebaseConfig.storageBucket),
+  messagingSenderId: pickConfiguredValue(
+    env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    rawFirebaseConfig.messagingSenderId
+  ),
+  appId: pickConfiguredValue(env.VITE_FIREBASE_APP_ID, rawFirebaseConfig.appId),
+  firestoreDatabaseId: pickConfiguredValue(
+    env.VITE_FIREBASE_DATABASE_ID,
+    rawFirebaseConfig.firestoreDatabaseId
+  ),
+  oAuthClientId: pickConfiguredValue(
+    env.VITE_FIREBASE_OAUTH_CLIENT_ID,
+    rawFirebaseConfig.oAuthClientId
+  ),
+};
+
+export const isFirebaseConfigured = Boolean(
+  resolvedFirebaseConfig.apiKey &&
+    resolvedFirebaseConfig.projectId &&
+    resolvedFirebaseConfig.appId
+);
+
+let app: FirebaseApp | null = null;
+let authInstance: Auth | null = null;
+let firestoreInstance: Firestore | null = null;
+let googleProvider: GoogleAuthProvider | null = null;
+
+if (isFirebaseConfigured) {
+  try {
+    app = initializeApp({
+      apiKey: resolvedFirebaseConfig.apiKey,
+      authDomain:
+        resolvedFirebaseConfig.authDomain || `${resolvedFirebaseConfig.projectId}.firebaseapp.com`,
+      projectId: resolvedFirebaseConfig.projectId,
+      storageBucket: resolvedFirebaseConfig.storageBucket || undefined,
+      messagingSenderId: resolvedFirebaseConfig.messagingSenderId || undefined,
+      appId: resolvedFirebaseConfig.appId,
+    });
+    authInstance = getAuth(app);
+    firestoreInstance = resolvedFirebaseConfig.firestoreDatabaseId
+      ? getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId)
+      : getFirestore(app);
+    googleProvider = new GoogleAuthProvider();
+    googleProvider.addScope('https://www.googleapis.com/auth/drive.file');
+  } catch (err) {
+    console.warn('Firebase initialization skipped due to invalid config:', err);
+    app = null;
+    authInstance = null;
+    firestoreInstance = null;
+    googleProvider = null;
+  }
+}
+
+export const auth = authInstance;
+export const firestore = firestoreInstance as Firestore;
 
 let cachedGoogleAccessToken: string | null = null;
 
@@ -54,13 +111,13 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: authInstance?.currentUser?.uid,
+      email: authInstance?.currentUser?.email,
+      emailVerified: authInstance?.currentUser?.emailVerified,
+      isAnonymous: authInstance?.currentUser?.isAnonymous,
+      tenantId: authInstance?.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        authInstance?.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -75,10 +132,10 @@ export function handleFirestoreError(
 let lastTestedUid: string | null = null;
 
 async function testConnection(uid: string) {
-  if (lastTestedUid === uid) return;
+  if (!firestoreInstance || lastTestedUid === uid) return;
   lastTestedUid = uid;
   try {
-    await getDocFromServer(doc(firestore, 'shops', uid));
+    await getDocFromServer(doc(firestoreInstance, 'shops', uid));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
@@ -91,14 +148,20 @@ export function getCachedGoogleAccessToken(): string | null {
 }
 
 export async function signInWithGoogle(): Promise<{ user: User; googleAccessToken: string | null }> {
-  const result = await signInWithPopup(auth, googleProvider);
+  if (!authInstance || !googleProvider) {
+    throw new Error('Firebase key not set (VITE_FIREBASE_API_KEY / VITE_FIREBASE_PROJECT_ID)');
+  }
+  const result = await signInWithPopup(authInstance, googleProvider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
   cachedGoogleAccessToken = credential?.accessToken ?? null;
   return { user: result.user, googleAccessToken: cachedGoogleAccessToken };
 }
 
 export async function refreshGoogleDrivePermission(): Promise<string | null> {
-  const result = await signInWithPopup(auth, googleProvider);
+  if (!authInstance || !googleProvider) {
+    throw new Error('Firebase key not set (VITE_FIREBASE_API_KEY / VITE_FIREBASE_PROJECT_ID)');
+  }
+  const result = await signInWithPopup(authInstance, googleProvider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
   cachedGoogleAccessToken = credential?.accessToken ?? null;
   return cachedGoogleAccessToken;
@@ -107,11 +170,16 @@ export async function refreshGoogleDrivePermission(): Promise<string | null> {
 export async function signOutUser(): Promise<void> {
   cachedGoogleAccessToken = null;
   lastTestedUid = null;
-  await signOut(auth);
+  if (!authInstance) return;
+  await signOut(authInstance);
 }
 
 export function subscribeAuthState(callback: (user: User | null) => void) {
-  return onAuthStateChanged(auth, (user) => {
+  if (!authInstance) {
+    callback(null);
+    return () => {};
+  }
+  return onAuthStateChanged(authInstance, (user) => {
     if (!user) {
       cachedGoogleAccessToken = null;
       lastTestedUid = null;

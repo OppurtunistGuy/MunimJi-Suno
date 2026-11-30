@@ -34,6 +34,8 @@ interface SettingsModalProps {
   onCreateGoogleSheet: () => Promise<void>;
   onConnectExistingSheet: (sheetId: string) => Promise<void>;
   onSyncUnsyncedRows: () => Promise<void>;
+  isJuryMode?: boolean;
+  firebaseConfigured?: boolean;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -54,6 +56,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onCreateGoogleSheet,
   onConnectExistingSheet,
   onSyncUnsyncedRows,
+  isJuryMode = false,
+  firebaseConfigured = true,
 }) => {
   const copy = UI_COPY[lang];
   const sCopy = copy.settings;
@@ -148,50 +152,65 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <FileSpreadsheet className="h-5 w-5 shrink-0 text-[#16A34A]" />
             </div>
 
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              {!hasGoogleDriveToken && (
-                <button
-                  type="button"
-                  disabled={syncBusy}
-                  onClick={onRefreshGoogleToken}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-[#FAF9F6]"
-                >
-                  {sCopy.authorizeSheets}
-                </button>
-              )}
-
-              {sheetId ? (
-                <>
-                  <a
-                    href={`https://docs.google.com/spreadsheets/d/${sheetId}/edit`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-[#FAF9F6]"
-                  >
-                    <span>{sCopy.openSheet}</span>
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
+            {!firebaseConfigured || isJuryMode ? (
+              <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+                <p className="font-bold">
+                  {!firebaseConfigured
+                    ? 'Firebase / Google OAuth key not set'
+                    : 'Google Sheets live sync disabled in No-Login Jury Mode'}
+                </p>
+                <p className="mt-0.5 text-[11px] text-amber-800">
+                  {!firebaseConfigured
+                    ? 'Configure VITE_FIREBASE_* and FIREBASE_PROJECT_ID to enable Google Sign-In and Google Sheets sync.'
+                    : 'Use Excel / CSV Import above to test spreadsheet ingestion locally.'}
+                </p>
+              </div>
+            ) : (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {!hasGoogleDriveToken && (
                   <button
                     type="button"
-                    disabled={syncBusy || unsyncedCount === 0}
-                    onClick={() => setConfirmSyncStep(true)}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#F97316] px-3.5 text-xs font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
+                    disabled={syncBusy}
+                    onClick={onRefreshGoogleToken}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-[#FAF9F6]"
                   >
-                    <RefreshCw className={`h-3.5 w-3.5 ${syncBusy ? 'animate-spin' : ''}`} />
-                    <span>{sCopy.appendRows(unsyncedCount)}</span>
+                    {sCopy.authorizeSheets}
                   </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  disabled={syncBusy}
-                  onClick={onCreateGoogleSheet}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#F97316] px-4 text-xs font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
-                >
-                  {sCopy.createSheet}
-                </button>
-              )}
-            </div>
+                )}
+
+                {sheetId ? (
+                  <>
+                    <a
+                      href={`https://docs.google.com/spreadsheets/d/${sheetId}/edit`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-[#FAF9F6]"
+                    >
+                      <span>{sCopy.openSheet}</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                    <button
+                      type="button"
+                      disabled={syncBusy || unsyncedCount === 0}
+                      onClick={() => setConfirmSyncStep(true)}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#F97316] px-3.5 text-xs font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${syncBusy ? 'animate-spin' : ''}`} />
+                      <span>{sCopy.appendRows(unsyncedCount)}</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={syncBusy}
+                    onClick={onCreateGoogleSheet}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#F97316] px-4 text-xs font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
+                  >
+                    {sCopy.createSheet}
+                  </button>
+                )}
+              </div>
+            )}
 
             {confirmSyncStep && sheetId && (
               <div className="mt-3 rounded-xl border border-orange-200 bg-orange-50 p-3 text-xs text-slate-800">
@@ -221,7 +240,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             )}
 
-            {!sheetId && (
+            {!sheetId && firebaseConfigured && !isJuryMode && (
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();

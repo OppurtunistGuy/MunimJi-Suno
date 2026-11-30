@@ -12,6 +12,7 @@ import { UI_COPY, type AppLang } from '../lib/i18n';
 interface ExcelUploadModalProps {
   open: boolean;
   lang: AppLang;
+  isJuryMode?: boolean;
   onClose: () => void;
   onImport: (payload: ExcelImportInput) => Promise<ExcelImportResult>;
 }
@@ -19,6 +20,7 @@ interface ExcelUploadModalProps {
 export const ExcelUploadModal: React.FC<ExcelUploadModalProps> = ({
   open,
   lang,
+  isJuryMode = false,
   onClose,
   onImport,
 }) => {
@@ -129,6 +131,33 @@ export const ExcelUploadModal: React.FC<ExcelUploadModalProps> = ({
               className="hidden"
             />
           </label>
+
+          {isJuryMode && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-200 bg-orange-50/70 px-3.5 py-2.5">
+              <span className="text-xs font-semibold text-slate-800">
+                No file handy? Load a sample Kirana stock sheet to test column mapping &amp; import:
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const csv = [
+                    'Item,Location,Qty,Price',
+                    'Amul Gold Milk 1L,Main Store,48,68',
+                    'MDH Garam Masala 100g,Godown,60,92',
+                    'Kissan Tomato Ketchup 950g,Branch 2,18,135',
+                  ].join('\n');
+                  const buf = new TextEncoder().encode(csv).buffer;
+                  const result = parseExcelBuffer(buf, 'jury_sample_kirana_stock.csv');
+                  setParseError(null);
+                  setParsed(result);
+                  setMapping(result.mode === 'single_sheet' ? result.detectedMapping : null);
+                }}
+                className="min-h-[34px] rounded-lg bg-[#F97316] px-3 text-xs font-bold text-white hover:bg-orange-600 cursor-pointer"
+              >
+                Load Sample Sheet
+              </button>
+            </div>
+          )}
 
           {parseError && (
             <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800">

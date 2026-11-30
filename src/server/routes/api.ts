@@ -6,6 +6,8 @@ import {
   type StockSkuDTO,
   type UserRole,
 } from '../../shared/toolsContract.ts';
+import { isFirebaseAdminConfigured } from '../lib/firebaseAdmin.ts';
+import { isGeminiConfigured } from '../lib/geminiClient.ts';
 import { requireAuth, type AuthedRequest } from '../middleware/auth.ts';
 import { runTextCommandTurn } from '../services/geminiOrchestrator.ts';
 
@@ -23,13 +25,71 @@ const SERVER_ERROR_BY_LANG: Record<AppLang, string> = {
 export const apiRouter = Router();
 
 apiRouter.get('/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'voicemunim-api' });
+  res.json({
+    status: 'ok',
+    service: 'voicemunim-api',
+    keys: {
+      geminiConfigured: isGeminiConfigured(),
+      firebaseConfigured: isFirebaseAdminConfigured(),
+    },
+  });
+});
+
+apiRouter.post('/jury-command', async (req, res) => {
+  const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
+  if (!isGeminiConfigured()) {
+    return res.status(503).json({
+      ok: false,
+      error: {
+        code: 'KEY_NOT_SET',
+        message: 'GEMINI_API_KEY key not set',
+        voiceHintHinglish: 'GEMINI_API_KEY key not set',
+      },
+    });
+  }
+  try {
+    const role: UserRole = req.body?.role === 'staff' ? 'staff' : 'owner';
+    const locations = Array.isArray(req.body?.locations) ? req.body.locations.slice(0, 5) : [];
+    const contents = Array.isArray(req.body?.contents) ? req.body.contents.slice(-10) : [];
+    if (contents.length === 0) {
+      return res.status(400).json({
+        ok: false,
+        error: {
+          code: ERROR_CODES.VALIDATION_ERROR,
+          message: 'Command contents array is required',
+        },
+      });
+    }
+
+    const result = await runTextCommandTurn({ role, preferredLanguage, locations, contents });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    console.error('POST /api/jury-command error:', err);
+    res.status(500).json({
+      ok: false,
+      error: {
+        code: ERROR_CODES.VALIDATION_ERROR,
+        message: err instanceof Error ? err.message : 'Gemini command processing failed',
+        voiceHintHinglish: SERVER_ERROR_BY_LANG[preferredLanguage],
+      },
+    });
+  }
 });
 
 apiRouter.use(requireAuth);
 
 apiRouter.post('/command', async (req: AuthedRequest, res) => {
   const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
+  if (!isGeminiConfigured()) {
+    return res.status(503).json({
+      ok: false,
+      error: {
+        code: 'KEY_NOT_SET',
+        message: 'GEMINI_API_KEY key not set',
+        voiceHintHinglish: 'GEMINI_API_KEY key not set',
+      },
+    });
+  }
   try {
     const role: UserRole = req.body?.role === 'staff' ? 'staff' : 'owner';
     const locations = Array.isArray(req.body?.locations) ? req.body.locations : [];

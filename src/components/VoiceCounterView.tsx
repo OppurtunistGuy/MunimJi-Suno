@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { formatClockTime, formatFriendlyDate } from '../lib/formatters';
 import { UI_COPY, type AppLang } from '../lib/i18n';
+import { JURY_SAMPLE_PRESETS, type JuryPresetId } from '../lib/jurySandbox';
 import type { ShopBootstrapDTO } from '../shared/toolsContract';
 import { InlineAnalyticsCard, type InlineAnalyticsPayload } from './InlineAnalyticsCard';
 
@@ -60,6 +61,9 @@ interface VoiceCounterViewProps {
   onUndoLatest: () => Promise<void>;
   onOpenPinModal: () => void;
   onOpenAnalytics: () => void;
+  isJuryMode?: boolean;
+  geminiConfigured?: boolean;
+  onRunJuryPreset?: (presetId: JuryPresetId) => Promise<void>;
 }
 
 function buildWhatsappHref(text: string): string {
@@ -98,6 +102,9 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
   onUndoLatest,
   onOpenPinModal,
   onOpenAnalytics,
+  isJuryMode = false,
+  geminiConfigured = true,
+  onRunJuryPreset,
 }) => {
   const copy = UI_COPY[lang].counter;
   const [inputText, setInputText] = useState('');
@@ -214,6 +221,37 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
             </div>
           )}
 
+          {/* Missing GEMINI_API_KEY Notice (non-Jury) vs Calm Jury Mode Indicator */}
+          {!geminiConfigured && isJuryMode && (
+            <div
+              className="mt-4 flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-950"
+              role="status"
+            >
+              <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+              <div>
+                <p className="font-bold">Jury Safe Space Active (No Secrets Needed)</p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-emerald-800">
+                  Type any shop command below or click the Sample Presets to test Counter, Stock, Udhaar, Analytics &amp; Admin without any API keys.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {!geminiConfigured && !isJuryMode && (
+            <div
+              className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+              role="status"
+            >
+              <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <div>
+                <p className="font-bold">GEMINI_API_KEY key not set</p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-amber-800">
+                  Live voice and AI chat require GEMINI_API_KEY in .env or container environment.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Centered Animated Saffron Voice Mic Orb */}
           <div className="mt-4 flex flex-col items-center justify-center rounded-2xl border border-[#E5E7EB] bg-[#FAF9F6] px-4 py-6">
             <div className="relative flex h-36 w-36 items-center justify-center">
@@ -301,26 +339,55 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
               <p className="mt-0.5 max-w-xs text-xs text-slate-600">{orbSub}</p>
             </div>
 
-            {/* 3 Clickable Quick-Prompt Chips below Mic */}
-            <div className="mt-4 w-full">
-              <p className="text-center text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
-                {copy.quickPromptsTitle}
-              </p>
-              <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-                {copy.quickPrompts.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    disabled={commandBusy}
-                    onClick={() => onSendTextCommand(prompt)}
-                    className="inline-flex min-h-[38px] max-w-full items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 py-1.5 text-left text-xs font-semibold text-slate-800 shadow-2xs transition-all duration-150 active:scale-[0.98] hover:border-[#F97316] hover:bg-orange-50/50 disabled:opacity-50"
-                  >
-                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
-                    <span className="leading-snug break-words">{prompt}</span>
-                  </button>
-                ))}
+            {/* 3 Clickable Quick-Prompt Chips below Mic (or 6 Jury Sample Presets in Jury Mode) */}
+            {isJuryMode && onRunJuryPreset ? (
+              <div className="mt-4 w-full">
+                <p className="text-center text-[11px] font-bold tracking-wide text-[#F97316] uppercase">
+                  Jury Sample Presets (Works Without API Key)
+                </p>
+                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {JURY_SAMPLE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={commandBusy}
+                      onClick={() => void onRunJuryPreset(preset.id)}
+                      className="flex min-h-[42px] items-start gap-2 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-left shadow-2xs transition-all duration-150 active:scale-[0.98] hover:border-[#F97316] hover:bg-orange-50/50 disabled:opacity-50 cursor-pointer"
+                    >
+                      <ArrowRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#F97316]" />
+                      <div className="min-w-0">
+                        <span className="inline-block rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold text-[#F97316]">
+                          {preset.badge}
+                        </span>
+                        <p className="mt-0.5 text-xs font-semibold leading-snug text-slate-800 break-words">
+                          {preset.promptByLang[lang]}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="mt-4 w-full">
+                <p className="text-center text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
+                  {copy.quickPromptsTitle}
+                </p>
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                  {copy.quickPrompts.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      disabled={commandBusy}
+                      onClick={() => onSendTextCommand(prompt)}
+                      className="inline-flex min-h-[38px] max-w-full items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 py-1.5 text-left text-xs font-semibold text-slate-800 shadow-2xs transition-all duration-150 active:scale-[0.98] hover:border-[#F97316] hover:bg-orange-50/50 disabled:opacity-50"
+                    >
+                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
+                      <span className="leading-snug break-words">{prompt}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Text Input Fallback */}

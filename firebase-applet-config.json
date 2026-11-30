@@ -1,12 +1,12 @@
 {
-  "projectId": "gdg-popup-3rdwavecoffee",
-  "appId": "1:531756494925:web:9638ca44c3c04db40eac04",
-  "apiKey": "AIzaSyDRmIj9CWo1fc85Ilm3AT9Fqq2_z0JF7ag",
-  "authDomain": "gdg-popup-3rdwavecoffee.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-voicemunim-246f63ba-6562-4026-8cc4-5f0f1771a756",
-  "storageBucket": "gdg-popup-3rdwavecoffee.firebasestorage.app",
-  "messagingSenderId": "531756494925",
+  "projectId": "",
+  "appId": "",
+  "apiKey": "",
+  "authDomain": "",
+  "firestoreDatabaseId": "",
+  "storageBucket": "",
+  "messagingSenderId": "",
   "measurementId": "",
-  "oAuthClientId": "531756494925-u8b0rds89fjvues5oe1td3in27ek0202.apps.googleusercontent.com",
+  "oAuthClientId": "",
   "recaptchaSiteKey": ""
 }

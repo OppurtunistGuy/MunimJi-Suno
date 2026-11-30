@@ -19,7 +19,8 @@ import {
   type ToolName,
   type UserRole,
 } from '../../shared/toolsContract.ts';
-import { getGeminiClient, getGeminiLiveClient } from '../lib/geminiClient.ts';
+import { isFirebaseAdminConfigured } from '../lib/firebaseAdmin.ts';
+import { getGeminiClient, getGeminiLiveClient, isGeminiConfigured } from '../lib/geminiClient.ts';
 import { verifyFirebaseToken } from '../middleware/auth.ts';
 
 const FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
@@ -366,6 +367,18 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
 
     try {
       const url = new URL(req.url || '/ws/live', 'http://localhost');
+      if (!isFirebaseAdminConfigured()) {
+        clientWs.send(
+          JSON.stringify({ type: 'error', message: 'Firebase key not set (FIREBASE_PROJECT_ID)' })
+        );
+        clientWs.close(1011, 'Firebase key not set');
+        return;
+      }
+      if (!isGeminiConfigured()) {
+        clientWs.send(JSON.stringify({ type: 'error', message: 'GEMINI_API_KEY key not set' }));
+        clientWs.close(1011, 'GEMINI_API_KEY key not set');
+        return;
+      }
       const token = url.searchParams.get('token') || '';
       if (!token) {
         clientWs.send(JSON.stringify({ type: 'error', message: 'Missing auth token' }));
@@ -384,6 +397,11 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
         if (sessionInitialized || closed) return;
         sessionInitialized = true;
 
+        if (!isGeminiConfigured()) {
+          clientWs.send(JSON.stringify({ type: 'error', message: 'GEMINI_API_KEY key not set' }));
+          clientWs.close(1011, 'GEMINI_API_KEY key not set');
+          return;
+        }
         const ai = getGeminiLiveClient();
 
         let readySent = false;

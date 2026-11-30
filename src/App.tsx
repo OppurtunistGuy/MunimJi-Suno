@@ -20,6 +20,7 @@ import { CashflowView } from './components/CashflowView';
 import { ConfirmationDrawer } from './components/ConfirmationDrawer';
 import { ExcelUploadModal } from './components/ExcelUploadModal';
 import { type InlineAnalyticsKind, type InlineAnalyticsPayload } from './components/InlineAnalyticsCard';
+import { JurySandboxBanner } from './components/JurySandboxBanner';
 import { LanguagePickerModal } from './components/LanguagePickerModal';
 import { PinModal } from './components/PinModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -35,6 +36,7 @@ import { VoiceLogsView } from './components/VoiceLogsView';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   getCachedGoogleAccessToken,
+  isFirebaseConfigured,
   refreshGoogleDrivePermission,
   signInWithGoogle,
   signOutUser,
@@ -75,6 +77,31 @@ import {
   UI_COPY,
   type AppLang,
 } from './lib/i18n';
+import {
+  activateJuryInvite,
+  buildJuryReadback,
+  cancelJuryAction,
+  confirmJuryAction,
+  createJuryShopInvite,
+  dispatchJuryTool,
+  executeJuryGeminiToolCall,
+  getJuryBootstrap,
+  importJuryExcelData,
+  loadJuryAdminState,
+  resetJurySandbox,
+  runJuryFreeTextCommand,
+  runJurySamplePreset,
+  stageJuryConfirmation,
+  switchJuryRole,
+  switchJuryShop,
+  toggleJuryAdminStatus,
+  toggleJuryRoutine,
+  triggerJuryRoutinePreview,
+  updateJuryAdminPlan,
+  updateJuryPreferredLanguage,
+  verifyJuryAdminPin,
+  type JuryPresetId,
+} from './lib/jurySandbox';
 import { LiveAudioController } from './lib/liveAudio';
 import {
   ERROR_CODES,
@@ -160,6 +187,19 @@ function detectGuardrailRefusal(lines: string[]): IvrGuardrailStatus {
 export default function App() {
   const isOnline = useOnlineStatus();
   const [user, setUser] = useState<User | null>(null);
+  const [juryMode, setJuryMode] = useState<boolean>(() => {
+    const hasJuryParam =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('jury') === '1';
+    return !isFirebaseConfigured || hasJuryParam;
+  });
+  const [serverKeys, setServerKeys] = useState<{
+    geminiConfigured: boolean;
+    firebaseConfigured: boolean;
+  }>({
+    geminiConfigured: false,
+    firebaseConfigured: isFirebaseConfigured,
+  });
   const [authLoading, setAuthLoading] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
 
@@ -215,6 +255,9 @@ export default function App() {
   bootstrapRef.current = bootstrap;
   const langRef = useRef<AppLang>(lang);
   langRef.current = lang;
+  const juryModeRef = useRef(juryMode);
+  juryModeRef.current = juryMode;
+  const handleSendTextCommandRef = useRef<((text: string) => Promise<void>) | null>(null);
 
   // Live voice session IVR telemetry refs
   const ivrActiveRef = useRef(false);
@@ -397,6 +440,13 @@ export default function App() {
   );
 
   const refreshBootstrap = useCallback(async () => {
+    if (juryModeRef.current) {
+      const data = getJuryBootstrap(langRef.current);
+      setBootstrap(data);
+      setPendingConfirmation(data.pendingConfirmation);
+      setBootstrapError(null);
+      return;
+    }
     if (!user) return;
     try {
       setBootstrapError(null);
@@ -442,6 +492,18 @@ export default function App() {
   }, [user]);
 
   const loadAdminWorkspace = useCallback(async () => {
+    if (juryModeRef.current) {
+      setAdminLoading(true);
+      try {
+        const { shops, ivrLogs, invites } = await loadJuryAdminState();
+        setAdminShops(shops);
+        setAdminIvrLogs(ivrLogs);
+        setAdminInvites(invites);
+      } finally {
+        setAdminLoading(false);
+      }
+      return;
+    }
     if (!user) return;
     setAdminLoading(true);
     try {
@@ -463,11 +525,25 @@ export default function App() {
   }, [showToast, user]);
 
   useEffect(() => {
+    fetch('/api/health')
+      .then((r) => r.json())
+      .then((data) => {
+        if (data?.keys) {
+          setServerKeys({
+            geminiConfigured: Boolean(data.keys.geminiConfigured),
+            firebaseConfigured: Boolean(data.keys.firebaseConfigured),
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     const unsub = subscribeAuthState((nextUser) => {
       setUser(nextUser);
       setHasDriveToken(Boolean(getCachedGoogleAccessToken()));
       setAuthLoading(false);
-      if (!nextUser) {
+      if (!nextUser && !juryModeRef.current) {
         setBootstrap(null);
         setPendingConfirmation(null);
         setTranscripts([]);
@@ -483,10 +559,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (user) {
+    if (user || juryMode) {
       void refreshBootstrap();
     }
-  }, [user, refreshBootstrap]);
+  }, [user, juryMode, refreshBootstrap]);
 
   const flushIvrTurn = useCallback(() => {
     const role = ivrCurrentTurnRoleRef.current;
@@ -654,11 +730,84 @@ export default function App() {
   );
 
   const startLiveVoice = useCallback(async () => {
-    if (!user) return;
     if (bootstrapRef.current?.shop.adminStatus === 'paused') {
-      showToast(UI_COPY[lang].counter.pausedNoticeTitle, 'error');
+      showToast(UI_COPY[langRef.current].counter.pausedNoticeTitle, 'error');
       return;
     }
+    if (juryModeRef.current && (!serverKeys.geminiConfigured || !user)) {
+      const win = window as unknown as {
+        SpeechRecognition?: new () => {
+          lang: string;
+          interimResults: boolean;
+          maxAlternatives: number;
+          onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+          onerror: (() => void) | null;
+          onend: (() => void) | null;
+          start: () => void;
+        };
+        webkitSpeechRecognition?: new () => {
+          lang: string;
+          interimResults: boolean;
+          maxAlternatives: number;
+          onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+          onerror: (() => void) | null;
+          onend: (() => void) | null;
+          start: () => void;
+        };
+      };
+      const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+      if (SpeechRec) {
+        try {
+          const rec = new SpeechRec();
+          const bcpMap: Record<AppLang, string> = {
+            hi: 'hi-IN',
+            mr: 'mr-IN',
+            gu: 'gu-IN',
+            te: 'te-IN',
+            kn: 'kn-IN',
+            bn: 'bn-IN',
+            ta: 'ta-IN',
+            en: 'en-IN',
+          };
+          rec.lang = bcpMap[langRef.current] || 'en-IN';
+          rec.interimResults = false;
+          rec.maxAlternatives = 1;
+          setIsMicActive(true);
+          let heard = false;
+          rec.onresult = (ev) => {
+            heard = true;
+            setIsMicActive(false);
+            const spoken = ev.results?.[0]?.[0]?.transcript?.trim();
+            if (spoken) {
+              void handleSendTextCommandRef.current?.(spoken);
+            }
+          };
+          rec.onerror = () => {
+            setIsMicActive(false);
+            showToast('Use Sample Presets or type any shop command below.', 'info');
+          };
+          rec.onend = () => {
+            setIsMicActive(false);
+            if (!heard) {
+              showToast('Tap a Sample Preset or type your command below.', 'info');
+            }
+          };
+          rec.start();
+          return;
+        } catch {
+          setIsMicActive(false);
+        }
+      }
+      showToast('Click any Sample Preset or type a command below to test in Jury Safe Space.', 'info');
+      return;
+    }
+    if (!serverKeys.geminiConfigured) {
+      const msg = 'GEMINI_API_KEY key not set — live voice requires GEMINI_API_KEY.';
+      appendTranscript('system', msg);
+      showToast(msg, 'error');
+      return;
+    }
+    if (!user) return;
 
     const runId = ++liveRunIdRef.current;
     liveReadyRef.current = false;
@@ -890,10 +1039,12 @@ export default function App() {
     }
   }, [
     appendStreamingTranscript,
+    appendTranscript,
     applyServerEvents,
     flushIvrTurn,
     lang,
     resetClientIdleTimer,
+    serverKeys.geminiConfigured,
     showToast,
     stopLiveVoice,
     user,
@@ -916,10 +1067,39 @@ export default function App() {
   };
 
   const handleSendTextCommand = async (text: string) => {
-    if (!user) return;
+    if (!user && !juryModeRef.current) return;
     setCommandBusy(true);
     appendTranscript('user', text);
     try {
+      if (juryModeRef.current && !serverKeys.geminiConfigured) {
+        const res = await runJuryFreeTextCommand(text, langRef.current);
+        await refreshBootstrap();
+        const updated = getJuryBootstrap(langRef.current);
+        const analyticsCard: InlineAnalyticsPayload | undefined = res.analyticsKind
+          ? {
+              kind: res.analyticsKind,
+              analytics: updated.analyticsReport,
+              cashflow: updated.cashflowBriefing,
+            }
+          : undefined;
+        if (res.stagedConfirmation) {
+          setDuplicateWarning(null);
+          setPendingConfirmation(res.stagedConfirmation);
+          upsertConfirmationCard(res.stagedConfirmation);
+        } else {
+          appendTranscript('assistant', res.assistantReply, undefined, analyticsCard);
+        }
+        return;
+      }
+
+      if (!serverKeys.geminiConfigured) {
+        const msg =
+          'GEMINI_API_KEY key not set. Add GEMINI_API_KEY to enable live AI.';
+        appendTranscript('system', msg);
+        showToast('GEMINI_API_KEY key not set', 'error');
+        return;
+      }
+
       const history = transcripts
         .filter((t) => t.role === 'user' || t.role === 'assistant')
         .slice(-6)
@@ -939,15 +1119,33 @@ export default function App() {
         const curr = bootstrapRef.current;
         const currRole: UserRole = curr?.user.activeRole || 'owner';
         const currShopId = curr?.shop.id || 'shop_gupta';
-        const res = await authedFetch('/api/command', {
-          method: 'POST',
-          body: JSON.stringify({
-            role: currRole,
-            locations: curr?.locations || [],
-            preferredLanguage: langRef.current,
-            contents,
-          }),
-        });
+        let res: Record<string, any>;
+        if (juryModeRef.current && !user) {
+          const rawRes = await fetch('/api/jury-command', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              role: currRole,
+              locations: curr?.locations || [],
+              preferredLanguage: langRef.current,
+              contents,
+            }),
+          });
+          res = await rawRes.json().catch(() => ({}));
+          if (!rawRes.ok) {
+            throw new Error(res?.error?.message || 'GEMINI_API_KEY key not set');
+          }
+        } else {
+          res = await authedFetch('/api/command', {
+            method: 'POST',
+            body: JSON.stringify({
+              role: currRole,
+              locations: curr?.locations || [],
+              preferredLanguage: langRef.current,
+              contents,
+            }),
+          });
+        }
 
         if (res.status === 'done') {
           finalReply = res.reply || '';
@@ -971,24 +1169,31 @@ export default function App() {
           });
         }
 
-        const execCtx: ClientExecContext = {
-          shopId: currShopId,
-          uid: user.uid,
-          role: currRole,
-          lang: langRef.current,
-          source: 'voice',
-        };
         const queuedEvents: Array<{ type: string; payload: unknown }> = [];
         const responseParts: Array<Record<string, unknown>> = [];
 
         for (const call of calls) {
           inlineKind = inferAnalyticsKindFromTool(call.name, inlineKind);
-          const toolOut = await executeGeminiToolCallOnClient(
-            execCtx,
-            call.name,
-            call.args || {},
-            (ev) => queuedEvents.push(ev)
-          );
+          const toolOut =
+            juryModeRef.current && !user
+              ? await executeJuryGeminiToolCall(
+                  call.name,
+                  call.args || {},
+                  langRef.current,
+                  (ev) => queuedEvents.push(ev)
+                )
+              : await executeGeminiToolCallOnClient(
+                  {
+                    shopId: currShopId,
+                    uid: user!.uid,
+                    role: currRole,
+                    lang: langRef.current,
+                    source: 'voice',
+                  },
+                  call.name,
+                  call.args || {},
+                  (ev) => queuedEvents.push(ev)
+                );
           responseParts.push({
             functionResponse: {
               id: call.id,
@@ -1017,7 +1222,67 @@ export default function App() {
         appendTranscript('assistant', finalReply, undefined, analyticsCard);
       }
     } catch (err) {
+      if (juryModeRef.current && !user) {
+        try {
+          const fallback = await runJuryFreeTextCommand(text, langRef.current);
+          await refreshBootstrap();
+          const updated = getJuryBootstrap(langRef.current);
+          const analyticsCard: InlineAnalyticsPayload | undefined = fallback.analyticsKind
+            ? {
+                kind: fallback.analyticsKind,
+                analytics: updated.analyticsReport,
+                cashflow: updated.cashflowBriefing,
+              }
+            : undefined;
+          if (fallback.stagedConfirmation) {
+            setDuplicateWarning(null);
+            setPendingConfirmation(fallback.stagedConfirmation);
+            upsertConfirmationCard(fallback.stagedConfirmation);
+          } else {
+            appendTranscript('assistant', fallback.assistantReply, undefined, analyticsCard);
+          }
+          return;
+        } catch {
+          // fall through to standard toast
+        }
+      }
       const msg = err instanceof Error ? err.message : 'Command failed';
+      appendTranscript('system', msg);
+      showToast(msg, 'error');
+    } finally {
+      setCommandBusy(false);
+    }
+  };
+  handleSendTextCommandRef.current = handleSendTextCommand;
+
+  const handleRunJuryPreset = async (presetId: JuryPresetId) => {
+    setCommandBusy(true);
+    try {
+      const res = await runJurySamplePreset(presetId, langRef.current);
+      appendTranscript('user', res.userPrompt);
+      await refreshBootstrap();
+      const updated = getJuryBootstrap(langRef.current);
+      const analyticsCard: InlineAnalyticsPayload | undefined = res.analyticsKind
+        ? {
+            kind: res.analyticsKind,
+            analytics: updated.analyticsReport,
+            cashflow: updated.cashflowBriefing,
+          }
+        : undefined;
+      if (res.stagedConfirmation) {
+        setDuplicateWarning(null);
+        setPendingConfirmation(res.stagedConfirmation);
+        upsertConfirmationCard(res.stagedConfirmation);
+      } else {
+        appendTranscript('assistant', res.assistantReply, undefined, analyticsCard);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof ClientGuardrailError
+          ? err.toolError.voiceHintHinglish || err.message
+          : err instanceof Error
+          ? err.message
+          : 'Preset execution failed';
       appendTranscript('system', msg);
       showToast(msg, 'error');
     } finally {
@@ -1026,15 +1291,33 @@ export default function App() {
   };
 
   const handleStageConfirmation = async (toolName: string, args: Record<string, unknown>) => {
-    if (!user) return;
+    if (!user && !juryModeRef.current) return;
     try {
       setDuplicateWarning(null);
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       const currLang = langRef.current;
+      if (juryModeRef.current) {
+        enforceRbac(currRole, toolName, currLang);
+        const { normalizedArgs, summaryHinglish, spokenReadback } = await buildJuryReadback(
+          toolName as ToolName,
+          args,
+          currLang
+        );
+        const staged = await stageJuryConfirmation(
+          toolName as ToolName,
+          normalizedArgs,
+          summaryHinglish,
+          spokenReadback,
+          currLang
+        );
+        setPendingConfirmation(staged);
+        upsertConfirmationCard(staged);
+        return;
+      }
       const execCtx: ClientExecContext = {
         shopId: currShopId,
-        uid: user.uid,
+        uid: user!.uid,
         role: currRole,
         lang: currLang,
         source: 'ui',
@@ -1066,20 +1349,25 @@ export default function App() {
   };
 
   const handleConfirmPending = async (id: string, forceDuplicate = false) => {
-    if (!user) return;
+    if (!user && !juryModeRef.current) return;
     setConfirmationBusy(true);
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       const currLang = langRef.current;
-      const execCtx: ClientExecContext = {
-        shopId: currShopId,
-        uid: user.uid,
-        role: currRole,
-        lang: currLang,
-        source: 'ui',
-      };
-      const out = await confirmClientAction(execCtx, id, forceDuplicate);
+      const out = juryModeRef.current
+        ? await confirmJuryAction(id, forceDuplicate, currLang)
+        : await confirmClientAction(
+            {
+              shopId: currShopId,
+              uid: user!.uid,
+              role: currRole,
+              lang: currLang,
+              source: 'ui',
+            },
+            id,
+            forceDuplicate
+          );
       const res = (out.result || {}) as Record<string, unknown>;
       const txId =
         typeof res.txId === 'string'
@@ -1128,15 +1416,19 @@ export default function App() {
   };
 
   const handleCancelPending = async (id: string) => {
-    if (!user) return;
+    if (!user && !juryModeRef.current) return;
     setConfirmationBusy(true);
     try {
-      const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
-      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
-      await cancelClientAction(
-        { shopId: currShopId, uid: user.uid, role: currRole, lang: langRef.current, source: 'ui' },
-        id
-      );
+      if (juryModeRef.current) {
+        await cancelJuryAction(id);
+      } else {
+        const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+        const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+        await cancelClientAction(
+          { shopId: currShopId, uid: user!.uid, role: currRole, lang: langRef.current, source: 'ui' },
+          id
+        );
+      }
       setPendingConfirmation(null);
       setDuplicateWarning(null);
       updateActionCardByConfirmation(id, { status: 'cancelled' });
@@ -1158,9 +1450,13 @@ export default function App() {
   }, [updateActionCardByConfirmation]);
 
   const handleSwitchRole = async (targetRole: UserRole, pin: string) => {
-    if (!user) return;
+    if (!user && !juryModeRef.current) return;
     const currLang = langRef.current;
-    await switchRoleInFirestore(user.uid, targetRole, pin, currLang);
+    if (juryModeRef.current) {
+      await switchJuryRole(targetRole, pin, currLang);
+    } else {
+      await switchRoleInFirestore(user!.uid, targetRole, pin, currLang);
+    }
     showToast(
       targetRole === 'owner'
         ? UI_COPY[currLang].app.roleSwitchedOwner
@@ -1177,16 +1473,20 @@ export default function App() {
   };
 
   const handleUndoTx = async (txId: string) => {
-    if (!user) return;
+    if (!user && !juryModeRef.current) return;
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       const currLang = langRef.current;
-      await dispatchClientTool(
-        { shopId: currShopId, uid: user.uid, role: currRole, lang: currLang, source: 'undo' },
-        'undo_last_action',
-        { targetTxId: txId }
-      );
+      if (juryModeRef.current) {
+        await dispatchJuryTool('undo_last_action', { targetTxId: txId }, currLang);
+      } else {
+        await dispatchClientTool(
+          { shopId: currShopId, uid: user!.uid, role: currRole, lang: currLang, source: 'undo' },
+          'undo_last_action',
+          { targetTxId: txId }
+        );
+      }
       setTranscripts((prev) =>
         prev.map((item) =>
           item.actionCard?.txId === txId
@@ -1209,12 +1509,14 @@ export default function App() {
   };
 
   const handleImportExcel = async (payload: ExcelImportInput) => {
-    if (!user) {
+    if (!user && !juryModeRef.current) {
       throw new Error('Sign in required');
     }
     const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
     const currLang = langRef.current;
-    const result = await importExcelDataToFirestore(user.uid, currShopId, payload, currLang);
+    const result = juryModeRef.current
+      ? await importJuryExcelData(payload, currLang)
+      : await importExcelDataToFirestore(user!.uid, currShopId, payload, currLang);
     showToast(result.summaryText, 'success');
     appendTranscript('assistant', result.summaryText, {
       toolName: 'excel_import',
@@ -1228,16 +1530,20 @@ export default function App() {
   };
 
   const handleSimulateWhatsappUndo = async () => {
-    if (!user) return;
+    if (!user && !juryModeRef.current) return;
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       const currLang = langRef.current;
-      await dispatchClientTool(
-        { shopId: currShopId, uid: user.uid, role: currRole, lang: currLang, source: 'whatsapp' },
-        'undo_last_action',
-        { targetTxId: null }
-      );
+      if (juryModeRef.current) {
+        await dispatchJuryTool('undo_last_action', { targetTxId: null }, currLang);
+      } else {
+        await dispatchClientTool(
+          { shopId: currShopId, uid: user!.uid, role: currRole, lang: currLang, source: 'whatsapp' },
+          'undo_last_action',
+          { targetTxId: null }
+        );
+      }
       showToast(UI_COPY[currLang].app.whatsappUndoProcessed, 'success');
       await refreshBootstrap();
     } catch (err) {
@@ -1252,10 +1558,14 @@ export default function App() {
   };
 
   const handleToggleRoutine = async (slot: 'morning' | 'evening', enabled: boolean) => {
-    if (!user) return;
+    if (!user && !juryModeRef.current) return;
     try {
-      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
-      await toggleRoutineInFirestore(user.uid, currShopId, slot, enabled);
+      if (juryModeRef.current) {
+        await toggleJuryRoutine(slot, enabled);
+      } else {
+        const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+        await toggleRoutineInFirestore(user!.uid, currShopId, slot, enabled);
+      }
       await refreshBootstrap();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to update routine', 'error');
@@ -1263,15 +1573,17 @@ export default function App() {
   };
 
   const handleTriggerRoutine = async (slot: 'morning' | 'evening') => {
-    if (!user) return;
+    if (!user && !juryModeRef.current) return;
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       const currLang = langRef.current;
-      const message = await triggerRoutinePreviewInFirestore(
-        { shopId: currShopId, uid: user.uid, role: currRole, lang: currLang, source: 'ui' },
-        slot
-      );
+      const message = juryModeRef.current
+        ? await triggerJuryRoutinePreview(slot, currLang)
+        : await triggerRoutinePreviewInFirestore(
+            { shopId: currShopId, uid: user!.uid, role: currRole, lang: currLang, source: 'ui' },
+            slot
+          );
       showToast(message || UI_COPY[currLang].app.briefingLogged, 'success');
       await refreshBootstrap();
     } catch (err) {
@@ -1302,7 +1614,10 @@ export default function App() {
     if (isMicActive) {
       await stopLiveVoice();
     }
-    if (user && shopId) {
+    if (juryModeRef.current && shopId) {
+      await updateJuryPreferredLanguage(shopId, nextLang);
+      await refreshBootstrap();
+    } else if (user && shopId) {
       setBootstrap((prev) =>
         prev
           ? {
@@ -1323,7 +1638,59 @@ export default function App() {
     );
   };
 
+  const handleEnterJuryMode = () => {
+    juryModeRef.current = true;
+    setJuryMode(true);
+    setBootstrapError(null);
+    setTranscripts([]);
+    setPendingConfirmation(null);
+    setDuplicateWarning(null);
+    setActiveTab('counter');
+    const data = getJuryBootstrap(langRef.current);
+    setBootstrap(data);
+    setPendingConfirmation(data.pendingConfirmation);
+    if (data.shop.preferredLanguage && isValidAppLang(data.shop.preferredLanguage)) {
+      langRef.current = data.shop.preferredLanguage;
+      setLang(data.shop.preferredLanguage);
+    }
+    showToast('Event Jury Test Window active — full predefined dataset loaded.', 'success');
+  };
+
+  const handleExitJuryMode = async () => {
+    if (isMicActive) {
+      await stopLiveVoice();
+    }
+    juryModeRef.current = false;
+    setJuryMode(false);
+    setAdminUnlocked(false);
+    setAdminPinModalOpen(false);
+    setShopLoginOpen(false);
+    setBootstrap(null);
+    setPendingConfirmation(null);
+    setTranscripts([]);
+  };
+
+  const handleResetJuryDemo = async () => {
+    if (isMicActive) {
+      await stopLiveVoice();
+    }
+    resetJurySandbox();
+    setTranscripts([]);
+    setPendingConfirmation(null);
+    setDuplicateWarning(null);
+    setActiveTab('counter');
+    await refreshBootstrap();
+    if (adminUnlocked) {
+      await loadAdminWorkspace();
+    }
+    showToast('Jury demo dataset reset cleanly.', 'success');
+  };
+
   const handleGoogleSignIn = async () => {
+    if (!isFirebaseConfigured) {
+      showToast('Firebase key not set (VITE_FIREBASE_API_KEY / VITE_FIREBASE_PROJECT_ID)', 'error');
+      return;
+    }
     setSigningIn(true);
     try {
       const { googleAccessToken } = await signInWithGoogle();
@@ -1442,7 +1809,7 @@ export default function App() {
     );
   }
 
-  if (!user) {
+  if (!user && !juryMode) {
     return (
       <div className="min-h-screen bg-[#FAF9F6]">
         <header className="border-b border-slate-800 bg-[#0F172A] text-white">
@@ -1486,11 +1853,47 @@ export default function App() {
                 <li>• {copy.app.authBullet3}</li>
               </ul>
 
+              {/* Prominent No-Login Event Jury Test Window CTA */}
+              <div className="mt-6 rounded-2xl border border-orange-200 bg-orange-50/75 p-4">
+                <button
+                  type="button"
+                  onClick={handleEnterJuryMode}
+                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#F97316] px-4 text-sm font-extrabold text-white shadow-sm transition-transform active:scale-[0.98] hover:bg-orange-600 cursor-pointer"
+                >
+                  <span>Open Event Jury Test Window (No Login)</span>
+                </button>
+                <p className="mt-2 text-center text-[11px] leading-relaxed text-slate-600">
+                  Predefined kirana dataset covering Counter presets, Stock, Udhaar, Analytics, Excel Import, 8 Languages &amp; Admin (PIN: <span className="font-mono font-bold text-slate-800">1234</span>) — no keys required.
+                </p>
+              </div>
+
+              {!isFirebaseConfigured && (
+                <div
+                  className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+                  role="status"
+                >
+                  <p className="font-bold">Firebase key not set</p>
+                  <p className="mt-0.5 text-[11px] text-amber-800">
+                    Google Sign-In requires <span className="font-mono">VITE_FIREBASE_*</span> &amp;{' '}
+                    <span className="font-mono">FIREBASE_PROJECT_ID</span>. Use the Jury Test Window above without keys.
+                  </p>
+                </div>
+              )}
+
+              {!serverKeys.geminiConfigured && (
+                <div
+                  className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-[11px] text-slate-700"
+                  role="status"
+                >
+                  <span className="font-bold">GEMINI_API_KEY key not set:</span> live Gemini voice/AI shows key status; Jury Sample Presets run locally.
+                </div>
+              )}
+
               <button
                 type="button"
-                disabled={signingIn}
+                disabled={signingIn || !isFirebaseConfigured}
                 onClick={handleGoogleSignIn}
-                className="mt-6 flex min-h-[46px] w-full items-center justify-center gap-3 rounded-xl border border-[#E5E7EB] bg-white px-4 text-sm font-semibold text-slate-800 shadow-xs transition-transform active:scale-[0.98] hover:bg-slate-50 disabled:opacity-50"
+                className="mt-4 flex min-h-[46px] w-full items-center justify-center gap-3 rounded-xl border border-[#E5E7EB] bg-white px-4 text-sm font-semibold text-slate-800 shadow-xs transition-transform active:scale-[0.98] hover:bg-slate-50 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
               >
                 <svg className="h-5 w-5" viewBox="0 0 48 48" aria-hidden="true">
                   <path
@@ -1510,7 +1913,13 @@ export default function App() {
                     d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
                   />
                 </svg>
-                <span>{signingIn ? copy.app.signingIn : copy.app.signInGoogle}</span>
+                <span>
+                  {!isFirebaseConfigured
+                    ? 'Google Sign-In (Firebase key not set)'
+                    : signingIn
+                    ? copy.app.signingIn
+                    : copy.app.signInGoogle}
+                </span>
               </button>
             </main>
           </div>
@@ -1527,8 +1936,12 @@ export default function App() {
   }
 
   const handleVerifyAdminPin = async (pin: string) => {
-    if (!user) return;
-    await verifyAdminPinInFirestore(user.uid, pin);
+    if (!user && !juryMode) return;
+    if (juryMode) {
+      await verifyJuryAdminPin(pin);
+    } else {
+      await verifyAdminPinInFirestore(user!.uid, pin);
+    }
     if (isMicActive) {
       await stopLiveVoice();
     }
@@ -1543,9 +1956,13 @@ export default function App() {
   };
 
   const handleAdminChangePlan = async (tenantId: string, planTier: AdminPlanTier) => {
-    if (!user) return;
+    if (!user && !juryMode) return;
     try {
-      await updateAdminShopPlan(user.uid, tenantId, planTier);
+      if (juryMode) {
+        await updateJuryAdminPlan(tenantId, planTier);
+      } else {
+        await updateAdminShopPlan(user!.uid, tenantId, planTier);
+      }
       showToast('Shop subscription plan updated.', 'success');
       await loadAdminWorkspace();
       await refreshBootstrap();
@@ -1555,9 +1972,13 @@ export default function App() {
   };
 
   const handleAdminToggleStatus = async (tenantId: string, nextStatus: AdminShopStatus) => {
-    if (!user) return;
+    if (!user && !juryMode) return;
     try {
-      await toggleAdminShopStatus(user.uid, tenantId, nextStatus);
+      if (juryMode) {
+        await toggleJuryAdminStatus(tenantId, nextStatus);
+      } else {
+        await toggleAdminShopStatus(user!.uid, tenantId, nextStatus);
+      }
       showToast(
         `Shop status updated to ${nextStatus === 'active' ? 'Active' : 'Paused'}.`,
         nextStatus === 'active' ? 'success' : 'info'
@@ -1574,20 +1995,24 @@ export default function App() {
     ownerContact: string;
     planTier: AdminPlanTier;
   }): Promise<ShopInviteDTO> => {
-    if (!user) throw new Error('Sign in required');
-    const invite = await createShopInvite(user.uid, input);
+    if (!user && !juryMode) throw new Error('Sign in required');
+    const invite = juryMode
+      ? await createJuryShopInvite(input)
+      : await createShopInvite(user!.uid, input);
     await loadAdminWorkspace();
     showToast(`Invite ${invite.inviteCode} created for ${invite.shopName}.`, 'success');
     return invite;
   };
 
   const handleActivateInvite = async (input: { inviteCode: string; ownerContact: string }) => {
-    if (!user) return;
+    if (!user && !juryMode) return;
     if (isMicActive) {
       await stopLiveVoice();
     }
     const currLang = langRef.current;
-    const res = await activateShopWithInvite(user.uid, input, currLang);
+    const res = juryMode
+      ? await activateJuryInvite(input, currLang)
+      : await activateShopWithInvite(user!.uid, input, currLang);
     setTranscripts([]);
     setPendingConfirmation(null);
     setDuplicateWarning(null);
@@ -1598,11 +2023,15 @@ export default function App() {
   };
 
   const handleSwitchShop = async (shopId: string) => {
-    if (!user) return;
+    if (!user && !juryMode) return;
     if (isMicActive) {
       await stopLiveVoice();
     }
-    await switchActiveShop(user.uid, shopId);
+    if (juryMode) {
+      await switchJuryShop(shopId);
+    } else {
+      await switchActiveShop(user!.uid, shopId);
+    }
     setTranscripts([]);
     setPendingConfirmation(null);
     setDuplicateWarning(null);
@@ -1610,6 +2039,14 @@ export default function App() {
     setActiveTab('counter');
     await refreshBootstrap();
     showToast(UI_COPY[langRef.current].app.shopSwitched, 'success');
+  };
+
+  const handleSignOutOrExit = () => {
+    if (juryMode) {
+      void handleExitJuryMode();
+    } else {
+      void signOutUser();
+    }
   };
 
   if (adminUnlocked) {
@@ -1637,7 +2074,7 @@ export default function App() {
         onActivateInvite={handleActivateInvite}
         onSwitchShop={handleSwitchShop}
         onBackToShop={() => setShopLoginOpen(false)}
-        onSignOut={() => void signOutUser()}
+        onSignOut={handleSignOutOrExit}
       />
     );
   }
@@ -1733,11 +2170,11 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => void signOutUser()}
+            onClick={handleSignOutOrExit}
             className="flex min-h-[40px] w-full items-center gap-2 rounded-xl px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
           >
             <LogOut className="h-4 w-4" />
-            <span>{copy.header.signOut}</span>
+            <span>{juryMode ? 'Exit Jury Mode' : copy.header.signOut}</span>
           </button>
         </div>
       </aside>
@@ -1836,6 +2273,22 @@ export default function App() {
 
       {/* Main Workspace */}
       <main className="mx-auto max-w-6xl px-3.5 py-4 pb-24 sm:px-4 sm:py-5 lg:ml-60 lg:px-8 lg:py-6 lg:pb-10">
+        {juryMode && (
+          <JurySandboxBanner
+            geminiConfigured={serverKeys.geminiConfigured}
+            onJumpTab={(t) => setActiveTab(t)}
+            onOpenExcel={() => setExcelModalOpen(true)}
+            onOpenLanguages={() => {
+              setLanguagePickerFirstLaunch(false);
+              setLanguagePickerOpen(true);
+            }}
+            onOpenShopSwitch={() => setShopLoginOpen(true)}
+            onOpenAdmin={() => setAdminPinModalOpen(true)}
+            onResetDemo={() => void handleResetJuryDemo()}
+            onExitJury={() => void handleExitJuryMode()}
+          />
+        )}
+
         {bootstrapError && (
           <div className="mb-5 flex items-center justify-between gap-2 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-[#DC2626]">
             <span>{bootstrapError}</span>
@@ -1877,6 +2330,9 @@ export default function App() {
                 onUndoLatest={handleUndoLatest}
                 onOpenPinModal={() => setPinModalOpen(true)}
                 onOpenAnalytics={() => setActiveTab('analytics')}
+                isJuryMode={juryMode}
+                geminiConfigured={serverKeys.geminiConfigured}
+                onRunJuryPreset={handleRunJuryPreset}
               />
             )}
 
@@ -1968,6 +2424,7 @@ export default function App() {
       <ExcelUploadModal
         open={excelModalOpen}
         lang={lang}
+        isJuryMode={juryMode}
         onClose={() => setExcelModalOpen(false)}
         onImport={handleImportExcel}
       />
@@ -1989,11 +2446,13 @@ export default function App() {
         onOpenPinModal={() => setPinModalOpen(true)}
         onOpenAdminPin={() => setAdminPinModalOpen(true)}
         onOpenShopLogin={() => setShopLoginOpen(true)}
-        onSignOut={() => void signOutUser()}
+        onSignOut={handleSignOutOrExit}
         onRefreshGoogleToken={handleRefreshGoogleToken}
         onCreateGoogleSheet={handleCreateGoogleSheet}
         onConnectExistingSheet={handleConnectExistingSheet}
         onSyncUnsyncedRows={handleSyncUnsyncedRows}
+        isJuryMode={juryMode}
+        firebaseConfigured={isFirebaseConfigured && serverKeys.firebaseConfigured}
       />
 
       {/* Native-Script Language Picker Modal */}
