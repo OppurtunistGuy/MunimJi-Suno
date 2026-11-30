@@ -168,9 +168,8 @@ export class LiveAudioController {
   private mediaStream: MediaStream | null = null;
   private processor: ScriptProcessorNode | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private silentSink: GainNode | null = null;
   private mixDest: MediaStreamAudioDestinationNode | null = null;
-  private micMixSource: MediaStreamAudioSourceNode | null = null;
-  private micMixGain: GainNode | null = null;
   private mediaRecorder: MediaRecorder | null = null;
   private recordedChunks: Blob[] = [];
   private recorderMimeType = '';
@@ -210,18 +209,29 @@ export class LiveAudioController {
     if (!this.mixDest) {
       this.mixDest = this.outputCtx.createMediaStreamDestination();
     }
-    if (this.mediaStream && !this.micMixSource) {
-      try {
-        this.micMixSource = this.outputCtx.createMediaStreamSource(this.mediaStream);
-        this.micMixGain = this.outputCtx.createGain();
-        this.micMixGain.gain.value = 1.0;
-        // Connect ONLY to mixDest (never outputCtx.destination) to prevent acoustic echo
-        this.micMixSource.connect(this.micMixGain);
-        this.micMixGain.connect(this.mixDest);
-      } catch {
-        this.micMixSource = null;
-        this.micMixGain = null;
-      }
+  }
+
+  private forwardMicToMixDest(pcm16k: Float32Array): void {
+    if (
+      !this.mediaRecorder ||
+      this.mediaRecorder.state !== 'recording' ||
+      !this.outputCtx ||
+      this.outputCtx.state !== 'running' ||
+      !this.mixDest ||
+      pcm16k.length === 0
+    ) {
+      return;
+    }
+    try {
+      const buf = this.outputCtx.createBuffer(1, pcm16k.length, 16000);
+      buf.copyToChannel(pcm16k as Float32Array<ArrayBuffer>, 0);
+      const src = this.outputCtx.createBufferSource();
+      src.buffer = buf;
+      // Connected ONLY to mixDest (never outputCtx.destination) to prevent acoustic echo
+      src.connect(this.mixDest);
+      src.start();
+    } catch {
+      // ignore mix forwarding error
     }
   }
 
@@ -301,14 +311,6 @@ export class LiveAudioController {
   }
 
   private teardownMixNodes(): void {
-    try {
-      this.micMixSource?.disconnect();
-      this.micMixGain?.disconnect();
-    } catch {
-      // ignore disconnect errors
-    }
-    this.micMixSource = null;
-    this.micMixGain = null;
     this.mixDest = null;
   }
 
@@ -329,6 +331,7 @@ export class LiveAudioController {
     try {
       this.processor?.disconnect();
       this.sourceNode?.disconnect();
+      this.silentSink?.disconnect();
     } catch {
       // ignore disconnect errors
     }
@@ -336,6 +339,7 @@ export class LiveAudioController {
     this.mediaStream = null;
     this.processor = null;
     this.sourceNode = null;
+    this.silentSink = null;
 
     const inCtx = this.inputCtx;
     const outCtx = this.outputCtx;
@@ -404,15 +408,25 @@ export class LiveAudioController {
 
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          sampleRate: 16000,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      } catch (constraintErr) {
+        // Fallback for devices/browsers rejecting audio constraint dictionaries
+        if (
+          constraintErr instanceof DOMException &&
+          (constraintErr.name === 'OverconstrainedError' || constraintErr.name === 'ConstraintNotSatisfiedError')
+        ) {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } else {
+          throw constraintErr;
+        }
+      }
     } catch (err) {
       await inputCtx.close().catch(() => {});
       await outputCtx.close().catch(() => {});
@@ -436,13 +450,17 @@ export class LiveAudioController {
 
     const sourceNode = inputCtx.createMediaStreamSource(stream);
     const processor = inputCtx.createScriptProcessor(1024, 1, 1);
+    const silentSink = inputCtx.createGain();
+    silentSink.gain.value = 0;
     this.sourceNode = sourceNode;
     this.processor = processor;
+    this.silentSink = silentSink;
 
     processor.onaudioprocess = (event) => {
       if (!this.capturing || !this.frameHandler) return;
       const rawChannel = event.inputBuffer.getChannelData(0);
       const pcmChannel = downsampleTo16k(rawChannel, inputCtx.sampleRate);
+      this.forwardMicToMixDest(pcmChannel);
 
       let sum = 0;
       for (let i = 0; i < pcmChannel.length; i++) {
@@ -465,7 +483,8 @@ export class LiveAudioController {
     };
 
     sourceNode.connect(processor);
-    processor.connect(inputCtx.destination);
+    processor.connect(silentSink);
+    silentSink.connect(inputCtx.destination);
     return true;
   }
 

@@ -525,17 +525,28 @@ export default function App() {
   }, [showToast, user]);
 
   useEffect(() => {
-    fetch('/api/health')
-      .then((r) => r.json())
-      .then((data) => {
-        if (data?.keys) {
+    let cancelled = false;
+    const probeHealth = async (attempt = 0) => {
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (!cancelled && data?.keys) {
           setServerKeys({
             geminiConfigured: Boolean(data.keys.geminiConfigured),
             firebaseConfigured: Boolean(data.keys.firebaseConfigured),
           });
         }
-      })
-      .catch(() => {});
+      } catch {
+        if (!cancelled && attempt < 3) {
+          window.setTimeout(() => void probeHealth(attempt + 1), 1500);
+        }
+      }
+    };
+    void probeHealth();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -661,13 +672,16 @@ export default function App() {
     }
   }, [appendTranscript, flushIvrTurn, user]);
 
+  const stopLiveVoiceRef = useRef(stopLiveVoice);
+  stopLiveVoiceRef.current = stopLiveVoice;
+
   useEffect(() => {
     return () => {
-      void stopLiveVoice();
+      void stopLiveVoiceRef.current();
       void audioRef.current?.stopAll();
       audioRef.current = null;
     };
-  }, [stopLiveVoice]);
+  }, []);
 
   const resetClientIdleTimer = useCallback(() => {
     if (clientIdleTimerRef.current) {
@@ -750,7 +764,25 @@ export default function App() {
       showToast(UI_COPY[langRef.current].counter.pausedNoticeTitle, 'error');
       return;
     }
-    if (!serverKeys.geminiConfigured) {
+    let geminiReady = serverKeys.geminiConfigured;
+    if (!geminiReady) {
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.keys) {
+            geminiReady = Boolean(data.keys.geminiConfigured);
+            setServerKeys({
+              geminiConfigured: geminiReady,
+              firebaseConfigured: Boolean(data.keys.firebaseConfigured),
+            });
+          }
+        }
+      } catch {
+        // fall through to offline/Jury SpeechRecognition fallback
+      }
+    }
+    if (!geminiReady) {
       if (juryModeRef.current) {
         const win = window as unknown as {
           SpeechRecognition?: new () => {
@@ -1035,8 +1067,12 @@ export default function App() {
           }
         };
 
-        ws.onclose = () => {
+        ws.onclose = (ev) => {
           if (runId === liveRunIdRef.current) {
+            if (ev.code !== 1000 && ev.code !== 1005) {
+              const reasonMsg = ev.reason || `Live voice disconnected (${ev.code})`;
+              showToast(reasonMsg, 'error');
+            }
             void stopLiveVoice();
           }
         };
@@ -1068,7 +1104,19 @@ export default function App() {
       }
     } catch (err) {
       if (runId === liveRunIdRef.current) {
-        showToast(err instanceof Error ? err.message : 'Microphone permission denied', 'error');
+        let friendlyMsg = err instanceof Error ? err.message : 'Microphone permission denied';
+        if (err instanceof DOMException) {
+          if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+            friendlyMsg =
+              'Microphone access blocked by browser or iframe. Allow microphone permission in your browser site settings (or open the app directly in a new tab) and retry.';
+          } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+            friendlyMsg = 'No microphone detected on this device.';
+          } else if (err.name === 'NotReadableError') {
+            friendlyMsg = 'Microphone is busy in another app or tab. Close other mic apps and retry.';
+          }
+        }
+        appendTranscript('system', friendlyMsg);
+        showToast(friendlyMsg, 'error');
         await stopLiveVoice();
       }
     }
