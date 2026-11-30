@@ -88,6 +88,7 @@ import {
   getJuryBootstrap,
   importJuryExcelData,
   loadJuryAdminState,
+  recordJuryLiveIvrSession,
   resetJurySandbox,
   runJuryFreeTextCommand,
   runJurySamplePreset,
@@ -99,7 +100,6 @@ import {
   triggerJuryRoutinePreview,
   updateJuryAdminPlan,
   updateJuryPreferredLanguage,
-  verifyJuryAdminPin,
   type JuryPresetId,
 } from './lib/jurySandbox';
 import { LiveAudioController } from './lib/liveAudio';
@@ -616,7 +616,7 @@ export default function App() {
       appendTranscript('system', reason);
     }
 
-    if (wasSessionActive && user) {
+    if (wasSessionActive && (user || juryModeRef.current)) {
       flushIvrTurn();
       const durationSeconds = Math.max(1, Math.round((Date.now() - ivrStartMsRef.current) / 1000));
       const lines = [...ivrLinesRef.current];
@@ -627,20 +627,36 @@ export default function App() {
       const guardrailStatus = detectGuardrailRefusal(lines);
 
       if (lines.length > 0 || toolsTriggered.length > 0 || recordedAudioUrl || durationSeconds >= 2) {
-        void recordLiveIvrSession(user.uid, {
-          tenantShopId: currShop?.shop.id || 'shop_gupta',
-          shopName: currShop?.shop.name || 'Gupta Kirana & General Store',
-          actorRole,
-          language,
-          durationSeconds,
-          toolsTriggered,
-          guardrailStatus,
-          transcriptLines: lines,
-          audioDataUrl: recordedAudioUrl,
-          totalReceiptsCount: currShop?.receiptLogs.length || 0,
-        }).catch((err) => {
-          console.error('Failed to persist live IVR session:', err);
-        });
+        if (juryModeRef.current && !user) {
+          void recordJuryLiveIvrSession({
+            tenantShopId: currShop?.shop.id || 'shop_gupta',
+            shopName: currShop?.shop.name || 'Gupta Kirana & General Store',
+            actorRole,
+            language,
+            durationSeconds,
+            toolsTriggered,
+            guardrailStatus,
+            transcriptLines: lines,
+            audioDataUrl: recordedAudioUrl,
+          }).catch((err) => {
+            console.error('Failed to persist Jury live IVR session:', err);
+          });
+        } else if (user) {
+          void recordLiveIvrSession(user.uid, {
+            tenantShopId: currShop?.shop.id || 'shop_gupta',
+            shopName: currShop?.shop.name || 'Gupta Kirana & General Store',
+            actorRole,
+            language,
+            durationSeconds,
+            toolsTriggered,
+            guardrailStatus,
+            transcriptLines: lines,
+            audioDataUrl: recordedAudioUrl,
+            totalReceiptsCount: currShop?.receiptLogs.length || 0,
+          }).catch((err) => {
+            console.error('Failed to persist live IVR session:', err);
+          });
+        }
       }
     }
   }, [appendTranscript, flushIvrTurn, user]);
@@ -734,80 +750,80 @@ export default function App() {
       showToast(UI_COPY[langRef.current].counter.pausedNoticeTitle, 'error');
       return;
     }
-    if (juryModeRef.current && (!serverKeys.geminiConfigured || !user)) {
-      const win = window as unknown as {
-        SpeechRecognition?: new () => {
-          lang: string;
-          interimResults: boolean;
-          maxAlternatives: number;
-          onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-          onerror: (() => void) | null;
-          onend: (() => void) | null;
-          start: () => void;
-        };
-        webkitSpeechRecognition?: new () => {
-          lang: string;
-          interimResults: boolean;
-          maxAlternatives: number;
-          onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-          onerror: (() => void) | null;
-          onend: (() => void) | null;
-          start: () => void;
-        };
-      };
-      const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
-      if (SpeechRec) {
-        try {
-          const rec = new SpeechRec();
-          const bcpMap: Record<AppLang, string> = {
-            hi: 'hi-IN',
-            mr: 'mr-IN',
-            gu: 'gu-IN',
-            te: 'te-IN',
-            kn: 'kn-IN',
-            bn: 'bn-IN',
-            ta: 'ta-IN',
-            en: 'en-IN',
-          };
-          rec.lang = bcpMap[langRef.current] || 'en-IN';
-          rec.interimResults = false;
-          rec.maxAlternatives = 1;
-          setIsMicActive(true);
-          let heard = false;
-          rec.onresult = (ev) => {
-            heard = true;
-            setIsMicActive(false);
-            const spoken = ev.results?.[0]?.[0]?.transcript?.trim();
-            if (spoken) {
-              void handleSendTextCommandRef.current?.(spoken);
-            }
-          };
-          rec.onerror = () => {
-            setIsMicActive(false);
-            showToast('Use Sample Presets or type any shop command below.', 'info');
-          };
-          rec.onend = () => {
-            setIsMicActive(false);
-            if (!heard) {
-              showToast('Tap a Sample Preset or type your command below.', 'info');
-            }
-          };
-          rec.start();
-          return;
-        } catch {
-          setIsMicActive(false);
-        }
-      }
-      showToast('Click any Sample Preset or type a command below to test in Jury Safe Space.', 'info');
-      return;
-    }
     if (!serverKeys.geminiConfigured) {
+      if (juryModeRef.current) {
+        const win = window as unknown as {
+          SpeechRecognition?: new () => {
+            lang: string;
+            interimResults: boolean;
+            maxAlternatives: number;
+            onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+            onerror: (() => void) | null;
+            onend: (() => void) | null;
+            start: () => void;
+          };
+          webkitSpeechRecognition?: new () => {
+            lang: string;
+            interimResults: boolean;
+            maxAlternatives: number;
+            onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+            onerror: (() => void) | null;
+            onend: (() => void) | null;
+            start: () => void;
+          };
+        };
+        const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+        if (SpeechRec) {
+          try {
+            const rec = new SpeechRec();
+            const bcpMap: Record<AppLang, string> = {
+              hi: 'hi-IN',
+              mr: 'mr-IN',
+              gu: 'gu-IN',
+              te: 'te-IN',
+              kn: 'kn-IN',
+              bn: 'bn-IN',
+              ta: 'ta-IN',
+              en: 'en-IN',
+            };
+            rec.lang = bcpMap[langRef.current] || 'en-IN';
+            rec.interimResults = false;
+            rec.maxAlternatives = 1;
+            setIsMicActive(true);
+            let heard = false;
+            rec.onresult = (ev) => {
+              heard = true;
+              setIsMicActive(false);
+              const spoken = ev.results?.[0]?.[0]?.transcript?.trim();
+              if (spoken) {
+                void handleSendTextCommandRef.current?.(spoken);
+              }
+            };
+            rec.onerror = () => {
+              setIsMicActive(false);
+              showToast('Could not hear voice input. Try Sample Presets or type a command.', 'info');
+            };
+            rec.onend = () => {
+              setIsMicActive(false);
+              if (!heard) {
+                showToast('No speech detected. Speak clearly or click a Sample Preset.', 'info');
+              }
+            };
+            rec.start();
+            return;
+          } catch {
+            setIsMicActive(false);
+          }
+        }
+        showToast('Browser voice unavailable here — use Sample Presets or type a command below.', 'info');
+        return;
+      }
       const msg = 'GEMINI_API_KEY key not set — live voice requires GEMINI_API_KEY.';
       appendTranscript('system', msg);
       showToast(msg, 'error');
       return;
     }
-    if (!user) return;
+    if (!user && !juryModeRef.current) return;
 
     const runId = ++liveRunIdRef.current;
     liveReadyRef.current = false;
@@ -836,8 +852,12 @@ export default function App() {
     audioRef.current = audio;
 
     try {
-      // Acquire/unmute warm mic inside user gesture and capture PCM into pre-buffer immediately
-      const started = await audio.startMic(
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const isJuryDirect = juryModeRef.current && !user;
+      const tokenPromise = isJuryDirect ? Promise.resolve('') : user!.getIdToken();
+
+      // Start mic capture AND WebSocket/token resolution in parallel so Gemini Live is ready immediately
+      const micPromise = audio.startMic(
         (base64Pcm, rms) => {
           setMicLevel(rms);
           if (!base64Pcm) return;
@@ -845,192 +865,207 @@ export default function App() {
           if (activeWs && activeWs.readyState === WebSocket.OPEN && liveReadyRef.current) {
             resetClientIdleTimer();
             activeWs.send(JSON.stringify({ type: 'audio', data: base64Pcm }));
-          } else if (audioPreBufferRef.current.length < 150) {
+          } else if (audioPreBufferRef.current.length < 40) {
             audioPreBufferRef.current.push(base64Pcm);
           }
         },
-        0.012,
+        0.008,
         voiceMode === 'handsfree'
       );
 
+      const attachWsHandlers = (ws: WebSocket) => {
+        ws.onopen = () => {
+          if (runId !== liveRunIdRef.current) {
+            ws.close();
+            return;
+          }
+          const curr = bootstrapRef.current;
+          ws.send(
+            JSON.stringify({
+              type: 'init',
+              role: curr?.user.activeRole || 'owner',
+              locations: curr?.locations || [],
+              preferredLanguage: langRef.current,
+            })
+          );
+          resetClientIdleTimer();
+        };
+
+        ws.onmessage = async (event) => {
+          if (runId !== liveRunIdRef.current) return;
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === 'ready') {
+              const bufferedFrames = audioPreBufferRef.current;
+              audioPreBufferRef.current = [];
+              for (const frame of bufferedFrames) {
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({ type: 'audio', data: frame }));
+                }
+              }
+              liveReadyRef.current = true;
+              setIsLiveConnected(true);
+              resetClientIdleTimer();
+            } else if (msg.type === 'audio' && msg.data) {
+              audio.playPcm24kChunk(msg.data);
+            } else if (msg.type === 'interrupted') {
+              audio.stopPlayback();
+              activeBotBubbleIdRef.current = null;
+              flushIvrTurn();
+            } else if (msg.type === 'turn_complete') {
+              const pendingKind = liveAnalyticsKindRef.current;
+              const targetBotId = activeBotBubbleIdRef.current;
+              const currBootstrap = bootstrapRef.current;
+              if (pendingKind && currBootstrap?.analyticsReport) {
+                const cardPayload: InlineAnalyticsPayload = {
+                  kind: pendingKind,
+                  analytics: currBootstrap.analyticsReport,
+                  cashflow: currBootstrap.cashflowBriefing,
+                };
+                setTranscripts((prev) => {
+                  let idx = targetBotId ? prev.findIndex((t) => t.id === targetBotId) : -1;
+                  if (idx < 0) {
+                    const revIdx = [...prev]
+                      .reverse()
+                      .findIndex((t) => t.role === 'assistant' && !t.actionCard);
+                    if (revIdx >= 0) idx = prev.length - 1 - revIdx;
+                  }
+                  if (idx < 0) return prev;
+                  const next = [...prev];
+                  next[idx] = { ...next[idx], analyticsCard: cardPayload };
+                  return next;
+                });
+              }
+              liveAnalyticsKindRef.current = null;
+              activeUserBubbleIdRef.current = null;
+              activeBotBubbleIdRef.current = null;
+              flushIvrTurn();
+            } else if (msg.type === 'input_transcript' && msg.text) {
+              resetClientIdleTimer();
+              appendStreamingTranscript('user', msg.text);
+              if (ivrCurrentTurnRoleRef.current && ivrCurrentTurnRoleRef.current !== 'user') {
+                flushIvrTurn();
+              }
+              ivrCurrentTurnRoleRef.current = 'user';
+              const prev = ivrCurrentTurnTextRef.current;
+              ivrCurrentTurnTextRef.current =
+                prev.length > 0 && String(msg.text).startsWith(prev)
+                  ? String(msg.text)
+                  : `${prev}${msg.text}`;
+            } else if (msg.type === 'output_transcript' && msg.text) {
+              appendStreamingTranscript('assistant', msg.text);
+              if (ivrCurrentTurnRoleRef.current && ivrCurrentTurnRoleRef.current !== 'assistant') {
+                flushIvrTurn();
+              }
+              ivrCurrentTurnRoleRef.current = 'assistant';
+              const prev = ivrCurrentTurnTextRef.current;
+              ivrCurrentTurnTextRef.current =
+                prev.length > 0 && String(msg.text).startsWith(prev)
+                  ? String(msg.text)
+                  : `${prev}${msg.text}`;
+            } else if (msg.type === 'tool_call') {
+              resetClientIdleTimer();
+              activeUserBubbleIdRef.current = null;
+              activeBotBubbleIdRef.current = null;
+              flushIvrTurn();
+              const toolNameStr = String(msg.name || '');
+              if (toolNameStr) {
+                ivrToolsRef.current.push(toolNameStr);
+                liveAnalyticsKindRef.current = inferAnalyticsKindFromTool(
+                  toolNameStr,
+                  liveAnalyticsKindRef.current
+                );
+              }
+              const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+              const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
+              const queuedEvents: Array<{ type: string; payload: unknown }> = [];
+              const response =
+                juryModeRef.current && !user
+                  ? await executeJuryGeminiToolCall(
+                      toolNameStr,
+                      (msg.args as Record<string, unknown>) || {},
+                      langRef.current,
+                      (ev) => queuedEvents.push(ev)
+                    )
+                  : await executeGeminiToolCallOnClient(
+                      {
+                        shopId: currShopId,
+                        uid: user!.uid,
+                        role: currRole,
+                        lang: langRef.current,
+                        source: 'voice',
+                      },
+                      toolNameStr,
+                      (msg.args as Record<string, unknown>) || {},
+                      (ev) => queuedEvents.push(ev)
+                    );
+              if (queuedEvents.length > 0) {
+                await applyServerEvents(queuedEvents);
+              }
+              if (ws.readyState === WebSocket.OPEN && runId === liveRunIdRef.current) {
+                ws.send(
+                  JSON.stringify({
+                    type: 'tool_response',
+                    callId: msg.callId,
+                    name: msg.name,
+                    response,
+                  })
+                );
+              }
+            } else if (
+              msg.type === 'confirmation:pending' ||
+              msg.type === 'confirmation:cancelled' ||
+              msg.type === 'state:updated'
+            ) {
+              await applyServerEvents([{ type: msg.type, payload: msg.payload }]);
+            } else if (msg.type === 'idle_timeout') {
+              await stopLiveVoice(UI_COPY[langRef.current].app.idleDisconnect);
+            } else if (msg.type === 'error') {
+              showToast(msg.message || 'Live voice session error', 'error');
+              await stopLiveVoice();
+            }
+          } catch {
+            // ignore malformed WS frame
+          }
+        };
+
+        ws.onerror = () => {
+          if (runId === liveRunIdRef.current) {
+            showToast('Live voice connection error. Check network or API key.', 'error');
+          }
+        };
+
+        ws.onclose = () => {
+          if (runId === liveRunIdRef.current) {
+            void stopLiveVoice();
+          }
+        };
+      };
+
+      let earlyWs: WebSocket | null = null;
+      if (isJuryDirect) {
+        earlyWs = new WebSocket(`${proto}//${window.location.host}/ws/live?jury=1`);
+        wsRef.current = earlyWs;
+        attachWsHandlers(earlyWs);
+      }
+
+      const [started, idToken] = await Promise.all([micPromise, tokenPromise]);
+
       if (!started || runId !== liveRunIdRef.current) {
+        earlyWs?.close();
         return;
       }
 
       ivrActiveRef.current = true;
       audio.startSessionRecording();
 
-      const idToken = await user.getIdToken();
-      if (runId !== liveRunIdRef.current) {
-        await audio.stopSessionRecording();
-        audio.pauseMic();
-        return;
-      }
-
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws/live?token=${encodeURIComponent(idToken)}`);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        if (runId !== liveRunIdRef.current) {
-          ws.close();
-          return;
-        }
-        const curr = bootstrapRef.current;
-        ws.send(
-          JSON.stringify({
-            type: 'init',
-            role: curr?.user.activeRole || 'owner',
-            locations: curr?.locations || [],
-            preferredLanguage: langRef.current,
-          })
+      if (!earlyWs) {
+        const ws = new WebSocket(
+          `${proto}//${window.location.host}/ws/live?token=${encodeURIComponent(idToken)}`
         );
-        resetClientIdleTimer();
-      };
-
-      ws.onmessage = async (event) => {
-        if (runId !== liveRunIdRef.current) return;
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.type === 'ready') {
-            // Flush every pre-buffered audio frame the instant setupComplete arrives
-            const bufferedFrames = audioPreBufferRef.current;
-            audioPreBufferRef.current = [];
-            for (const frame of bufferedFrames) {
-              if (ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: 'audio', data: frame }));
-              }
-            }
-            liveReadyRef.current = true;
-            setIsLiveConnected(true);
-            resetClientIdleTimer();
-          } else if (msg.type === 'audio' && msg.data) {
-            audio.playPcm24kChunk(msg.data);
-          } else if (msg.type === 'interrupted') {
-            audio.stopPlayback();
-            activeBotBubbleIdRef.current = null;
-            flushIvrTurn();
-          } else if (msg.type === 'turn_complete') {
-            const pendingKind = liveAnalyticsKindRef.current;
-            const targetBotId = activeBotBubbleIdRef.current;
-            const currBootstrap = bootstrapRef.current;
-            if (pendingKind && currBootstrap?.analyticsReport) {
-              const cardPayload: InlineAnalyticsPayload = {
-                kind: pendingKind,
-                analytics: currBootstrap.analyticsReport,
-                cashflow: currBootstrap.cashflowBriefing,
-              };
-              setTranscripts((prev) => {
-                let idx = targetBotId ? prev.findIndex((t) => t.id === targetBotId) : -1;
-                if (idx < 0) {
-                  const revIdx = [...prev]
-                    .reverse()
-                    .findIndex((t) => t.role === 'assistant' && !t.actionCard);
-                  if (revIdx >= 0) idx = prev.length - 1 - revIdx;
-                }
-                if (idx < 0) return prev;
-                const next = [...prev];
-                next[idx] = { ...next[idx], analyticsCard: cardPayload };
-                return next;
-              });
-            }
-            liveAnalyticsKindRef.current = null;
-            activeUserBubbleIdRef.current = null;
-            activeBotBubbleIdRef.current = null;
-            flushIvrTurn();
-          } else if (msg.type === 'input_transcript' && msg.text) {
-            resetClientIdleTimer();
-            appendStreamingTranscript('user', msg.text);
-            if (ivrCurrentTurnRoleRef.current && ivrCurrentTurnRoleRef.current !== 'user') {
-              flushIvrTurn();
-            }
-            ivrCurrentTurnRoleRef.current = 'user';
-            const prev = ivrCurrentTurnTextRef.current;
-            ivrCurrentTurnTextRef.current =
-              prev.length > 0 && String(msg.text).startsWith(prev)
-                ? String(msg.text)
-                : `${prev}${msg.text}`;
-          } else if (msg.type === 'output_transcript' && msg.text) {
-            appendStreamingTranscript('assistant', msg.text);
-            if (ivrCurrentTurnRoleRef.current && ivrCurrentTurnRoleRef.current !== 'assistant') {
-              flushIvrTurn();
-            }
-            ivrCurrentTurnRoleRef.current = 'assistant';
-            const prev = ivrCurrentTurnTextRef.current;
-            ivrCurrentTurnTextRef.current =
-              prev.length > 0 && String(msg.text).startsWith(prev)
-                ? String(msg.text)
-                : `${prev}${msg.text}`;
-          } else if (msg.type === 'tool_call') {
-            resetClientIdleTimer();
-            activeUserBubbleIdRef.current = null;
-            activeBotBubbleIdRef.current = null;
-            flushIvrTurn();
-            const toolNameStr = String(msg.name || '');
-            if (toolNameStr) {
-              ivrToolsRef.current.push(toolNameStr);
-              liveAnalyticsKindRef.current = inferAnalyticsKindFromTool(
-                toolNameStr,
-                liveAnalyticsKindRef.current
-              );
-            }
-            const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
-            const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
-            const execCtx: ClientExecContext = {
-              shopId: currShopId,
-              uid: user.uid,
-              role: currRole,
-              lang: langRef.current,
-              source: 'voice',
-            };
-            const queuedEvents: Array<{ type: string; payload: unknown }> = [];
-            const response = await executeGeminiToolCallOnClient(
-              execCtx,
-              toolNameStr,
-              (msg.args as Record<string, unknown>) || {},
-              (ev) => queuedEvents.push(ev)
-            );
-            if (queuedEvents.length > 0) {
-              await applyServerEvents(queuedEvents);
-            }
-            if (ws.readyState === WebSocket.OPEN && runId === liveRunIdRef.current) {
-              ws.send(
-                JSON.stringify({
-                  type: 'tool_response',
-                  callId: msg.callId,
-                  name: msg.name,
-                  response,
-                })
-              );
-            }
-          } else if (
-            msg.type === 'confirmation:pending' ||
-            msg.type === 'confirmation:cancelled' ||
-            msg.type === 'state:updated'
-          ) {
-            await applyServerEvents([{ type: msg.type, payload: msg.payload }]);
-          } else if (msg.type === 'idle_timeout') {
-            await stopLiveVoice(UI_COPY[langRef.current].app.idleDisconnect);
-          } else if (msg.type === 'error') {
-            showToast(msg.message || 'Live voice session error', 'error');
-            await stopLiveVoice();
-          }
-        } catch {
-          // ignore malformed WS frame
-        }
-      };
-
-      ws.onerror = () => {
-        if (runId === liveRunIdRef.current) {
-          showToast('Live voice connection error. Check network or API key.', 'error');
-        }
-      };
-
-      ws.onclose = () => {
-        if (runId === liveRunIdRef.current) {
-          void stopLiveVoice();
-        }
-      };
+        wsRef.current = ws;
+        attachWsHandlers(ws);
+      }
     } catch (err) {
       if (runId === liveRunIdRef.current) {
         showToast(err instanceof Error ? err.message : 'Microphone permission denied', 'error');
@@ -1863,7 +1898,7 @@ export default function App() {
                   <span>Open Event Jury Test Window (No Login)</span>
                 </button>
                 <p className="mt-2 text-center text-[11px] leading-relaxed text-slate-600">
-                  Predefined kirana dataset covering Counter presets, Stock, Udhaar, Analytics, Excel Import, 8 Languages &amp; Admin (PIN: <span className="font-mono font-bold text-slate-800">1234</span>) — no keys required.
+                  Predefined kirana dataset covering Owner &amp; Staff access, Voice Counter, Stock, Udhaar, Analytics, Excel Import &amp; 8 Languages — no keys required.
                 </p>
               </div>
 
@@ -1936,12 +1971,11 @@ export default function App() {
   }
 
   const handleVerifyAdminPin = async (pin: string) => {
-    if (!user && !juryMode) return;
     if (juryMode) {
-      await verifyJuryAdminPin(pin);
-    } else {
-      await verifyAdminPinInFirestore(user!.uid, pin);
+      throw new Error('Admin Panel access is disabled in Jury Mode. Owner & Staff access only.');
     }
+    if (!user) return;
+    await verifyAdminPinInFirestore(user.uid, pin);
     if (isMicActive) {
       await stopLiveVoice();
     }
@@ -2049,7 +2083,7 @@ export default function App() {
     }
   };
 
-  if (adminUnlocked) {
+  if (adminUnlocked && !juryMode) {
     return (
       <AdminDashboard
         shops={adminShops}
@@ -2283,7 +2317,6 @@ export default function App() {
               setLanguagePickerOpen(true);
             }}
             onOpenShopSwitch={() => setShopLoginOpen(true)}
-            onOpenAdmin={() => setAdminPinModalOpen(true)}
             onResetDemo={() => void handleResetJuryDemo()}
             onExitJury={() => void handleExitJuryMode()}
           />
@@ -2444,7 +2477,9 @@ export default function App() {
         }}
         onOpenExcelModal={() => setExcelModalOpen(true)}
         onOpenPinModal={() => setPinModalOpen(true)}
-        onOpenAdminPin={() => setAdminPinModalOpen(true)}
+        onOpenAdminPin={() => {
+          if (!juryMode) setAdminPinModalOpen(true);
+        }}
         onOpenShopLogin={() => setShopLoginOpen(true)}
         onSignOut={handleSignOutOrExit}
         onRefreshGoogleToken={handleRefreshGoogleToken}
@@ -2467,12 +2502,14 @@ export default function App() {
         }}
       />
 
-      {/* Admin 4-Digit PIN Modal */}
-      <AdminPinModal
-        open={adminPinModalOpen}
-        onClose={() => setAdminPinModalOpen(false)}
-        onVerifyPin={handleVerifyAdminPin}
-      />
+      {/* Admin 4-Digit PIN Modal (disabled in Jury Mode) */}
+      {!juryMode && (
+        <AdminPinModal
+          open={adminPinModalOpen}
+          onClose={() => setAdminPinModalOpen(false)}
+          onVerifyPin={handleVerifyAdminPin}
+        />
+      )}
     </div>
   );
 }

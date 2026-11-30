@@ -17,7 +17,7 @@ Then open **http://localhost:3000** in your browser.
 On the welcome screen, click **Open Event Jury Test Window (No Login)** to explore the complete application immediately using a preloaded, isolated multi-shop sandbox (`sessionStorage`-backed):
 - 3 isolated shops (`Patil Kirana & General`, `Shree Ganesh Supermart`, `Lakshmi Medical & Kirana`)
 - 6 clickable Counter sample presets (Sales + inline 4-week chart, Cashflow Receivables/Payables, Multi-branch Stock, Read-back confirmation, Branch Transfer, and Guardrail check)
-- Multi-branch inventory, 1-click **Load Sample Sheet** CSV import in Excel Upload, Udhaar/Hisaab tracking, Undoable History, 4-card Analytics tab, 8 native-script Indian languages, Invite code `JURY-2026`, and PIN-protected Admin + SaaS Margin Estimator (`1234`).
+- Multi-branch inventory, 1-click **Load Sample Sheet** CSV import in Excel Upload, Udhaar/Hisaab tracking, Undoable History, 4-card Analytics tab, 8 native-script Indian languages, Invite code `JURY-2026`, and Owner (`1234`) / Staff (`0000`) role switching (Admin Panel disabled in Jury Mode).
 
 ## Environment Variables
 

@@ -12,7 +12,6 @@ import {
   Mic,
   Package,
   RotateCcw,
-  ShieldEllipsis,
   Store,
 } from 'lucide-react';
 
@@ -22,7 +21,6 @@ interface JurySandboxBannerProps {
   onOpenExcel: () => void;
   onOpenLanguages: () => void;
   onOpenShopSwitch: () => void;
-  onOpenAdmin: () => void;
   onResetDemo: () => void;
   onExitJury: () => void;
 }
@@ -33,7 +31,6 @@ export const JurySandboxBanner: React.FC<JurySandboxBannerProps> = ({
   onOpenExcel,
   onOpenLanguages,
   onOpenShopSwitch,
-  onOpenAdmin,
   onResetDemo,
   onExitJury,
 }) => {
@@ -93,12 +90,6 @@ export const JurySandboxBanner: React.FC<JurySandboxBannerProps> = ({
       icon: Store,
       action: onOpenShopSwitch,
     },
-    {
-      label: 'Admin + Estimator',
-      hint: 'PIN: 1234 · IVR Logs · Margin',
-      icon: ShieldEllipsis,
-      action: onOpenAdmin,
-    },
   ];
 
   return (
@@ -114,7 +105,7 @@ export const JurySandboxBanner: React.FC<JurySandboxBannerProps> = ({
                 Event Jury Test Window · No Login
               </p>
               <span className="rounded-md bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#F97316] border border-orange-200">
-                Owner/Admin PIN: 1234 · Staff: 0000
+                Owner PIN: 1234 · Staff: 0000
               </span>
             </div>
             <p className="mt-0.5 text-[11px] text-slate-600">

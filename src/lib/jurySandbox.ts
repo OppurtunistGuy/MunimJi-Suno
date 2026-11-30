@@ -408,7 +408,7 @@ function createInitialJurySandboxState(): JurySandboxState {
         id: `${cfg.shopId}_rec_1`,
         channel: 'whatsapp_preview',
         recipient: cfg.ownerPhone,
-        messageText: `Jury Sandbox Ready · ${cfg.name} (${cfg.city}). Owner/Admin PIN: 1234 · Staff PIN: 0000 · Demo Invite Code: JURY-2026.`,
+        messageText: `Jury Sandbox Ready · ${cfg.name} (${cfg.city}). Owner PIN: 1234 · Staff PIN: 0000 · Demo Invite Code: JURY-2026.`,
         relatedTxId: null,
         createdAt: new Date(now - 2 * min).toISOString(),
       },
@@ -2181,10 +2181,8 @@ export async function importJuryExcelData(
   };
 }
 
-export async function verifyJuryAdminPin(pin: string): Promise<void> {
-  if (pin.trim() !== '1234') {
-    throw new Error('Incorrect Admin PIN. Demo PIN: 1234');
-  }
+export async function verifyJuryAdminPin(_pin: string): Promise<void> {
+  throw new Error('Admin Panel access is restricted in Jury Mode. Owner & Staff roles only.');
 }
 
 export async function loadJuryAdminState(): Promise<{
@@ -2715,4 +2713,42 @@ export async function runJuryFreeTextCommand(
     stagedConfirmation: null,
   };
 }
+
+export async function recordJuryLiveIvrSession(input: {
+  tenantShopId: string;
+  shopName: string;
+  actorRole: UserRole;
+  language: string;
+  durationSeconds: number;
+  toolsTriggered: string[];
+  guardrailStatus: IvrGuardrailStatus;
+  transcriptLines: string[];
+  audioDataUrl: string | null;
+}): Promise<void> {
+  const state = loadState();
+  state.ivrLogs.unshift({
+    id: `jury_live_ivr_${crypto.randomUUID().slice(0, 8)}`,
+    tenantShopId: input.tenantShopId,
+    shopName: input.shopName,
+    actorRole: input.actorRole,
+    language: input.language,
+    durationSeconds: input.durationSeconds,
+    toolsTriggered: input.toolsTriggered,
+    guardrailStatus: input.guardrailStatus,
+    transcriptLines: input.transcriptLines,
+    audioDataUrl: input.audioDataUrl,
+    hasSampleAudio: !input.audioDataUrl,
+    createdAtMs: Date.now(),
+    createdAt: new Date().toISOString(),
+  });
+  const tenant = state.adminShops.find((s) => s.tenantShopId === input.tenantShopId);
+  if (tenant) {
+    const mins = Math.max(1, Math.round(input.durationSeconds / 60));
+    tenant.voiceMinutesUsed += mins;
+    tenant.toolCallsCount += input.toolsTriggered.length;
+    tenant.updatedAt = new Date().toISOString();
+  }
+  saveState(state);
+}
+
 

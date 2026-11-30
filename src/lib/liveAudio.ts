@@ -181,7 +181,8 @@ export class LiveAudioController {
   private capturing = false;
   private onSpeakingChange?: (speaking: boolean) => void;
   private frameHandler: ((base64Pcm: string, rmsLevel: number) => void) | null = null;
-  private vadThreshold = 0.012;
+  private vadThreshold = 0.008;
+  private vadHangoverFrames = 0;
   private handsFreeMode = false;
 
   public setOnSpeakingChange(cb?: (speaking: boolean) => void): void {
@@ -351,12 +352,13 @@ export class LiveAudioController {
 
   public async startMic(
     onAudioFrame: (base64Pcm: string, rmsLevel: number) => void,
-    vadThreshold = 0.012,
+    vadThreshold = 0.008,
     handsFreeMode = false
   ): Promise<boolean> {
     const mySeq = ++this.sessionSeq;
     this.frameHandler = onAudioFrame;
     this.vadThreshold = vadThreshold;
+    this.vadHangoverFrames = 0;
     this.handsFreeMode = handsFreeMode;
 
     // Fast path: reuse warm AudioContext + MediaStream (mute/unmute instead of cold getUserMedia)
@@ -433,7 +435,7 @@ export class LiveAudioController {
     this.ensureMixDestination();
 
     const sourceNode = inputCtx.createMediaStreamSource(stream);
-    const processor = inputCtx.createScriptProcessor(2048, 1, 1);
+    const processor = inputCtx.createScriptProcessor(1024, 1, 1);
     this.sourceNode = sourceNode;
     this.processor = processor;
 
@@ -448,7 +450,14 @@ export class LiveAudioController {
       }
       const rms = Math.sqrt(sum / pcmChannel.length);
 
-      if (!this.handsFreeMode || rms >= this.vadThreshold) {
+      if (!this.handsFreeMode) {
+        this.frameHandler(float32ToPcm16Base64(pcmChannel), rms);
+      } else if (rms >= this.vadThreshold) {
+        // Keep ~1.15s of trailing quiet frames flowing after speech so Gemini VAD triggers end-of-turn immediately
+        this.vadHangoverFrames = 18;
+        this.frameHandler(float32ToPcm16Base64(pcmChannel), rms);
+      } else if (this.vadHangoverFrames > 0) {
+        this.vadHangoverFrames -= 1;
         this.frameHandler(float32ToPcm16Base64(pcmChannel), rms);
       } else {
         this.frameHandler('', rms);

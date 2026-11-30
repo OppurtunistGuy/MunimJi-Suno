@@ -221,7 +221,22 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
             </div>
           )}
 
-          {/* Missing GEMINI_API_KEY Notice (non-Jury) vs Calm Jury Mode Indicator */}
+          {/* Live Voice Status Strip in Jury Mode + Missing GEMINI_API_KEY Notice */}
+          {geminiConfigured && isJuryMode && (
+            <div
+              className="mt-4 flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-950"
+              role="status"
+            >
+              <Mic className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+              <div>
+                <p className="font-bold">Live Gemini Voice Active (No Login Needed)</p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-emerald-800">
+                  Tap the saffron Mic Orb below and speak directly in Hindi, Marathi, Gujarati, Telugu, Kannada, Bengali, Tamil, or English — or test instant Sample Presets below.
+                </p>
+              </div>
+            </div>
+          )}
+
           {!geminiConfigured && isJuryMode && (
             <div
               className="mt-4 flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-950"
@@ -229,9 +244,9 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
             >
               <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
               <div>
-                <p className="font-bold">Jury Safe Space Active (No Secrets Needed)</p>
+                <p className="font-bold">Jury Safe Space Active (Offline Voice &amp; Text Ready)</p>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-emerald-800">
-                  Type any shop command below or click the Sample Presets to test Counter, Stock, Udhaar, Analytics &amp; Admin without any API keys.
+                  Tap the Mic Orb (uses browser voice), type any shop command, or click the Sample Presets below without any API keys.
                 </p>
               </div>
             </div>

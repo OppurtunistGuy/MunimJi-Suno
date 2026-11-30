@@ -1,7 +1,9 @@
 import {
   Behavior,
+  EndSensitivity,
   FunctionResponseScheduling,
   Modality,
+  StartSensitivity,
   ThinkingLevel,
   Type,
   type FunctionDeclaration,
@@ -367,26 +369,29 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
 
     try {
       const url = new URL(req.url || '/ws/live', 'http://localhost');
-      if (!isFirebaseAdminConfigured()) {
-        clientWs.send(
-          JSON.stringify({ type: 'error', message: 'Firebase key not set (FIREBASE_PROJECT_ID)' })
-        );
-        clientWs.close(1011, 'Firebase key not set');
-        return;
-      }
+      const isJurySession = url.searchParams.get('jury') === '1';
       if (!isGeminiConfigured()) {
         clientWs.send(JSON.stringify({ type: 'error', message: 'GEMINI_API_KEY key not set' }));
         clientWs.close(1011, 'GEMINI_API_KEY key not set');
         return;
       }
-      const token = url.searchParams.get('token') || '';
-      if (!token) {
-        clientWs.send(JSON.stringify({ type: 'error', message: 'Missing auth token' }));
-        clientWs.close(1008, 'Unauthorized');
-        return;
-      }
+      if (!isJurySession) {
+        if (!isFirebaseAdminConfigured()) {
+          clientWs.send(
+            JSON.stringify({ type: 'error', message: 'Firebase key not set (FIREBASE_PROJECT_ID)' })
+          );
+          clientWs.close(1011, 'Firebase key not set');
+          return;
+        }
+        const token = url.searchParams.get('token') || '';
+        if (!token) {
+          clientWs.send(JSON.stringify({ type: 'error', message: 'Missing auth token' }));
+          clientWs.close(1008, 'Unauthorized');
+          return;
+        }
 
-      await verifyFirebaseToken(token);
+        await verifyFirebaseToken(token);
+      }
       resetIdleTimer();
 
       const startGeminiLive = async (
@@ -405,14 +410,9 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
         const ai = getGeminiLiveClient();
 
         let readySent = false;
-        let readyFallbackTimer: NodeJS.Timeout | null = null;
         const emitReadyOnce = () => {
           if (readySent || closed || clientWs.readyState !== clientWs.OPEN) return;
           readySent = true;
-          if (readyFallbackTimer) {
-            clearTimeout(readyFallbackTimer);
-            readyFallbackTimer = null;
-          }
           clientWs.send(JSON.stringify({ type: 'ready', role, preferredLanguage }));
         };
 
@@ -423,6 +423,15 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
             temperature: 0.2,
             speechConfig: {
               voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
+            },
+            realtimeInputConfig: {
+              automaticActivityDetection: {
+                disabled: false,
+                startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+                endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
+                prefixPaddingMs: 80,
+                silenceDurationMs: 320,
+              },
             },
             inputAudioTranscription: {},
             outputAudioTranscription: {},
@@ -482,7 +491,6 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
             },
             onerror: (err: unknown) => {
               console.error('Gemini Live error:', err);
-              if (readyFallbackTimer) clearTimeout(readyFallbackTimer);
               const errObj = err as { message?: string; error?: { message?: string } };
               const message =
                 err instanceof Error
@@ -493,7 +501,6 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
               }
             },
             onclose: (event?: { code?: number; reason?: string }) => {
-              if (readyFallbackTimer) clearTimeout(readyFallbackTimer);
               if (event && event.code && event.code !== 1000 && clientWs.readyState === clientWs.OPEN) {
                 const reasonText = event.reason || `Live closed (${event.code})`;
                 clientWs.send(JSON.stringify({ type: 'error', message: reasonText }));
@@ -504,8 +511,6 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
             },
           },
         });
-
-        readyFallbackTimer = setTimeout(emitReadyOnce, 350);
       };
 
       clientWs.on('message', async (raw) => {
