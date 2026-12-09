@@ -13,11 +13,14 @@ import {
   Send,
   Sparkles,
   Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { formatClockTime, formatFriendlyDate } from '../lib/formatters';
 import { UI_COPY, type AppLang } from '../lib/i18n';
 import { JURY_SAMPLE_PRESETS, type JuryPresetId } from '../lib/jurySandbox';
+import { OWNER_UX_COPY } from '../lib/ownerUxCopy';
+import type { CounterNoiseMode } from '../lib/timeSavedTracker';
 import type { ShopBootstrapDTO } from '../shared/toolsContract';
 import { InlineAnalyticsCard, type InlineAnalyticsPayload } from './InlineAnalyticsCard';
 
@@ -47,12 +50,14 @@ interface VoiceCounterViewProps {
   isMicActive: boolean;
   isSpeaking: boolean;
   voiceMode: 'ptt' | 'handsfree';
+  noiseMode: CounterNoiseMode;
   micLevel: number;
   transcripts: TranscriptItem[];
   commandBusy: boolean;
   confirmationBusy: boolean;
   pendingConfirmationId: string | null;
   onChangeVoiceMode: (mode: 'ptt' | 'handsfree') => void;
+  onChangeNoiseMode: (mode: CounterNoiseMode) => void;
   onToggleMic: () => void;
   onSendTextCommand: (text: string) => Promise<void>;
   onConfirmAction: (id: string) => Promise<void>;
@@ -62,7 +67,13 @@ interface VoiceCounterViewProps {
   onOpenPinModal: () => void;
   onOpenAnalytics: () => void;
   isJuryMode?: boolean;
+  isSuperUser?: boolean;
   geminiConfigured?: boolean;
+  voiceReplyEnabled?: boolean;
+  audioOutputBlocked?: boolean;
+  onToggleVoiceReply?: () => void;
+  onUnlockAudioOutput?: () => void;
+  onReplayMessageVoice?: (text: string) => void;
   onRunJuryPreset?: (presetId: JuryPresetId) => Promise<void>;
 }
 
@@ -88,12 +99,14 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
   isMicActive,
   isSpeaking,
   voiceMode,
+  noiseMode,
   micLevel,
   transcripts,
   commandBusy,
   confirmationBusy,
   pendingConfirmationId,
   onChangeVoiceMode,
+  onChangeNoiseMode,
   onToggleMic,
   onSendTextCommand,
   onConfirmAction,
@@ -103,10 +116,17 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
   onOpenPinModal,
   onOpenAnalytics,
   isJuryMode = false,
+  isSuperUser = false,
   geminiConfigured = true,
+  voiceReplyEnabled = true,
+  audioOutputBlocked = false,
+  onToggleVoiceReply,
+  onUnlockAudioOutput,
+  onReplayMessageVoice,
   onRunJuryPreset,
 }) => {
   const copy = UI_COPY[lang].counter;
+  const uxCopy = OWNER_UX_COPY[lang];
   const [inputText, setInputText] = useState('');
   const [receiptsOpen, setReceiptsOpen] = useState(false);
 
@@ -179,31 +199,98 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
               <p className="mt-0.5 text-xs text-slate-500">{copy.subtitle}</p>
             </div>
 
-            <div className="flex items-center gap-1 rounded-lg bg-[#FAF9F6] p-1 border border-[#E5E7EB]">
-              <button
-                type="button"
-                onClick={() => onChangeVoiceMode('ptt')}
-                className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
-                  voiceMode === 'ptt'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="flex items-center gap-1 rounded-lg bg-[#FAF9F6] p-1 border border-[#E5E7EB]"
+                title={noiseMode === 'noisy' ? uxCopy.busyShopHint : uxCopy.quietShopHint}
               >
-                {copy.ptt}
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeVoiceMode('handsfree')}
-                className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
-                  voiceMode === 'handsfree'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {copy.handsFree}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeNoiseMode('quiet')}
+                  className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
+                    noiseMode === 'quiet'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {uxCopy.quietShop}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeNoiseMode('noisy')}
+                  className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
+                    noiseMode === 'noisy'
+                      ? 'bg-[#0F172A] text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {uxCopy.busyShop}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1 rounded-lg bg-[#FAF9F6] p-1 border border-[#E5E7EB]">
+                <button
+                  type="button"
+                  onClick={() => onChangeVoiceMode('ptt')}
+                  className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
+                    voiceMode === 'ptt'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {copy.ptt}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeVoiceMode('handsfree')}
+                  className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
+                    voiceMode === 'handsfree'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {copy.handsFree}
+                </button>
+              </div>
+
+              {onToggleVoiceReply && (
+                <button
+                  type="button"
+                  onClick={onToggleVoiceReply}
+                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer ${
+                    voiceReplyEnabled
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                      : 'border-[#E5E7EB] bg-[#FAF9F6] text-slate-600 hover:text-slate-900'
+                  }`}
+                  title="Toggle spoken voice replies from Munim Ji"
+                  aria-pressed={voiceReplyEnabled}
+                >
+                  {voiceReplyEnabled ? (
+                    <Volume2 className="h-3.5 w-3.5 text-[#16A34A]" />
+                  ) : (
+                    <VolumeX className="h-3.5 w-3.5 text-slate-500" />
+                  )}
+                  <span>{voiceReplyEnabled ? 'Voice: ON' : 'Voice: OFF'}</span>
+                </button>
+              )}
             </div>
           </div>
+
+          {audioOutputBlocked && onUnlockAudioOutput && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+              <span className="font-semibold">
+                Browser paused speaker playback. Tap to hear Munim Ji clearly.
+              </span>
+              <button
+                type="button"
+                onClick={onUnlockAudioOutput}
+                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-[#F97316] px-3 text-xs font-bold text-white hover:bg-orange-600 cursor-pointer"
+              >
+                <Volume2 className="h-3.5 w-3.5" />
+                <span>Tap to Hear Munim Ji</span>
+              </button>
+            </div>
+          )}
 
           {/* Paused Store Notice Banner */}
           {isShopPaused && (
@@ -354,11 +441,13 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
               <p className="mt-0.5 max-w-xs text-xs text-slate-600">{orbSub}</p>
             </div>
 
-            {/* 3 Clickable Quick-Prompt Chips below Mic (or 6 Jury Sample Presets in Jury Mode) */}
-            {isJuryMode && onRunJuryPreset ? (
+            {/* 3 Clickable Quick-Prompt Chips below Mic (or 6 Sample Presets in Jury / Super User Mode) */}
+            {(isJuryMode || isSuperUser) && onRunJuryPreset ? (
               <div className="mt-4 w-full">
                 <p className="text-center text-[11px] font-bold tracking-wide text-[#F97316] uppercase">
-                  Jury Sample Presets (Works Without API Key)
+                  {isSuperUser && !isJuryMode
+                    ? 'Sample Test Presets (Live Firestore + Voice)'
+                    : 'Jury Sample Presets (Works Without API Key)'}
                 </p>
                 <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {JURY_SAMPLE_PRESETS.map((preset) => (
@@ -561,6 +650,33 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                   );
                 }
 
+                const speakReply = (textToSpeak: string) => {
+                  if (onReplayMessageVoice) {
+                    onReplayMessageVoice(textToSpeak);
+                    return;
+                  }
+                  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+                  const bcpMap: Record<AppLang, string> = {
+                    hi: 'hi-IN',
+                    mr: 'mr-IN',
+                    gu: 'gu-IN',
+                    te: 'te-IN',
+                    kn: 'kn-IN',
+                    bn: 'bn-IN',
+                    ta: 'ta-IN',
+                    en: 'en-IN',
+                  };
+                  try {
+                    window.speechSynthesis.cancel();
+                    const utter = new SpeechSynthesisUtterance(textToSpeak);
+                    utter.lang = bcpMap[lang] || 'hi-IN';
+                    utter.rate = 1.0;
+                    window.speechSynthesis.speak(utter);
+                  } catch {
+                    // ignore speechSynthesis errors
+                  }
+                };
+
                 return (
                   <div
                     key={t.id}
@@ -570,7 +686,20 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                   >
                     <div className="flex items-center justify-between gap-3 text-[11px] text-slate-500">
                       <span className="font-semibold text-slate-700">Munim Ji</span>
-                      <span className="font-mono tabular-nums">{t.timestamp}</span>
+                      <div className="flex items-center gap-2">
+                        {Boolean(t.text) && (
+                          <button
+                            type="button"
+                            onClick={() => speakReply(t.text)}
+                            title="Listen to Munim Ji"
+                            aria-label="Listen to reply"
+                            className="inline-flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:bg-orange-50 hover:text-[#F97316] transition-colors cursor-pointer"
+                          >
+                            <Volume2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <span className="font-mono tabular-nums">{t.timestamp}</span>
+                      </div>
                     </div>
                     <p className="mt-1 leading-relaxed break-words">{t.text}</p>
                     {t.analyticsCard && (

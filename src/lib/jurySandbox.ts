@@ -4,6 +4,7 @@ import {
   ERROR_CODES,
   TOOL_REGISTRY,
   UNDO_WINDOW_SECONDS,
+  WRITE_DEDUP_WINDOW_SECONDS,
   formatDigitSpacedNumber,
   normalizeAppLang,
   type AdminPlanTier,
@@ -26,6 +27,14 @@ import {
   type UserRole,
   type VoiceLogRowDTO,
 } from '../shared/toolsContract';
+import {
+  cleanPartyQuery,
+  diceSimilarity,
+  normalizeSpokenQuery,
+  resolveBranchPure,
+  resolveSkuCandidates,
+  resolveUnitMultiplierPure,
+} from '../shared/counterResilience';
 import {
   ClientGuardrailError,
   computeShopAnalyticsReport,
@@ -227,22 +236,15 @@ function resolveUnitMultiplier(
   spokenUnit?: string | null,
   lang: AppLang = 'hi'
 ): { unit: string; multiplier: number } {
-  if (!spokenUnit) return { unit: baseUnit, multiplier: 1 };
-  const norm = spokenUnit.trim().toLowerCase();
-  if (norm === baseUnit.toLowerCase() || norm === `${baseUnit.toLowerCase()}s`) {
-    return { unit: baseUnit, multiplier: 1 };
+  const resolved = resolveUnitMultiplierPure(baseUnit, unitMultipliers, spokenUnit);
+  if (resolved.ok) {
+    return { unit: resolved.unit, multiplier: resolved.multiplier };
   }
-  for (const [k, mult] of Object.entries(unitMultipliers)) {
-    if (k.toLowerCase() === norm || `${k.toLowerCase()}s` === norm) {
-      return { unit: k, multiplier: Number(mult) };
-    }
-  }
-  const validUnits = [baseUnit, ...Object.keys(unitMultipliers)].join(', ');
   const lc = LEDGER_COPY[normalizeAppLang(lang)];
   throw new ClientGuardrailError({
     code: ERROR_CODES.VALIDATION_ERROR,
-    message: `Unknown unit '${spokenUnit}'. Valid units: ${validUnits}`,
-    voiceHintHinglish: lc.unknownUnit(validUnits),
+    message: `Unknown unit '${spokenUnit}'. Valid units: ${resolved.validUnits}`,
+    voiceHintHinglish: lc.unknownUnit(resolved.validUnits),
   });
 }
 
@@ -1246,10 +1248,18 @@ export async function switchJuryRole(
   const lc = LEDGER_COPY[normalizeAppLang(lang)];
   const clean = pin.trim();
   if (targetRole === 'owner' && clean !== '1234') {
-    throw new Error(lc.invalidOwnerPin);
+    throw new ClientGuardrailError({
+      code: ERROR_CODES.INVALID_PIN,
+      message: lc.invalidOwnerPin,
+      voiceHintHinglish: lc.invalidOwnerPin,
+    });
   }
   if (targetRole === 'staff' && clean && clean !== '0000') {
-    throw new Error('Invalid Staff PIN (leave blank or enter 0000).');
+    throw new ClientGuardrailError({
+      code: ERROR_CODES.INVALID_PIN,
+      message: 'Invalid Staff PIN (leave blank or enter 0000).',
+      voiceHintHinglish: 'Invalid Staff PIN (leave blank or enter 0000).',
+    });
   }
   const state = loadState();
   state.activeRole = targetRole;
@@ -1316,15 +1326,8 @@ export async function triggerJuryRoutinePreview(
 
 function findLocationInStore(store: JuryStoreState, queryStr: string, lang: AppLang): LocationDTO {
   const lc = LEDGER_COPY[normalizeAppLang(lang)];
-  const norm = queryStr.trim().toLowerCase();
-  const exact = store.locations.find(
-    (l) => l.id === queryStr || l.name.toLowerCase() === norm || (l.isDefault && norm === 'main')
-  );
-  if (exact) return exact;
-  const fuzzy = store.locations.find(
-    (l) => l.name.toLowerCase().includes(norm) || norm.includes(l.name.toLowerCase())
-  );
-  if (fuzzy) return fuzzy;
+  const matched = resolveBranchPure(store.locations, queryStr);
+  if (matched) return matched as LocationDTO;
   throw new ClientGuardrailError({
     code: ERROR_CODES.UNKNOWN_ENTITY_ID,
     message: `Unknown location '${queryStr}'`,
@@ -1350,18 +1353,42 @@ function findPartyInStore(
     }
     return exact;
   }
-  const q = (partyQuery || '').trim().toLowerCase();
-  const matched = store.parties.filter(
-    (p) => p.name.toLowerCase().includes(q) || q.includes(p.name.toLowerCase())
-  );
-  if (matched.length === 0) {
+  const q = cleanPartyQuery(partyQuery || '').toLowerCase();
+  const matches = store.parties
+    .map((p) => ({
+      party: p,
+      score: Math.max(
+        diceSimilarity(q, p.name),
+        q && p.name.toLowerCase().includes(q) ? 0.85 : 0
+      ),
+    }))
+    .filter((m) => m.score >= 0.45)
+    .sort((a, b) => b.score - a.score);
+
+  if (matches.length === 0) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.UNKNOWN_ENTITY_ID,
       message: `Party '${partyQuery}' not found.`,
       voiceHintHinglish: lc.partyNotFoundByName(partyQuery || ''),
     });
   }
-  return matched[0];
+  const top = matches[0];
+  const ambiguous = matches.length > 1 && (top.score < 0.92 || top.score - matches[1].score < 0.12);
+  if (ambiguous) {
+    const candidates = matches.slice(0, 3).map((m) => ({
+      partyId: m.party.id,
+      name: m.party.name,
+      currentBalanceInr: m.party.currentBalanceInr,
+    }));
+    const names = candidates.map((c) => c.name).join(', ');
+    throw new ClientGuardrailError({
+      code: ERROR_CODES.DISAMBIGUATION_REQUIRED,
+      message: `Multiple parties matched '${partyQuery}': ${names}`,
+      voiceHintHinglish: lc.multipleParties(names),
+      details: { candidates },
+    });
+  }
+  return top.party;
 }
 
 export async function buildJuryReadback(
@@ -1578,18 +1605,23 @@ export async function dispatchJuryTool(
   }
 
   if (toolName === 'resolve_sku') {
-    const q = String(rawArgs.spokenQuery || '').toLowerCase();
-    const match =
-      store.skus.find(
-        (s) =>
-          s.canonicalName.toLowerCase().includes(q) ||
-          s.aliases.some((al) => al.toLowerCase().includes(q) || q.includes(al.toLowerCase()))
-      ) || store.skus[0];
-    return { status: 'RESOLVED', skuId: match.id, canonicalName: match.canonicalName };
+    return resolveSkuCandidates(
+      store.skus,
+      String(rawArgs.spokenQuery || ''),
+      typeof rawArgs.spokenUnit === 'string' ? rawArgs.spokenUnit : null,
+      typeof rawArgs.limit === 'number' ? rawArgs.limit : 5
+    ) as unknown as Record<string, unknown>;
   }
 
   if (toolName === 'check_stock_all_locations') {
-    const sku = store.skus.find((s) => s.id === String(rawArgs.skuId)) || store.skus[0];
+    const sku = store.skus.find((s) => s.id === String(rawArgs.skuId));
+    if (!sku) {
+      throw new ClientGuardrailError({
+        code: ERROR_CODES.UNKNOWN_ENTITY_ID,
+        message: `Unknown skuId=${rawArgs.skuId}`,
+        voiceHintHinglish: lc.itemNotFound,
+      });
+    }
     const balances = store.locations.map((loc) => ({
       locationId: loc.id,
       locationName: loc.name,
@@ -1618,8 +1650,31 @@ export async function dispatchJuryTool(
       String(rawArgs.unit || sku.baseUnit),
       lang
     );
-    const signNum = rawArgs.actionType === 'deduct' ? -1 : 1;
+    const actType = rawArgs.actionType === 'deduct' ? 'deduct' : 'add';
+    const signNum = actType === 'deduct' ? -1 : 1;
     const baseDelta = signNum * deltaQty * multiplier;
+
+    if (!rawArgs.forceDuplicate) {
+      const cutoffMs = Date.now() - WRITE_DEDUP_WINDOW_SECONDS * 1000;
+      const dup = store.voiceLogs.find(
+        (v) =>
+          v.skuId === sku.id &&
+          v.locationId === loc.id &&
+          v.actionType === actType &&
+          Number(v.deltaQty) === baseDelta &&
+          v.createdAtMs >= cutoffMs
+      );
+      if (dup) {
+        const secondsAgo = Math.max(1, Math.round((Date.now() - dup.createdAtMs) / 1000));
+        throw new ClientGuardrailError({
+          code: ERROR_CODES.DUPLICATE_WRITE_DETECTED,
+          message: `Identical write detected ${secondsAgo}s ago.`,
+          voiceHintHinglish: lc.duplicateWrite(dup.spokenQty, dup.unit, secondsAgo),
+          details: { previousTxId: dup.txId, secondsAgo },
+        });
+      }
+    }
+
     const bal = store.balances.find((b) => b.skuId === sku.id && b.locationId === loc.id);
     const currQty = bal?.baseQty ?? 0;
     const nextQty = currQty + baseDelta;
@@ -1647,7 +1702,7 @@ export async function dispatchJuryTool(
       spokenQty: deltaQty,
       unit,
       baseUnit: sku.baseUnit,
-      actionType: rawArgs.actionType === 'deduct' ? 'deduct' : 'add',
+      actionType: actType,
       actorRole: state.activeRole,
       syncedToSheet: false,
       createdAtMs: Date.now(),
@@ -1691,6 +1746,13 @@ export async function dispatchJuryTool(
     }
     const src = findLocationInStore(store, String(rawArgs.sourceLocationId || ''), lang);
     const dst = findLocationInStore(store, String(rawArgs.destinationLocationId || ''), lang);
+    if (src.id === dst.id) {
+      throw new ClientGuardrailError({
+        code: ERROR_CODES.VALIDATION_ERROR,
+        message: 'Source and destination locations must be different.',
+        voiceHintHinglish: lc.differentBranchesRequired,
+      });
+    }
     const qty = Number(rawArgs.qty);
     const { unit, multiplier } = resolveUnitMultiplier(
       sku.baseUnit,
@@ -1703,10 +1765,29 @@ export async function dispatchJuryTool(
     const dstBal = store.balances.find((b) => b.skuId === sku.id && b.locationId === dst.id);
     const srcQty = srcBal?.baseQty ?? 0;
     if (srcQty < baseDelta) {
+      const alternatives = store.locations
+        .filter((l) => l.id !== src.id && l.id !== dst.id)
+        .map((l) => {
+          const avail = Number(
+            store.balances.find((b) => b.skuId === sku.id && b.locationId === l.id)?.baseQty ?? 0
+          );
+          return {
+            locationId: l.id,
+            locationName: l.name,
+            availableBaseQty: avail,
+            canFulfillFullRequest: avail >= baseDelta,
+          };
+        })
+        .sort((a, b) => b.availableBaseQty - a.availableBaseQty);
+      const bestAlt = alternatives.find((a) => a.canFulfillFullRequest);
+      const hint = bestAlt
+        ? lc.transferInsufficientHint(bestAlt.locationName, bestAlt.availableBaseQty, sku.baseUnit)
+        : '';
       throw new ClientGuardrailError({
         code: ERROR_CODES.INSUFFICIENT_STOCK,
         message: `Insufficient stock in ${src.name}`,
-        voiceHintHinglish: lc.transferInsufficient(src.name, srcQty, sku.baseUnit, ''),
+        voiceHintHinglish: lc.transferInsufficient(src.name, srcQty, sku.baseUnit, hint),
+        details: { availableAtSource: srcQty, alternatives },
       });
     }
     const newSrcQty = srcQty - baseDelta;
@@ -1847,8 +1928,15 @@ export async function dispatchJuryTool(
   if (toolName === 'undo_last_action') {
     const targetTxId = typeof rawArgs.targetTxId === 'string' ? rawArgs.targetTxId : null;
     const candidate = targetTxId
-      ? store.voiceLogs.find((v) => v.txId === targetTxId)
-      : store.voiceLogs.find((v) => !v.reverted && v.actionType !== 'undo_reversal');
+      ? store.voiceLogs.find(
+          (v) => (v.txId === targetTxId || v.transferGroupId === targetTxId) && v.actionType !== 'undo_reversal'
+        )
+      : store.voiceLogs.find(
+          (v) =>
+            !v.reverted &&
+            v.actionType !== 'undo_reversal' &&
+            (state.activeRole === 'owner' || v.actorRole === 'staff')
+        );
     if (!candidate || candidate.reverted) {
       throw new ClientGuardrailError({
         code: ERROR_CODES.NOTHING_TO_UNDO,
@@ -1867,13 +1955,16 @@ export async function dispatchJuryTool(
       ? store.voiceLogs.filter((v) => v.transferGroupId === candidate.transferGroupId && !v.reverted)
       : [candidate];
 
+    const compensatingTxIds: string[] = [];
     for (const row of groupRows) {
       row.reverted = true;
       row.canUndo = false;
       const bal = store.balances.find((b) => b.skuId === row.skuId && b.locationId === row.locationId);
       if (bal) bal.baseQty = Math.max(0, bal.baseQty - row.deltaQty);
+      const compId = crypto.randomUUID();
+      compensatingTxIds.push(compId);
       store.voiceLogs.unshift({
-        txId: crypto.randomUUID(),
+        txId: compId,
         transferGroupId: row.transferGroupId,
         revertedTxId: row.txId,
         skuId: row.skuId,
@@ -1910,7 +2001,7 @@ export async function dispatchJuryTool(
     });
     incrementAdminCounters(state, store.shopId, 1, 1);
     saveState(state);
-    return { revertedTxId: candidate.txId, receiptPreview };
+    return { revertedTxId: candidate.txId, compensatingTxIds, receiptPreview };
   }
 
   throw new ClientGuardrailError({
@@ -1922,7 +2013,7 @@ export async function dispatchJuryTool(
 
 export async function confirmJuryAction(
   confirmationId: string,
-  _forceDuplicate = false,
+  forceDuplicate = false,
   lang: AppLang = 'hi'
 ): Promise<{ toolName: string; result: Record<string, unknown> }> {
   const state = loadState();
@@ -1945,7 +2036,11 @@ export async function confirmJuryAction(
       voiceHintHinglish: lc.confirmation25sExpired,
     });
   }
-  const result = await dispatchJuryTool(conf.toolName, conf.payloadJson, lang);
+  const result = await dispatchJuryTool(
+    conf.toolName,
+    { ...conf.payloadJson, forceDuplicate },
+    lang
+  );
   const nextState = loadState();
   const nextStore = getActiveStore(nextState);
   nextStore.pendingConfirmation = null;
@@ -2559,43 +2654,62 @@ export async function runJuryFreeTextCommand(
     };
   }
 
-  // Match SKU by canonical name or aliases
-  const matchedSku =
-    store.skus.find((sku) => {
-      const names = [sku.canonicalName, ...sku.aliases].map((n) => n.toLowerCase());
-      return names.some((n) => lower.includes(n) || n.split(/\s+/).some((w) => w.length >= 3 && lower.includes(w)));
-    }) || store.skus[0];
+  const normalizedText = normalizeSpokenQuery(rawText);
 
-  // Parse first positive integer quantity in text if any
-  const qtyMatch = rawText.match(/\b(\d{1,4})\b/);
+  // Match SKU with noisy Hindi/Marathi/Hinglish resilience
+  const skuResolution = resolveSkuCandidates(store.skus, rawText, null, 3);
+  const topSkuCandidate = skuResolution.selectedSku || skuResolution.candidates[0];
+  const matchedSku =
+    (topSkuCandidate ? store.skus.find((s) => s.id === topSkuCandidate.skuId) : undefined) ||
+    store.skus[0];
+
+  // Parse quantity from digits or normalized Hindi/Marathi number words
+  const qtyMatch = normalizedText.match(/\b(\d{1,4})\b/) || rawText.match(/\b(\d{1,4})\b/);
   const parsedQty = qtyMatch ? Math.max(1, Math.min(500, Number(qtyMatch[1]))) : 10;
 
-  // Match location hint
+  // Detect spoken unit token (peti, carton, bag, katta, etc.) if valid for matched SKU
+  let detectedUnit = matchedSku.baseUnit;
+  for (const tok of `${rawText} ${normalizedText}`.split(/\s+/)) {
+    const unitRes = resolveUnitMultiplierPure(matchedSku.baseUnit, matchedSku.unitMultipliers, tok);
+    if (unitRes.ok && unitRes.unit !== matchedSku.baseUnit) {
+      detectedUnit = unitRes.unit;
+      break;
+    }
+  }
+
+  // Match location hint using Marathi/Hindi/Hinglish synonyms
   const mainLoc = store.locations[0];
   const godownLoc = store.locations[1] || store.locations[0];
   const branch2Loc = store.locations[2] || store.locations[0];
-  const targetLoc = lower.includes('godown') || lower.includes('गोदाम')
-    ? godownLoc
-    : lower.includes('branch') || lower.includes('ब्रांच')
-    ? branch2Loc
-    : mainLoc;
+  const matchedLocFromText = resolveBranchPure(store.locations, rawText);
+  const targetLoc =
+    matchedLocFromText ||
+    (lower.includes('godown') || lower.includes('godaam') || lower.includes('गोदाम') || lower.includes('गोडाऊन')
+      ? godownLoc
+      : lower.includes('branch') || lower.includes('dusri') || lower.includes('ब्रांच') || lower.includes('शाखा')
+      ? branch2Loc
+      : mainLoc);
 
   if (
     lower.includes('transfer') ||
     lower.includes('shift') ||
     lower.includes('bhej') ||
+    lower.includes('halav') ||
     lower.includes('ट्रांसफर') ||
-    lower.includes('पाठवा')
+    lower.includes('ट्रान्सफर') ||
+    lower.includes('पाठवा') ||
+    lower.includes('हलवा')
   ) {
     enforceJuryRbac(state.activeRole, 'transfer_stock', lang);
+    const dstLoc = targetLoc.id !== godownLoc.id ? targetLoc : mainLoc;
     const { normalizedArgs, summaryHinglish, spokenReadback } = await buildJuryReadback(
       'transfer_stock',
       {
         skuId: matchedSku.id,
         sourceLocationId: godownLoc.id,
-        destinationLocationId: mainLoc.id,
+        destinationLocationId: dstLoc.id,
         qty: parsedQty,
-        unit: matchedSku.baseUnit,
+        unit: detectedUnit,
       },
       lang
     );
@@ -2614,23 +2728,33 @@ export async function runJuryFreeTextCommand(
     lower.includes('plus') ||
     lower.includes('restock') ||
     lower.includes('jod') ||
+    lower.includes('joda') ||
     lower.includes('badha') ||
     lower.includes('sold') ||
     lower.includes('sale ') ||
     lower.includes('bech') ||
+    lower.includes('vikri') ||
     lower.includes('deduct') ||
     lower.includes('kam') ||
+    lower.includes('kami') ||
+    lower.includes('ghata') ||
     lower.includes('जोड़') ||
+    lower.includes('जोडा') ||
     lower.includes('बढ़ा') ||
-    lower.includes('बेच')
+    lower.includes('वाढवा') ||
+    lower.includes('बेच') ||
+    lower.includes('कमी')
   ) {
     const isDeduct =
       lower.includes('sold') ||
       lower.includes('bech') ||
       lower.includes('deduct') ||
       lower.includes('kam') ||
+      lower.includes('kami') ||
+      lower.includes('ghata') ||
       lower.includes('minus') ||
-      lower.includes('बेच');
+      lower.includes('बेच') ||
+      lower.includes('कमी');
     const actionType = isDeduct ? 'deduct' : 'add';
     const { normalizedArgs, summaryHinglish, spokenReadback } = await buildJuryReadback(
       'update_stock',
@@ -2638,7 +2762,7 @@ export async function runJuryFreeTextCommand(
         skuId: matchedSku.id,
         locationId: targetLoc.id,
         deltaQty: parsedQty,
-        unit: matchedSku.baseUnit,
+        unit: detectedUnit,
         actionType,
       },
       lang
@@ -2683,6 +2807,7 @@ export async function runJuryFreeTextCommand(
     lower.includes('kamai') ||
     lower.includes('report') ||
     lower.includes('summary') ||
+    lower.includes('सेल') ||
     lower.includes('बिक्री') ||
     lower.includes('विक्री') ||
     lower.includes('વેચાણ')

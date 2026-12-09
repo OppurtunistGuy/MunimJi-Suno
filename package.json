@@ -1,7 +1,9 @@
 {
-  "name": "react-example",
+  "name": "munim-ji-app",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "license": "PROPRIETARY",
+  "author": "Team Sakhi Speaks · Thinkable & Co",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

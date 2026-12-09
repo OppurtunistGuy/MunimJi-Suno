@@ -8,6 +8,8 @@ import {
   Search,
 } from 'lucide-react';
 import { UI_COPY, type AppLang } from '../lib/i18n';
+import { OWNER_UX_COPY } from '../lib/ownerUxCopy';
+import { computeTransferPreview } from '../shared/counterResilience';
 import type { ShopBootstrapDTO, StockSkuDTO } from '../shared/toolsContract';
 
 interface StockViewProps {
@@ -62,6 +64,7 @@ export const StockView: React.FC<StockViewProps> = ({
   onOpenPinModal,
 }) => {
   const copy = UI_COPY[lang].stock;
+  const uxCopy = OWNER_UX_COPY[lang];
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'alerts'>('all');
   const [adjustTarget, setAdjustTarget] = useState<StockSkuDTO | null>(null);
@@ -178,6 +181,16 @@ export const StockView: React.FC<StockViewProps> = ({
               {copy.lowAlerts}
             </button>
           </div>
+          {data.skus.length > 0 && data.locations.length >= 2 && (
+            <button
+              type="button"
+              onClick={() => openTransfer(filteredSkus[0] || data.skus[0])}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#F97316] px-3.5 text-xs font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600 whitespace-nowrap shrink-0"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
+              <span>{uxCopy.moveBetweenBranchesBtn}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -352,96 +365,208 @@ export const StockView: React.FC<StockViewProps> = ({
         </div>
       )}
 
-      {/* Transfer Stock Modal */}
-      {transferTarget && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45 p-4">
-          <form
-            onSubmit={submitTransfer}
-            className="w-full max-w-md rounded-2xl border border-[#E5E7EB] bg-white p-6 shadow-xl"
-          >
-            <h3 className="text-base font-bold text-slate-900">
-              {copy.transferBtn} · {transferTarget.canonicalName}
-            </h3>
-            <div className="mt-4 space-y-3">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">{copy.fromLabel}</label>
-                  <select
-                    value={srcLocId}
-                    onChange={(e) => setSrcLocId(e.target.value)}
-                    className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm"
-                  >
-                    {data.locations.map((l) => (
-                      <option key={l.id} value={l.id}>
-                        {l.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">{copy.toLabel}</label>
-                  <select
-                    value={dstLocId}
-                    onChange={(e) => setDstLocId(e.target.value)}
-                    className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm"
-                  >
-                    {data.locations.map((l) => (
-                      <option key={l.id} value={l.id}>
-                        {l.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">{copy.qtyLabel}</label>
-                  <input
-                    type="number"
-                    min="1"
-                    step="any"
-                    value={qty}
-                    onChange={(e) => setQty(e.target.value)}
-                    className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 font-mono text-sm"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">{copy.unitLabel}</label>
-                  <select
-                    value={unit}
-                    onChange={(e) => setUnit(e.target.value)}
-                    className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm"
-                  >
-                    <option value={transferTarget.baseUnit}>{transferTarget.baseUnit} (1x)</option>
-                    {Object.entries(transferTarget.unitMultipliers).map(([u, m]) => (
-                      <option key={u} value={u}>
-                        {u} ({m}x)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
+      {/* Transfer Stock Modal with Live Before/After & Insufficient-Stock Recovery */}
+      {transferTarget &&
+        (() => {
+          const balancesByLoc = new Map<string, number>(
+            transferTarget.locations.map((l) => [l.locationId, l.baseQty])
+          );
+          const preview = computeTransferPreview(
+            transferTarget,
+            data.locations,
+            balancesByLoc,
+            srcLocId,
+            dstLocId,
+            Number(qty) || 0,
+            unit || transferTarget.baseUnit
+          );
+          const bestAlternative = preview.alternatives.find((a) => a.canFulfillFullRequest);
+          const srcLocName =
+            data.locations.find((l) => l.id === srcLocId)?.name || 'Source';
+          const dstLocName =
+            data.locations.find((l) => l.id === dstLocId)?.name || 'Destination';
 
-            <div className="mt-5 flex gap-3">
-              <button
-                type="button"
-                onClick={() => setTransferTarget(null)}
-                className="min-h-[44px] flex-1 rounded-xl border border-slate-300 text-sm font-semibold text-slate-700"
+          return (
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45 p-4">
+              <form
+                onSubmit={submitTransfer}
+                className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#E5E7EB] bg-white p-6 shadow-xl"
               >
-                {copy.cancelBtn}
-              </button>
-              <button
-                type="submit"
-                className="min-h-[44px] flex-1 rounded-xl bg-[#F97316] px-2 text-sm font-semibold text-white hover:bg-orange-600"
-              >
-                {copy.stageTransferBtn}
-              </button>
+                <h3 className="text-base font-bold text-slate-900">
+                  {uxCopy.moveBetweenBranchesBtn}
+                </h3>
+                <div className="mt-4 space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      {uxCopy.selectItemLabel}
+                    </label>
+                    <select
+                      value={transferTarget.id}
+                      onChange={(e) => {
+                        const nextSku = data.skus.find((s) => s.id === e.target.value);
+                        if (nextSku) {
+                          setTransferTarget(nextSku);
+                          setUnit(nextSku.baseUnit);
+                        }
+                      }}
+                      className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm font-semibold text-slate-900"
+                    >
+                      {data.skus.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.canonicalName} ({s.totalBaseQty} {s.baseUnit})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700">{copy.fromLabel}</label>
+                      <select
+                        value={srcLocId}
+                        onChange={(e) => setSrcLocId(e.target.value)}
+                        className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                      >
+                        {data.locations.map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700">{copy.toLabel}</label>
+                      <select
+                        value={dstLocId}
+                        onChange={(e) => setDstLocId(e.target.value)}
+                        className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                      >
+                        {data.locations.map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700">{copy.qtyLabel}</label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="any"
+                        value={qty}
+                        onChange={(e) => setQty(e.target.value)}
+                        className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 font-mono text-sm"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700">{copy.unitLabel}</label>
+                      <select
+                        value={unit}
+                        onChange={(e) => setUnit(e.target.value)}
+                        className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                      >
+                        <option value={transferTarget.baseUnit}>{transferTarget.baseUnit} (1x)</option>
+                        {Object.entries(transferTarget.unitMultipliers).map(([u, m]) => (
+                          <option key={u} value={u}>
+                            {u} ({m}x)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Live Before -> After Balance Preview */}
+                  <div className="rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] p-3">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                      <span>{uxCopy.beforeAfterTitle}</span>
+                      <span className="font-mono tabular-nums text-slate-500">
+                        {uxCopy.beforeLabel} → {uxCopy.afterLabel}
+                      </span>
+                    </div>
+                    <div className="mt-2 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-semibold text-slate-800">{srcLocName}</span>
+                        <span
+                          className={`font-mono font-bold tabular-nums shrink-0 ${
+                            !preview.insufficientStock ? 'text-slate-900' : 'text-[#DC2626]'
+                          }`}
+                        >
+                          {preview.srcBefore} → {preview.srcAfter} {transferTarget.baseUnit}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-semibold text-slate-800">{dstLocName}</span>
+                        <span className="font-mono font-bold tabular-nums text-[#16A34A] shrink-0">
+                          {preview.dstBefore} → {preview.dstAfter} {transferTarget.baseUnit}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {preview.sameBranch && (
+                    <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+                      {uxCopy.sameBranchWarning}
+                    </p>
+                  )}
+
+                  {!preview.sameBranch && preview.insufficientStock && Number(qty) > 0 && (
+                    <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-[#DC2626]">
+                      <p className="font-semibold">
+                        {uxCopy.insufficientInlineError(
+                          srcLocName,
+                          preview.srcBefore,
+                          transferTarget.baseUnit
+                        )}
+                      </p>
+                      {bestAlternative && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextSrc = bestAlternative.locationId;
+                            setSrcLocId(nextSrc);
+                            if (dstLocId === nextSrc) {
+                              const fallbackDst = data.locations.find((l) => l.id !== nextSrc);
+                              if (fallbackDst) setDstLocId(fallbackDst.id);
+                            }
+                          }}
+                          className="mt-2 inline-flex min-h-[34px] items-center rounded-lg border border-red-300 bg-white px-2.5 text-xs font-bold text-[#DC2626] hover:bg-red-100/50"
+                        >
+                          {uxCopy.switchToBranchBtn(
+                            bestAlternative.locationName,
+                            bestAlternative.availableBaseQty,
+                            transferTarget.baseUnit
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-5 flex gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setTransferTarget(null)}
+                    className="min-h-[44px] flex-1 rounded-xl border border-slate-300 text-sm font-semibold text-slate-700"
+                  >
+                    {copy.cancelBtn}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!preview.valid || Number(qty) <= 0}
+                    className="min-h-[44px] flex-1 rounded-xl bg-[#F97316] px-2 text-sm font-semibold text-white hover:bg-orange-600 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+                  >
+                    {copy.stageTransferBtn}
+                  </button>
+                </div>
+              </form>
             </div>
-          </form>
-        </div>
-      )}
+          );
+        })()}
     </div>
   );
 };

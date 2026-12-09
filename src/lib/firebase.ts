@@ -1,5 +1,10 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
+  initializeAppCheck,
+  ReCaptchaEnterpriseProvider,
+  type AppCheck,
+} from 'firebase/app-check';
+import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
@@ -12,7 +17,7 @@ import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/fi
 import rawFirebaseConfig from '../../firebase-applet-config.json';
 import { pickConfiguredValue } from '../shared/envConfig';
 
-const env = import.meta.env as Record<string, string | undefined>;
+const env = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {});
 
 const resolvedFirebaseConfig = {
   apiKey: pickConfiguredValue(env.VITE_FIREBASE_API_KEY, rawFirebaseConfig.apiKey),
@@ -32,6 +37,10 @@ const resolvedFirebaseConfig = {
     env.VITE_FIREBASE_OAUTH_CLIENT_ID,
     rawFirebaseConfig.oAuthClientId
   ),
+  recaptchaSiteKey: pickConfiguredValue(
+    env.VITE_FIREBASE_RECAPTCHA_SITE_KEY,
+    rawFirebaseConfig.recaptchaSiteKey
+  ),
 };
 
 export const isFirebaseConfigured = Boolean(
@@ -41,6 +50,7 @@ export const isFirebaseConfigured = Boolean(
 );
 
 let app: FirebaseApp | null = null;
+let appCheckInstance: AppCheck | null = null;
 let authInstance: Auth | null = null;
 let firestoreInstance: Firestore | null = null;
 let googleProvider: GoogleAuthProvider | null = null;
@@ -56,6 +66,16 @@ if (isFirebaseConfigured) {
       messagingSenderId: resolvedFirebaseConfig.messagingSenderId || undefined,
       appId: resolvedFirebaseConfig.appId,
     });
+    if (typeof window !== 'undefined' && resolvedFirebaseConfig.recaptchaSiteKey) {
+      try {
+        appCheckInstance = initializeAppCheck(app, {
+          provider: new ReCaptchaEnterpriseProvider(resolvedFirebaseConfig.recaptchaSiteKey),
+          isTokenAutoRefreshEnabled: true,
+        });
+      } catch (appCheckErr) {
+        console.warn('Firebase App Check skipped:', appCheckErr);
+      }
+    }
     authInstance = getAuth(app);
     firestoreInstance = resolvedFirebaseConfig.firestoreDatabaseId
       ? getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId)
@@ -65,12 +85,14 @@ if (isFirebaseConfigured) {
   } catch (err) {
     console.warn('Firebase initialization skipped due to invalid config:', err);
     app = null;
+    appCheckInstance = null;
     authInstance = null;
     firestoreInstance = null;
     googleProvider = null;
   }
 }
 
+export const isAppCheckEnabled = Boolean(appCheckInstance);
 export const auth = authInstance;
 export const firestore = firestoreInstance as Firestore;
 

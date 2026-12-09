@@ -9,7 +9,14 @@ import {
 import { isFirebaseAdminConfigured } from '../lib/firebaseAdmin.ts';
 import { isGeminiConfigured } from '../lib/geminiClient.ts';
 import { requireAuth, type AuthedRequest } from '../middleware/auth.ts';
-import { runTextCommandTurn } from '../services/geminiOrchestrator.ts';
+import {
+  originProtectionMiddleware,
+  rateLimitMiddleware,
+} from '../middleware/securityGuard.ts';
+import {
+  runTextCommandTurn,
+  synthesizeMunimSpeechWav,
+} from '../services/geminiOrchestrator.ts';
 
 const SERVER_ERROR_BY_LANG: Record<AppLang, string> = {
   hi: 'सर्वर में त्रुटि आई, कृपया फिर से प्रयास करें।',
@@ -24,6 +31,20 @@ const SERVER_ERROR_BY_LANG: Record<AppLang, string> = {
 
 export const apiRouter = Router();
 
+apiRouter.use(originProtectionMiddleware);
+
+const juryCommandRateLimiter = rateLimitMiddleware({
+  maxRequests: 40,
+  windowMs: 60_000,
+  keyPrefix: 'jury_cmd',
+});
+
+const authenticatedApiRateLimiter = rateLimitMiddleware({
+  maxRequests: 100,
+  windowMs: 60_000,
+  keyPrefix: 'authed_api',
+});
+
 apiRouter.get('/health', (_req, res) => {
   res.json({
     status: 'ok',
@@ -35,7 +56,7 @@ apiRouter.get('/health', (_req, res) => {
   });
 });
 
-apiRouter.post('/jury-command', async (req, res) => {
+apiRouter.post('/jury-command', juryCommandRateLimiter, async (req, res) => {
   const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
   if (!isGeminiConfigured()) {
     return res.status(503).json({
@@ -76,7 +97,80 @@ apiRouter.post('/jury-command', async (req, res) => {
   }
 });
 
+apiRouter.post('/jury-tts', juryCommandRateLimiter, async (req, res) => {
+  const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
+  if (!isGeminiConfigured()) {
+    return res.status(503).json({
+      ok: false,
+      error: { code: 'KEY_NOT_SET', message: 'GEMINI_API_KEY key not set' },
+    });
+  }
+  try {
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!text) {
+      return res.status(400).json({
+        ok: false,
+        error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'text is required' },
+      });
+    }
+    const tts = await synthesizeMunimSpeechWav(text, preferredLanguage);
+    if (!tts) {
+      return res.status(502).json({
+        ok: false,
+        error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'TTS audio unavailable' },
+      });
+    }
+    res.json({ ok: true, ...tts });
+  } catch (err) {
+    console.error('POST /api/jury-tts error:', err);
+    res.status(500).json({
+      ok: false,
+      error: {
+        code: ERROR_CODES.VALIDATION_ERROR,
+        message: err instanceof Error ? err.message : 'TTS generation failed',
+      },
+    });
+  }
+});
+
 apiRouter.use(requireAuth);
+apiRouter.use(authenticatedApiRateLimiter);
+
+apiRouter.post('/tts', async (req: AuthedRequest, res) => {
+  const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
+  if (!isGeminiConfigured()) {
+    return res.status(503).json({
+      ok: false,
+      error: { code: 'KEY_NOT_SET', message: 'GEMINI_API_KEY key not set' },
+    });
+  }
+  try {
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!text) {
+      return res.status(400).json({
+        ok: false,
+        error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'text is required' },
+      });
+    }
+    const tts = await synthesizeMunimSpeechWav(text, preferredLanguage);
+    if (!tts) {
+      return res.status(502).json({
+        ok: false,
+        error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'TTS audio unavailable' },
+      });
+    }
+    res.json({ ok: true, ...tts });
+  } catch (err) {
+    console.error('POST /api/tts error:', err);
+    res.status(500).json({
+      ok: false,
+      error: {
+        code: ERROR_CODES.VALIDATION_ERROR,
+        message: err instanceof Error ? err.message : 'TTS generation failed',
+      },
+    });
+  }
+});
 
 apiRouter.post('/command', async (req: AuthedRequest, res) => {
   const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);

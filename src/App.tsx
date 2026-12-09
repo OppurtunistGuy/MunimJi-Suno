@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   BarChart3,
+  Database,
   Globe,
   History,
   IndianRupee,
@@ -9,8 +10,11 @@ import {
   LogOut,
   Mic,
   Package,
+  RefreshCw,
   Settings,
   ShieldCheck,
+  ShieldEllipsis,
+  Store,
   WifiOff,
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -22,6 +26,7 @@ import { ExcelUploadModal } from './components/ExcelUploadModal';
 import { type InlineAnalyticsKind, type InlineAnalyticsPayload } from './components/InlineAnalyticsCard';
 import { JurySandboxBanner } from './components/JurySandboxBanner';
 import { LanguagePickerModal } from './components/LanguagePickerModal';
+import { LegalTermsModal, TERMS_POLICY_VERSION } from './components/LegalTermsModal';
 import { PinModal } from './components/PinModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
@@ -54,6 +59,7 @@ import {
   executeGeminiToolCallOnClient,
   getUnsyncedVoiceLogs,
   importExcelDataToFirestore,
+  loadAllSampleTestDataInFirestore,
   loadShopBootstrap,
   markLedgerSyncedInFirestore,
   recordLiveIvrSession,
@@ -87,6 +93,7 @@ import {
   executeJuryGeminiToolCall,
   getJuryBootstrap,
   importJuryExcelData,
+  JURY_SAMPLE_PRESETS,
   loadJuryAdminState,
   recordJuryLiveIvrSession,
   resetJurySandbox,
@@ -103,8 +110,24 @@ import {
   type JuryPresetId,
 } from './lib/jurySandbox';
 import { LiveAudioController } from './lib/liveAudio';
+import { OWNER_UX_COPY } from './lib/ownerUxCopy';
+import {
+  buildScopeKey,
+  getCounterNoiseMode,
+  getTimeSavedSummary,
+  loadTimeSavedEvents,
+  recordTimeSavedEvent,
+  setCounterNoiseMode,
+  startActionTimer,
+  workflowFromToolName,
+  type CounterNoiseMode,
+  type TimeSavedEvent,
+  type TimeSavedSummary,
+  type WorkflowKind,
+} from './lib/timeSavedTracker';
 import {
   ERROR_CODES,
+  isSuperUserEmail,
   type AdminPlanTier,
   type AdminShopDTO,
   type AdminShopStatus,
@@ -227,20 +250,51 @@ export default function App() {
   const [shopLoginOpen, setShopLoginOpen] = useState(false);
   const [excelModalOpen, setExcelModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [legalTermsOpen, setLegalTermsOpen] = useState(false);
+  const [termsErrorHint, setTermsErrorHint] = useState(false);
+  const [termsAcceptedAt, setTermsAcceptedAt] = useState<string | null>(() => {
+    try {
+      const raw = localStorage.getItem('munimji_terms_accepted_v1');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { version?: string; acceptedAt?: string };
+      return parsed.version === TERMS_POLICY_VERSION && parsed.acceptedAt ? parsed.acceptedAt : null;
+    } catch {
+      return null;
+    }
+  });
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmationDTO | null>(null);
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
   const [confirmationBusy, setConfirmationBusy] = useState(false);
 
   const [voiceMode, setVoiceMode] = useState<'ptt' | 'handsfree'>('ptt');
+  const [noiseMode, setNoiseMode] = useState<CounterNoiseMode>(() => getCounterNoiseMode('default'));
+  const [timeSavedEvents, setTimeSavedEvents] = useState<TimeSavedEvent[]>(() =>
+    loadTimeSavedEvents('default')
+  );
+  const [timeSavedSummary, setTimeSavedSummary] = useState<TimeSavedSummary>(() =>
+    getTimeSavedSummary('default')
+  );
   const [isMicActive, setIsMicActive] = useState(false);
   const [isLiveConnected, setIsLiveConnected] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [commandBusy, setCommandBusy] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
+  const [sampleDataBusy, setSampleDataBusy] = useState(false);
+  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('munimji_voice_reply_v1');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [audioOutputBlocked, setAudioOutputBlocked] = useState(false);
   const [hasDriveToken, setHasDriveToken] = useState(false);
   const [transcripts, setTranscripts] = useState<TranscriptItem[]>([]);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const isSuperUser = Boolean(!juryMode && user && isSuperUserEmail(user.email, user.emailVerified));
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<LiveAudioController | null>(null);
@@ -248,6 +302,9 @@ export default function App() {
   const activeUserBubbleIdRef = useRef<string | null>(null);
   const activeBotBubbleIdRef = useRef<string | null>(null);
   const liveAnalyticsKindRef = useRef<InlineAnalyticsKind | null>(null);
+  const liveAudioReceivedInTurnRef = useRef(false);
+  const liveTurnOutTextRef = useRef('');
+  const ttsSeqRef = useRef(0);
   const clientIdleTimerRef = useRef<number | null>(null);
   const liveReadyRef = useRef(false);
   const liveRunIdRef = useRef(0);
@@ -257,6 +314,14 @@ export default function App() {
   langRef.current = lang;
   const juryModeRef = useRef(juryMode);
   juryModeRef.current = juryMode;
+  const noiseModeRef = useRef<CounterNoiseMode>(noiseMode);
+  noiseModeRef.current = noiseMode;
+  const voiceReplyEnabledRef = useRef(voiceReplyEnabled);
+  voiceReplyEnabledRef.current = voiceReplyEnabled;
+  const serverKeysRef = useRef(serverKeys);
+  serverKeysRef.current = serverKeys;
+  const pendingTimersRef = useRef<Map<string, () => number>>(new Map());
+  const liveToolTimerRef = useRef<(() => number) | null>(null);
   const handleSendTextCommandRef = useRef<((text: string) => Promise<void>) | null>(null);
 
   // Live voice session IVR telemetry refs
@@ -275,6 +340,44 @@ export default function App() {
       setToast((curr) => (curr?.id === id ? null : curr));
     }, 4500);
   }, []);
+
+  const currentScopeKey = useCallback(() => {
+    return buildScopeKey(
+      user?.uid || (juryModeRef.current ? 'jury' : 'anon'),
+      bootstrapRef.current?.shop.id
+    );
+  }, [user]);
+
+  const refreshTimeSavedState = useCallback(
+    (explicitScope?: string) => {
+      const scope = explicitScope || currentScopeKey();
+      const evs = loadTimeSavedEvents(scope);
+      setTimeSavedEvents(evs);
+      setTimeSavedSummary(getTimeSavedSummary(scope));
+    },
+    [currentScopeKey]
+  );
+
+  const trackTimedWorkflow = useCallback(
+    (
+      workflow: WorkflowKind,
+      durationMs: number,
+      label: string,
+      source: 'voice' | 'text' | 'ui' | 'preset' = 'voice'
+    ): TimeSavedEvent => {
+      const scope = currentScopeKey();
+      const ev = recordTimeSavedEvent({
+        scopeKey: scope,
+        workflow,
+        durationMs,
+        label,
+        source,
+      });
+      refreshTimeSavedState(scope);
+      return ev;
+    },
+    [currentScopeKey, refreshTimeSavedState]
+  );
 
   const appendTranscript = useCallback(
     (
@@ -439,6 +542,117 @@ export default function App() {
     [user]
   );
 
+  const ensureAudioController = useCallback(() => {
+    let ctrl = audioRef.current;
+    if (!ctrl) {
+      ctrl = new LiveAudioController();
+      audioRef.current = ctrl;
+    }
+    ctrl.setOnSpeakingChange((speaking) => {
+      setIsSpeaking(speaking);
+    });
+    ctrl.setOnPlaybackBlocked(() => {
+      setAudioOutputBlocked(true);
+      showToast('Browser muted speaker audio — tap "Tap to Hear Munim Ji" to enable voice.', 'info');
+    });
+    return ctrl;
+  }, [showToast]);
+
+  const handleUnlockAudioOutput = useCallback(async () => {
+    const ctrl = ensureAudioController();
+    ctrl.unlockOutputSynchronously();
+    const ok = await ctrl.resumeOutput();
+    if (ok) {
+      setAudioOutputBlocked(false);
+      showToast('Munim Ji voice audio enabled.', 'success');
+    }
+  }, [ensureAudioController, showToast]);
+
+  const handleToggleVoiceReply = useCallback(() => {
+    const next = !voiceReplyEnabledRef.current;
+    voiceReplyEnabledRef.current = next;
+    setVoiceReplyEnabled(next);
+    try {
+      localStorage.setItem('munimji_voice_reply_v1', next ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+    if (!next) {
+      ttsSeqRef.current += 1;
+      audioRef.current?.stopPlayback();
+    } else {
+      const ctrl = ensureAudioController();
+      ctrl.unlockOutputSynchronously();
+      void ctrl.resumeOutput().then((ok) => {
+        if (ok) setAudioOutputBlocked(false);
+      });
+    }
+  }, [ensureAudioController]);
+
+  const speakMunimText = useCallback(
+    async (text: string, opts?: { force?: boolean }) => {
+      const clean = text.trim();
+      if (!clean) return;
+      if (!opts?.force && !voiceReplyEnabledRef.current) return;
+
+      const audio = ensureAudioController();
+      audio.unlockOutputSynchronously();
+      const mySeq = ++ttsSeqRef.current;
+
+      try {
+        if (serverKeysRef.current.geminiConfigured) {
+          let ttsRes: { audioBase64?: string; mimeType?: string } | null = null;
+          if (user) {
+            ttsRes = await authedFetch('/api/tts', {
+              method: 'POST',
+              body: JSON.stringify({
+                text: clean,
+                preferredLanguage: langRef.current,
+              }),
+            });
+          } else if (juryModeRef.current) {
+            const raw = await fetch('/api/jury-tts', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                text: clean,
+                preferredLanguage: langRef.current,
+              }),
+            });
+            if (raw.ok) {
+              ttsRes = await raw.json().catch(() => null);
+            }
+          }
+
+          if (mySeq !== ttsSeqRef.current) return;
+          if (ttsRes?.audioBase64) {
+            const played = await audio.playWavBase64(
+              ttsRes.audioBase64,
+              ttsRes.mimeType || 'audio/wav'
+            );
+            if (played) {
+              setAudioOutputBlocked(false);
+              return;
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('Gemini TTS fallback to browser speechSynthesis:', err);
+      }
+
+      if (mySeq !== ttsSeqRef.current) return;
+      await audio.speakFallbackText(clean, langRef.current);
+    },
+    [authedFetch, ensureAudioController, user]
+  );
+
+  const handleReplayMessageVoice = useCallback(
+    (text: string) => {
+      void speakMunimText(text, { force: true });
+    },
+    [speakMunimText]
+  );
+
   const refreshBootstrap = useCallback(async () => {
     if (juryModeRef.current) {
       const data = getJuryBootstrap(langRef.current);
@@ -524,6 +738,42 @@ export default function App() {
     }
   }, [showToast, user]);
 
+  const handleLoadSampleData = useCallback(async () => {
+    if (!user || !isSuperUser) return;
+    ensureAudioController().unlockOutputSynchronously();
+    setSampleDataBusy(true);
+    try {
+      const curr = bootstrapRef.current;
+      const res = await loadAllSampleTestDataInFirestore(
+        user,
+        curr?.shop.id || 'shop_gupta',
+        curr?.shop.name || 'Gupta Kirana & General Store'
+      );
+      await refreshBootstrap();
+      if (adminUnlocked) {
+        await loadAdminWorkspace();
+      }
+      const msg = `Loaded full sample data across ${res.storesSeeded} stores (${res.itemsUpdated} records synced).`;
+      showToast(msg, 'success');
+      appendTranscript('system', msg);
+      void speakMunimText('Sample test data load ho gaya hai. Aap sabhi stores, stock aur voice logs check kar sakte hain.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to load sample data', 'error');
+    } finally {
+      setSampleDataBusy(false);
+    }
+  }, [
+    adminUnlocked,
+    appendTranscript,
+    ensureAudioController,
+    isSuperUser,
+    loadAdminWorkspace,
+    refreshBootstrap,
+    showToast,
+    speakMunimText,
+    user,
+  ]);
+
   useEffect(() => {
     let cancelled = false;
     const probeHealth = async (attempt = 0) => {
@@ -574,6 +824,15 @@ export default function App() {
       void refreshBootstrap();
     }
   }, [user, juryMode, refreshBootstrap]);
+
+  useEffect(() => {
+    const scope = currentScopeKey();
+    const savedNoise = getCounterNoiseMode(scope);
+    noiseModeRef.current = savedNoise;
+    setNoiseMode(savedNoise);
+    audioRef.current?.setNoiseProfile(savedNoise);
+    refreshTimeSavedState(scope);
+  }, [bootstrap?.shop.id, currentScopeKey, juryMode, refreshTimeSavedState, user]);
 
   const flushIvrTurn = useCallback(() => {
     const role = ivrCurrentTurnRoleRef.current;
@@ -683,6 +942,17 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!isMicActive) return;
+    const handleGestureUnlock = () => {
+      audioRef.current?.unlockOutputSynchronously();
+    };
+    window.addEventListener('pointerdown', handleGestureUnlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleGestureUnlock);
+    };
+  }, [isMicActive]);
+
   const resetClientIdleTimer = useCallback(() => {
     if (clientIdleTimerRef.current) {
       window.clearTimeout(clientIdleTimerRef.current);
@@ -698,12 +968,17 @@ export default function App() {
       for (const ev of events) {
         if (ev.type === 'confirmation:pending' && ev.payload) {
           const conf = ev.payload as PendingConfirmationDTO;
+          if (!pendingTimersRef.current.has(conf.id)) {
+            pendingTimersRef.current.set(conf.id, liveToolTimerRef.current || startActionTimer());
+            liveToolTimerRef.current = null;
+          }
           setDuplicateWarning(null);
           setPendingConfirmation(conf);
           upsertConfirmationCard(conf);
         } else if (ev.type === 'confirmation:cancelled') {
           const p = (ev.payload || {}) as { confirmationId?: string };
           if (p.confirmationId) {
+            pendingTimersRef.current.delete(p.confirmationId);
             updateActionCardByConfirmation(p.confirmationId, { status: 'cancelled' });
           }
           setPendingConfirmation(null);
@@ -724,7 +999,16 @@ export default function App() {
                 : typeof res.txOutId === 'string'
                 ? res.txOutId
                 : undefined;
-            const summaryMsg = receipt || msgText || UI_COPY[langRef.current].app.ledgerSaved;
+            const elapsedMs = liveToolTimerRef.current ? liveToolTimerRef.current() : 900;
+            liveToolTimerRef.current = null;
+            const savedEv = trackTimedWorkflow(
+              workflowFromToolName(p.toolName || 'update_stock'),
+              elapsedMs,
+              p.toolName || 'Voice ledger action',
+              'voice'
+            );
+            const savedHint = OWNER_UX_COPY[langRef.current].savedFasterToast(savedEv.savedSec);
+            const summaryMsg = `${receipt || msgText || UI_COPY[langRef.current].app.ledgerSaved} · ${savedHint}`;
             showToast(summaryMsg, 'success');
             if (p.toolName && p.toolName !== 'undo_last_action') {
               setTranscripts((prev) => {
@@ -756,7 +1040,13 @@ export default function App() {
         await refreshBootstrap();
       }
     },
-    [refreshBootstrap, showToast, updateActionCardByConfirmation, upsertConfirmationCard]
+    [
+      refreshBootstrap,
+      showToast,
+      trackTimedWorkflow,
+      updateActionCardByConfirmation,
+      upsertConfirmationCard,
+    ]
   );
 
   const startLiveVoice = useCallback(async () => {
@@ -764,7 +1054,15 @@ export default function App() {
       showToast(UI_COPY[langRef.current].counter.pausedNoticeTitle, 'error');
       return;
     }
-    let geminiReady = serverKeys.geminiConfigured;
+    // Synchronously create & unlock output AudioContext BEFORE any await (Safari/Chrome autoplay rule)
+    ttsSeqRef.current += 1;
+    const preAudio = ensureAudioController();
+    preAudio.unlockOutputSynchronously();
+    void preAudio.resumeOutput().then((ok) => {
+      if (ok) setAudioOutputBlocked(false);
+    });
+
+    let geminiReady = serverKeysRef.current.geminiConfigured;
     if (!geminiReady) {
       try {
         const res = await fetch('/api/health', { cache: 'no-store' });
@@ -859,6 +1157,8 @@ export default function App() {
 
     const runId = ++liveRunIdRef.current;
     liveReadyRef.current = false;
+    liveAudioReceivedInTurnRef.current = false;
+    liveTurnOutTextRef.current = '';
     audioPreBufferRef.current = [];
     activeUserBubbleIdRef.current = null;
     activeBotBubbleIdRef.current = null;
@@ -875,13 +1175,7 @@ export default function App() {
     setIsLiveConnected(false);
     setIsSpeaking(false);
 
-    const audio = audioRef.current ?? new LiveAudioController();
-    audio.setOnSpeakingChange((speaking) => {
-      if (runId === liveRunIdRef.current) {
-        setIsSpeaking(speaking);
-      }
-    });
-    audioRef.current = audio;
+    const audio = ensureAudioController();
 
     try {
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -902,7 +1196,8 @@ export default function App() {
           }
         },
         0.008,
-        voiceMode === 'handsfree'
+        voiceMode === 'handsfree',
+        noiseModeRef.current
       );
 
       const attachWsHandlers = (ws: WebSocket) => {
@@ -918,6 +1213,7 @@ export default function App() {
               role: curr?.user.activeRole || 'owner',
               locations: curr?.locations || [],
               preferredLanguage: langRef.current,
+              noiseProfile: noiseModeRef.current,
             })
           );
           resetClientIdleTimer();
@@ -928,6 +1224,8 @@ export default function App() {
           try {
             const msg = JSON.parse(event.data);
             if (msg.type === 'ready') {
+              liveAudioReceivedInTurnRef.current = false;
+              liveTurnOutTextRef.current = '';
               const bufferedFrames = audioPreBufferRef.current;
               audioPreBufferRef.current = [];
               for (const frame of bufferedFrames) {
@@ -939,39 +1237,57 @@ export default function App() {
               setIsLiveConnected(true);
               resetClientIdleTimer();
             } else if (msg.type === 'audio' && msg.data) {
-              audio.playPcm24kChunk(msg.data);
+              liveAudioReceivedInTurnRef.current = true;
+              resetClientIdleTimer();
+              try {
+                audio.playPcm24kChunk(msg.data);
+              } catch (audioErr) {
+                console.error('Audio playback failed:', audioErr);
+              }
             } else if (msg.type === 'interrupted') {
               audio.stopPlayback();
+              liveAudioReceivedInTurnRef.current = false;
+              liveTurnOutTextRef.current = '';
               activeBotBubbleIdRef.current = null;
               flushIvrTurn();
             } else if (msg.type === 'turn_complete') {
+              const turnOutText = liveTurnOutTextRef.current.trim();
+              const hadNativeAudio = liveAudioReceivedInTurnRef.current;
+              liveAudioReceivedInTurnRef.current = false;
+              liveTurnOutTextRef.current = '';
+
               const pendingKind = liveAnalyticsKindRef.current;
               const targetBotId = activeBotBubbleIdRef.current;
               const currBootstrap = bootstrapRef.current;
-              if (pendingKind && currBootstrap?.analyticsReport) {
-                const cardPayload: InlineAnalyticsPayload = {
-                  kind: pendingKind,
-                  analytics: currBootstrap.analyticsReport,
-                  cashflow: currBootstrap.cashflowBriefing,
-                };
-                setTranscripts((prev) => {
-                  let idx = targetBotId ? prev.findIndex((t) => t.id === targetBotId) : -1;
-                  if (idx < 0) {
-                    const revIdx = [...prev]
-                      .reverse()
-                      .findIndex((t) => t.role === 'assistant' && !t.actionCard);
-                    if (revIdx >= 0) idx = prev.length - 1 - revIdx;
-                  }
-                  if (idx < 0) return prev;
-                  const next = [...prev];
-                  next[idx] = { ...next[idx], analyticsCard: cardPayload };
-                  return next;
-                });
+              if (turnOutText.length > 0 || targetBotId !== null) {
+                if (pendingKind && currBootstrap?.analyticsReport) {
+                  const cardPayload: InlineAnalyticsPayload = {
+                    kind: pendingKind,
+                    analytics: currBootstrap.analyticsReport,
+                    cashflow: currBootstrap.cashflowBriefing,
+                  };
+                  setTranscripts((prev) => {
+                    let idx = targetBotId ? prev.findIndex((t) => t.id === targetBotId) : -1;
+                    if (idx < 0) {
+                      const revIdx = [...prev]
+                        .reverse()
+                        .findIndex((t) => t.role === 'assistant' && !t.actionCard);
+                      if (revIdx >= 0) idx = prev.length - 1 - revIdx;
+                    }
+                    if (idx < 0) return prev;
+                    const next = [...prev];
+                    next[idx] = { ...next[idx], analyticsCard: cardPayload };
+                    return next;
+                  });
+                }
+                liveAnalyticsKindRef.current = null;
+                activeUserBubbleIdRef.current = null;
+                activeBotBubbleIdRef.current = null;
               }
-              liveAnalyticsKindRef.current = null;
-              activeUserBubbleIdRef.current = null;
-              activeBotBubbleIdRef.current = null;
               flushIvrTurn();
+              if (!hadNativeAudio && turnOutText.length > 0 && voiceReplyEnabledRef.current) {
+                void speakMunimText(turnOutText);
+              }
             } else if (msg.type === 'input_transcript' && msg.text) {
               resetClientIdleTimer();
               appendStreamingTranscript('user', msg.text);
@@ -986,6 +1302,11 @@ export default function App() {
                   : `${prev}${msg.text}`;
             } else if (msg.type === 'output_transcript' && msg.text) {
               appendStreamingTranscript('assistant', msg.text);
+              const prevOut = liveTurnOutTextRef.current;
+              liveTurnOutTextRef.current =
+                prevOut.length > 0 && String(msg.text).startsWith(prevOut)
+                  ? String(msg.text)
+                  : `${prevOut}${msg.text}`;
               if (ivrCurrentTurnRoleRef.current && ivrCurrentTurnRoleRef.current !== 'assistant') {
                 flushIvrTurn();
               }
@@ -996,11 +1317,14 @@ export default function App() {
                   ? String(msg.text)
                   : `${prev}${msg.text}`;
             } else if (msg.type === 'tool_call') {
+              liveAudioReceivedInTurnRef.current = false;
+              liveTurnOutTextRef.current = '';
               resetClientIdleTimer();
               activeUserBubbleIdRef.current = null;
               activeBotBubbleIdRef.current = null;
               flushIvrTurn();
               const toolNameStr = String(msg.name || '');
+              liveToolTimerRef.current = startActionTimer();
               if (toolNameStr) {
                 ivrToolsRef.current.push(toolNameStr);
                 liveAnalyticsKindRef.current = inferAnalyticsKindFromTool(
@@ -1056,8 +1380,8 @@ export default function App() {
               showToast(msg.message || 'Live voice session error', 'error');
               await stopLiveVoice();
             }
-          } catch {
-            // ignore malformed WS frame
+          } catch (wsErr) {
+            console.error('Live WS message handling error:', wsErr);
           }
         };
 
@@ -1124,11 +1448,12 @@ export default function App() {
     appendStreamingTranscript,
     appendTranscript,
     applyServerEvents,
+    ensureAudioController,
     flushIvrTurn,
     lang,
     resetClientIdleTimer,
-    serverKeys.geminiConfigured,
     showToast,
+    speakMunimText,
     stopLiveVoice,
     user,
     voiceMode,
@@ -1149,12 +1474,30 @@ export default function App() {
     }
   };
 
+  const handleChangeNoiseMode = (mode: CounterNoiseMode) => {
+    const scope = currentScopeKey();
+    const next = setCounterNoiseMode(mode, scope);
+    noiseModeRef.current = next;
+    setNoiseMode(next);
+    audioRef.current?.setNoiseProfile(next);
+    const uxCopy = OWNER_UX_COPY[langRef.current];
+    showToast(next === 'noisy' ? uxCopy.busyShopHint : uxCopy.quietShopHint, 'info');
+  };
+
+  const handleRunNoiseCheck = async () => {
+    const ctrl = audioRef.current ?? new LiveAudioController();
+    audioRef.current = ctrl;
+    return ctrl.measureAmbientNoise(1500);
+  };
+
   const handleSendTextCommand = async (text: string) => {
     if (!user && !juryModeRef.current) return;
+    ensureAudioController().unlockOutputSynchronously();
     setCommandBusy(true);
+    const stopTimer = startActionTimer();
     appendTranscript('user', text);
     try {
-      if (juryModeRef.current && !serverKeys.geminiConfigured) {
+      if (juryModeRef.current && !serverKeysRef.current.geminiConfigured) {
         const res = await runJuryFreeTextCommand(text, langRef.current);
         await refreshBootstrap();
         const updated = getJuryBootstrap(langRef.current);
@@ -1166,16 +1509,23 @@ export default function App() {
             }
           : undefined;
         if (res.stagedConfirmation) {
+          pendingTimersRef.current.set(res.stagedConfirmation.id, stopTimer);
           setDuplicateWarning(null);
           setPendingConfirmation(res.stagedConfirmation);
           upsertConfirmationCard(res.stagedConfirmation);
+          void speakMunimText(
+            res.stagedConfirmation.spokenReadback || res.stagedConfirmation.summaryHinglish
+          );
         } else {
+          const ev = trackTimedWorkflow('stock_lookup', stopTimer(), text, 'text');
+          showToast(OWNER_UX_COPY[langRef.current].savedFasterToast(ev.savedSec), 'success');
           appendTranscript('assistant', res.assistantReply, undefined, analyticsCard);
+          void speakMunimText(res.assistantReply);
         }
         return;
       }
 
-      if (!serverKeys.geminiConfigured) {
+      if (!serverKeysRef.current.geminiConfigured) {
         const msg =
           'GEMINI_API_KEY key not set. Add GEMINI_API_KEY to enable live AI.';
         appendTranscript('system', msg);
@@ -1197,6 +1547,7 @@ export default function App() {
       ];
 
       let finalReply = '';
+      let lastStagedReadback = '';
       let inlineKind: InlineAnalyticsKind | null = null;
       for (let step = 0; step < 6; step++) {
         const curr = bootstrapRef.current;
@@ -1287,6 +1638,14 @@ export default function App() {
         }
 
         if (queuedEvents.length > 0) {
+          for (const ev of queuedEvents) {
+            if (ev.type === 'confirmation:pending' && ev.payload) {
+              const conf = ev.payload as PendingConfirmationDTO;
+              if (conf.spokenReadback || conf.summaryHinglish) {
+                lastStagedReadback = conf.spokenReadback || conf.summaryHinglish;
+              }
+            }
+          }
           await applyServerEvents(queuedEvents);
         }
         contents.push({ role: 'user', parts: responseParts });
@@ -1302,7 +1661,17 @@ export default function App() {
                 cashflow: currAfter.cashflowBriefing,
               }
             : undefined;
+        if (!pendingConfirmation && !analyticsCard) {
+          const ev = trackTimedWorkflow('stock_lookup', stopTimer(), text, 'text');
+          showToast(OWNER_UX_COPY[langRef.current].savedFasterToast(ev.savedSec), 'info');
+        } else if (analyticsCard) {
+          const ev = trackTimedWorkflow('stock_lookup', stopTimer(), text, 'text');
+          showToast(OWNER_UX_COPY[langRef.current].savedFasterToast(ev.savedSec), 'success');
+        }
         appendTranscript('assistant', finalReply, undefined, analyticsCard);
+        void speakMunimText(finalReply);
+      } else if (lastStagedReadback) {
+        void speakMunimText(lastStagedReadback);
       }
     } catch (err) {
       if (juryModeRef.current && !user) {
@@ -1318,11 +1687,19 @@ export default function App() {
               }
             : undefined;
           if (fallback.stagedConfirmation) {
+            pendingTimersRef.current.set(fallback.stagedConfirmation.id, stopTimer);
             setDuplicateWarning(null);
             setPendingConfirmation(fallback.stagedConfirmation);
             upsertConfirmationCard(fallback.stagedConfirmation);
+            void speakMunimText(
+              fallback.stagedConfirmation.spokenReadback ||
+                fallback.stagedConfirmation.summaryHinglish
+            );
           } else {
+            const ev = trackTimedWorkflow('stock_lookup', stopTimer(), text, 'text');
+            showToast(OWNER_UX_COPY[langRef.current].savedFasterToast(ev.savedSec), 'success');
             appendTranscript('assistant', fallback.assistantReply, undefined, analyticsCard);
+            void speakMunimText(fallback.assistantReply);
           }
           return;
         } catch {
@@ -1339,7 +1716,17 @@ export default function App() {
   handleSendTextCommandRef.current = handleSendTextCommand;
 
   const handleRunJuryPreset = async (presetId: JuryPresetId) => {
+    ensureAudioController().unlockOutputSynchronously();
+    if (!juryModeRef.current && user) {
+      const preset = JURY_SAMPLE_PRESETS.find((p) => p.id === presetId);
+      if (preset) {
+        await handleSendTextCommand(preset.promptByLang[langRef.current]);
+      }
+      return;
+    }
+
     setCommandBusy(true);
+    const stopTimer = startActionTimer();
     try {
       const res = await runJurySamplePreset(presetId, langRef.current);
       appendTranscript('user', res.userPrompt);
@@ -1353,11 +1740,18 @@ export default function App() {
           }
         : undefined;
       if (res.stagedConfirmation) {
+        pendingTimersRef.current.set(res.stagedConfirmation.id, stopTimer);
         setDuplicateWarning(null);
         setPendingConfirmation(res.stagedConfirmation);
         upsertConfirmationCard(res.stagedConfirmation);
+        void speakMunimText(
+          res.stagedConfirmation.spokenReadback || res.stagedConfirmation.summaryHinglish
+        );
       } else {
+        const ev = trackTimedWorkflow('stock_lookup', stopTimer(), res.userPrompt, 'preset');
+        showToast(OWNER_UX_COPY[langRef.current].savedFasterToast(ev.savedSec), 'success');
         appendTranscript('assistant', res.assistantReply, undefined, analyticsCard);
+        void speakMunimText(res.assistantReply);
       }
     } catch (err) {
       const msg =
@@ -1375,6 +1769,8 @@ export default function App() {
 
   const handleStageConfirmation = async (toolName: string, args: Record<string, unknown>) => {
     if (!user && !juryModeRef.current) return;
+    ensureAudioController().unlockOutputSynchronously();
+    const stopTimer = startActionTimer();
     try {
       setDuplicateWarning(null);
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
@@ -1394,8 +1790,10 @@ export default function App() {
           spokenReadback,
           currLang
         );
+        pendingTimersRef.current.set(staged.id, stopTimer);
         setPendingConfirmation(staged);
         upsertConfirmationCard(staged);
+        void speakMunimText(staged.spokenReadback || staged.summaryHinglish);
         return;
       }
       const execCtx: ClientExecContext = {
@@ -1418,8 +1816,10 @@ export default function App() {
         summaryHinglish,
         spokenReadback
       );
+      pendingTimersRef.current.set(staged.id, stopTimer);
       setPendingConfirmation(staged);
       upsertConfirmationCard(staged);
+      void speakMunimText(staged.spokenReadback || staged.summaryHinglish);
     } catch (err) {
       const msg =
         err instanceof ClientGuardrailError
@@ -1434,10 +1834,13 @@ export default function App() {
   const handleConfirmPending = async (id: string, forceDuplicate = false) => {
     if (!user && !juryModeRef.current) return;
     setConfirmationBusy(true);
+    const localTimer = pendingTimersRef.current.get(id) || startActionTimer();
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       const currLang = langRef.current;
+      const toolKind = pendingConfirmation?.toolName || 'update_stock';
+      const label = pendingConfirmation?.summaryHinglish || toolKind;
       const out = juryModeRef.current
         ? await confirmJuryAction(id, forceDuplicate, currLang)
         : await confirmClientAction(
@@ -1465,6 +1868,15 @@ export default function App() {
           ? res.messageText
           : undefined;
 
+      pendingTimersRef.current.delete(id);
+      const savedEv = trackTimedWorkflow(
+        workflowFromToolName(toolKind),
+        localTimer(),
+        label,
+        'ui'
+      );
+      const savedHint = OWNER_UX_COPY[currLang].savedFasterToast(savedEv.savedSec);
+
       setPendingConfirmation(null);
       setDuplicateWarning(null);
       updateActionCardByConfirmation(
@@ -1476,7 +1888,7 @@ export default function App() {
         },
         receiptText || UI_COPY[currLang].app.ledgerSaved
       );
-      showToast(receiptText || UI_COPY[currLang].app.ledgerSaved, 'success');
+      showToast(`${receiptText || UI_COPY[currLang].app.ledgerSaved} · ${savedHint}`, 'success');
       await refreshBootstrap();
     } catch (err) {
       if (err instanceof ClientGuardrailError) {
@@ -1557,6 +1969,7 @@ export default function App() {
 
   const handleUndoTx = async (txId: string) => {
     if (!user && !juryModeRef.current) return;
+    const stopTimer = startActionTimer();
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
@@ -1570,6 +1983,8 @@ export default function App() {
           { targetTxId: txId }
         );
       }
+      const ev = trackTimedWorkflow('undo_reversal', stopTimer(), `Undo ${txId}`, 'ui');
+      const savedHint = OWNER_UX_COPY[currLang].savedFasterToast(ev.savedSec);
       setTranscripts((prev) =>
         prev.map((item) =>
           item.actionCard?.txId === txId
@@ -1577,7 +1992,7 @@ export default function App() {
             : item
         )
       );
-      showToast(UI_COPY[currLang].app.txReversed, 'success');
+      showToast(`${UI_COPY[currLang].app.txReversed} · ${savedHint}`, 'success');
       appendTranscript('system', UI_COPY[currLang].app.txReversedTimeline);
       await refreshBootstrap();
     } catch (err) {
@@ -1595,12 +2010,17 @@ export default function App() {
     if (!user && !juryModeRef.current) {
       throw new Error('Sign in required');
     }
+    const stopTimer = startActionTimer();
     const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
     const currLang = langRef.current;
     const result = juryModeRef.current
       ? await importJuryExcelData(payload, currLang)
       : await importExcelDataToFirestore(user!.uid, currShopId, payload, currLang);
-    showToast(result.summaryText, 'success');
+    const ev = trackTimedWorkflow('excel_sync', stopTimer(), `Import ${payload.fileName}`, 'ui');
+    showToast(
+      `${result.summaryText} · ${OWNER_UX_COPY[currLang].savedFasterToast(ev.savedSec)}`,
+      'success'
+    );
     appendTranscript('assistant', result.summaryText, {
       toolName: 'excel_import',
       title: UI_COPY[currLang].app.excelSyncedTitle(payload.fileName),
@@ -1721,7 +2141,39 @@ export default function App() {
     );
   };
 
+  const acceptTermsPolicy = () => {
+    const iso = new Date().toISOString();
+    setTermsAcceptedAt(iso);
+    setTermsErrorHint(false);
+    try {
+      localStorage.setItem(
+        'munimji_terms_accepted_v1',
+        JSON.stringify({ version: TERMS_POLICY_VERSION, acceptedAt: iso })
+      );
+    } catch {
+      // ignore storage failure
+    }
+  };
+
+  const toggleTermsPolicy = (checked: boolean) => {
+    if (checked) {
+      acceptTermsPolicy();
+    } else {
+      setTermsAcceptedAt(null);
+      try {
+        localStorage.removeItem('munimji_terms_accepted_v1');
+      } catch {
+        // ignore
+      }
+    }
+  };
+
   const handleEnterJuryMode = () => {
+    if (!termsAcceptedAt) {
+      setTermsErrorHint(true);
+      showToast('Please accept the Terms of Use & Proprietary IP Policy to continue.', 'error');
+      return;
+    }
     juryModeRef.current = true;
     setJuryMode(true);
     setBootstrapError(null);
@@ -1770,6 +2222,11 @@ export default function App() {
   };
 
   const handleGoogleSignIn = async () => {
+    if (!termsAcceptedAt) {
+      setTermsErrorHint(true);
+      showToast('Please accept the Terms of Use & Proprietary IP Policy to continue.', 'error');
+      return;
+    }
     if (!isFirebaseConfigured) {
       showToast('Firebase key not set (VITE_FIREBASE_API_KEY / VITE_FIREBASE_PROJECT_ID)', 'error');
       return;
@@ -1844,6 +2301,7 @@ export default function App() {
   const handleSyncUnsyncedRows = async () => {
     if (!user) return;
     setSyncBusy(true);
+    const stopTimer = startActionTimer();
     try {
       let token = getCachedGoogleAccessToken();
       if (!token) {
@@ -1873,7 +2331,11 @@ export default function App() {
       if (syncedIds.length > 0) {
         await markLedgerSyncedInFirestore(user.uid, currShopId, syncedIds);
       }
-      showToast(UI_COPY[currLang].app.rowsAppended(res.appendedCount ?? 0), 'success');
+      const ev = trackTimedWorkflow('excel_sync', stopTimer(), 'Google Sheets sync', 'ui');
+      showToast(
+        `${UI_COPY[currLang].app.rowsAppended(res.appendedCount ?? 0)} · ${OWNER_UX_COPY[currLang].savedFasterToast(ev.savedSec)}`,
+        'success'
+      );
       await refreshBootstrap();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Sheet sync failed', 'error');
@@ -2004,6 +2466,47 @@ export default function App() {
                     : copy.app.signInGoogle}
                 </span>
               </button>
+
+              {/* Binding IP & Terms Consent Gate */}
+              <div
+                className={`mt-4 rounded-xl border p-3 text-left transition-colors ${
+                  termsErrorHint && !termsAcceptedAt
+                    ? 'border-red-300 bg-red-50'
+                    : 'border-slate-200 bg-[#FAF9F6]'
+                }`}
+              >
+                <label className="flex cursor-pointer items-start gap-2.5 text-[11px] leading-relaxed text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(termsAcceptedAt)}
+                    onChange={(e) => toggleTermsPolicy(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-[#F97316]"
+                  />
+                  <span>
+                    I bind and agree to the{' '}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setLegalTermsOpen(true);
+                      }}
+                      className="font-bold text-[#F97316] underline hover:text-orange-700"
+                    >
+                      Terms of Use &amp; Proprietary IP Policy
+                    </button>
+                    . Unauthorized copying, cloning, modification, or reverse engineering without written consent from Thinkable &amp; Co / Team Sakhi Speaks is strictly prohibited and actionable by law.
+                  </span>
+                </label>
+                {termsErrorHint && !termsAcceptedAt && (
+                  <p className="mt-1.5 text-[11px] font-semibold text-[#DC2626]">
+                    Please accept the Terms &amp; IP Policy above before entering.
+                  </p>
+                )}
+              </div>
+
+              <p className="mt-4 text-center text-[10px] text-slate-400">
+                © 2026 Team Sakhi Speaks · Thinkable &amp; Co · All Rights Reserved (Proprietary IP)
+              </p>
             </main>
           </div>
         </div>
@@ -2013,6 +2516,12 @@ export default function App() {
           isFirstLaunch={false}
           onSelectLanguage={(nextLang) => void handleSelectLanguage(nextLang)}
           onClose={() => setLanguagePickerOpen(false)}
+        />
+        <LegalTermsModal
+          open={legalTermsOpen}
+          acceptedAtIso={termsAcceptedAt}
+          onClose={() => setLegalTermsOpen(false)}
+          onAccept={acceptTermsPolicy}
         />
       </div>
     );
@@ -2024,6 +2533,15 @@ export default function App() {
     }
     if (!user) return;
     await verifyAdminPinInFirestore(user.uid, pin);
+    if (isMicActive) {
+      await stopLiveVoice();
+    }
+    setAdminUnlocked(true);
+    void loadAdminWorkspace();
+  };
+
+  const handleOpenAdminDirect = async () => {
+    if (juryMode || !isSuperUser || !user) return;
     if (isMicActive) {
       await stopLiveVoice();
     }
@@ -2258,6 +2776,14 @@ export default function App() {
             <LogOut className="h-4 w-4" />
             <span>{juryMode ? 'Exit Jury Mode' : copy.header.signOut}</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setLegalTermsOpen(true)}
+            className="w-full px-3 pt-1 text-left text-[10px] font-medium text-slate-400 hover:text-[#F97316]"
+          >
+            © 2026 Thinkable &amp; Co · Terms &amp; IP Policy
+          </button>
         </div>
       </aside>
 
@@ -2370,6 +2896,59 @@ export default function App() {
           />
         )}
 
+        {isSuperUser && !juryMode && (
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#0F172A] px-4 py-3 text-white shadow-xs">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded bg-[#F97316] px-2 py-0.5 text-[11px] font-bold text-white">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span>Super User</span>
+                </span>
+                <span className="truncate font-mono text-xs text-slate-300">
+                  {user?.email}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-300">
+                Sample test data controls, 3 sample Kirana stores, Voice Logs, &amp; direct Admin Console unlocked.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={sampleDataBusy}
+                onClick={() => void handleLoadSampleData()}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#F97316] px-3 text-xs font-bold text-white transition-transform active:scale-[0.98] hover:bg-orange-600 disabled:opacity-50 cursor-pointer"
+              >
+                {sampleDataBusy ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Database className="h-3.5 w-3.5" />
+                )}
+                <span>{sampleDataBusy ? 'Loading Sample Data…' : 'Load Sample Data'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShopLoginOpen(true)}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-semibold text-white hover:bg-slate-700 cursor-pointer"
+              >
+                <Store className="h-3.5 w-3.5 text-[#F97316]" />
+                <span>Stores ({bootstrap?.availableShops.length || 3})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleOpenAdminDirect()}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-semibold text-white hover:bg-slate-700 cursor-pointer"
+              >
+                <ShieldEllipsis className="h-3.5 w-3.5 text-[#F97316]" />
+                <span>Admin Console</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {bootstrapError && (
           <div className="mb-5 flex items-center justify-between gap-2 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-[#DC2626]">
             <span>{bootstrapError}</span>
@@ -2397,12 +2976,14 @@ export default function App() {
                 isMicActive={isMicActive}
                 isSpeaking={isSpeaking}
                 voiceMode={voiceMode}
+                noiseMode={noiseMode}
                 micLevel={micLevel}
                 transcripts={transcripts}
                 commandBusy={commandBusy}
                 confirmationBusy={confirmationBusy}
                 pendingConfirmationId={pendingConfirmation?.id ?? null}
                 onChangeVoiceMode={handleChangeVoiceMode}
+                onChangeNoiseMode={handleChangeNoiseMode}
                 onToggleMic={handleToggleMic}
                 onSendTextCommand={handleSendTextCommand}
                 onConfirmAction={(id) => handleConfirmPending(id, Boolean(duplicateWarning))}
@@ -2412,7 +2993,13 @@ export default function App() {
                 onOpenPinModal={() => setPinModalOpen(true)}
                 onOpenAnalytics={() => setActiveTab('analytics')}
                 isJuryMode={juryMode}
+                isSuperUser={isSuperUser}
                 geminiConfigured={serverKeys.geminiConfigured}
+                voiceReplyEnabled={voiceReplyEnabled}
+                audioOutputBlocked={audioOutputBlocked}
+                onToggleVoiceReply={handleToggleVoiceReply}
+                onUnlockAudioOutput={() => void handleUnlockAudioOutput()}
+                onReplayMessageVoice={handleReplayMessageVoice}
                 onRunJuryPreset={handleRunJuryPreset}
               />
             )}
@@ -2441,6 +3028,8 @@ export default function App() {
               <AnalyticsView
                 data={bootstrap}
                 lang={lang}
+                timeSavedSummary={timeSavedSummary}
+                timeSavedEvents={timeSavedEvents}
                 onOpenPinModal={() => setPinModalOpen(true)}
               />
             )}
@@ -2536,6 +3125,15 @@ export default function App() {
         onSyncUnsyncedRows={handleSyncUnsyncedRows}
         isJuryMode={juryMode}
         firebaseConfigured={isFirebaseConfigured && serverKeys.firebaseConfigured}
+        noiseMode={noiseMode}
+        onChangeNoiseMode={handleChangeNoiseMode}
+        onRunNoiseCheck={handleRunNoiseCheck}
+        onOpenLegalTerms={() => setLegalTermsOpen(true)}
+        isSuperUser={isSuperUser}
+        superUserEmail={user?.email || null}
+        sampleLoadBusy={sampleDataBusy}
+        onLoadSampleData={handleLoadSampleData}
+        onOpenAdminDirect={() => void handleOpenAdminDirect()}
       />
 
       {/* Native-Script Language Picker Modal */}
@@ -2548,6 +3146,14 @@ export default function App() {
           setLanguagePickerOpen(false);
           setLanguagePickerFirstLaunch(false);
         }}
+      />
+
+      {/* Binding Terms of Use & Proprietary IP Policy Modal */}
+      <LegalTermsModal
+        open={legalTermsOpen}
+        acceptedAtIso={termsAcceptedAt}
+        onClose={() => setLegalTermsOpen(false)}
+        onAccept={termsAcceptedAt ? undefined : acceptTermsPolicy}
       />
 
       {/* Admin 4-Digit PIN Modal (disabled in Jury Mode) */}

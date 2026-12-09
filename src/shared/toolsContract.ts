@@ -6,6 +6,18 @@ export type UserRole = (typeof USER_ROLES)[number];
 export const APP_LANGS = ['hi', 'mr', 'gu', 'te', 'kn', 'bn', 'ta', 'en'] as const;
 export type AppLang = (typeof APP_LANGS)[number];
 
+export const SUPER_USER_EMAILS = ['nik.patil4696@gmail.com'] as const;
+
+export function isSuperUserEmail(
+  email?: string | null,
+  emailVerified?: boolean | null
+): boolean {
+  if (!email || emailVerified === false) return false;
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return false;
+  return (SUPER_USER_EMAILS as readonly string[]).includes(normalized);
+}
+
 export interface LanguageMeta {
   code: AppLang;
   nativeName: string;
@@ -51,6 +63,8 @@ export type SchedulingPolicy = (typeof SCHEDULING_POLICIES)[number];
 
 export const ERROR_CODES = {
   FORBIDDEN_RBAC: '403_FORBIDDEN',
+  ORIGIN_NOT_ALLOWED: 'ORIGIN_NOT_ALLOWED',
+  RATE_LIMITED: 'RATE_LIMITED',
   UNKNOWN_ENTITY_ID: 'UNKNOWN_ENTITY_ID',
   DISAMBIGUATION_REQUIRED: 'DISAMBIGUATION_REQUIRED',
   CONFIRMATION_REQUIRED: 'CONFIRMATION_REQUIRED',
@@ -59,6 +73,7 @@ export const ERROR_CODES = {
   INSUFFICIENT_STOCK: 'INSUFFICIENT_STOCK',
   UNDO_WINDOW_EXPIRED: 'UNDO_WINDOW_EXPIRED',
   NOTHING_TO_UNDO: 'NOTHING_TO_UNDO',
+  INVALID_PIN: 'INVALID_PIN',
   VALIDATION_ERROR: 'VALIDATION_ERROR',
 } as const;
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
@@ -188,8 +203,8 @@ export const TOOL_REGISTRY = {
   },
   resolve_sku: {
     name: 'resolve_sku',
-    executionMode: 'NON_BLOCKING',
-    schedulingPolicy: 'SILENT',
+    executionMode: 'BLOCKING',
+    schedulingPolicy: 'BLOCKING',
     allowedRoles: ['owner', 'staff'],
     requiresConfirmation: false,
     inputSchema: ResolveSkuInputSchema,

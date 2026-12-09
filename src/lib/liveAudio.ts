@@ -18,7 +18,9 @@ export function float32ToPcm16Base64(float32: Float32Array): string {
 }
 
 export function pcm16Base64ToFloat32(base64: string): Float32Array {
-  const binary = atob(base64);
+  const normalized = base64.replace(/-/g, '+').replace(/_/g, '/').replace(/\s+/g, '');
+  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
+  const binary = atob(padded);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
@@ -162,12 +164,17 @@ export function createSynthesizedVoiceSampleWavUrl(durationSeconds: number, seed
   return URL.createObjectURL(blob);
 }
 
+export type AudioNoiseProfile = 'quiet' | 'noisy';
+
 export class LiveAudioController {
   private inputCtx: AudioContext | null = null;
   private outputCtx: AudioContext | null = null;
+  private outputGain: GainNode | null = null;
   private mediaStream: MediaStream | null = null;
   private processor: ScriptProcessorNode | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private highPassFilter: BiquadFilterNode | null = null;
+  private compressorNode: DynamicsCompressorNode | null = null;
   private silentSink: GainNode | null = null;
   private mixDest: MediaStreamAudioDestinationNode | null = null;
   private mediaRecorder: MediaRecorder | null = null;
@@ -175,21 +182,114 @@ export class LiveAudioController {
   private recorderMimeType = '';
   private nextStartTime = 0;
   private activeSources = new Set<AudioBufferSourceNode>();
+  private activeHtmlAudio: HTMLAudioElement | null = null;
+  private pendingPcmQueue: string[] = [];
+  private drainingPcmQueue = false;
   private sessionSeq = 0;
   private speaking = false;
   private capturing = false;
   private onSpeakingChange?: (speaking: boolean) => void;
+  private onPlaybackBlocked?: () => void;
+  private playbackBlockedNotified = false;
   private frameHandler: ((base64Pcm: string, rmsLevel: number) => void) | null = null;
   private vadThreshold = 0.008;
   private vadHangoverFrames = 0;
   private handsFreeMode = false;
+  private noiseProfile: AudioNoiseProfile = 'quiet';
+
+  public setNoiseProfile(profile: AudioNoiseProfile): void {
+    this.noiseProfile = profile === 'noisy' ? 'noisy' : 'quiet';
+    this.vadThreshold = this.noiseProfile === 'noisy' ? 0.022 : 0.008;
+    if (this.highPassFilter && this.inputCtx && this.inputCtx.state !== 'closed') {
+      try {
+        this.highPassFilter.frequency.setValueAtTime(
+          this.noiseProfile === 'noisy' ? 85 : 25,
+          this.inputCtx.currentTime
+        );
+      } catch {
+        // ignore audio param update errors
+      }
+    }
+    if (this.compressorNode && this.inputCtx && this.inputCtx.state !== 'closed') {
+      try {
+        const t = this.inputCtx.currentTime;
+        this.compressorNode.threshold.setValueAtTime(this.noiseProfile === 'noisy' ? -24 : 0, t);
+        this.compressorNode.ratio.setValueAtTime(this.noiseProfile === 'noisy' ? 4 : 1, t);
+      } catch {
+        // ignore audio param update errors
+      }
+    }
+  }
 
   public setOnSpeakingChange(cb?: (speaking: boolean) => void): void {
     this.onSpeakingChange = cb;
   }
 
+  public setOnPlaybackBlocked(cb?: () => void): void {
+    this.onPlaybackBlocked = cb;
+  }
+
+  private ensureOutputPipeline(): AudioContext {
+    if (!this.outputCtx || this.outputCtx.state === 'closed') {
+      this.outputCtx = createAudioContext(24000);
+      this.outputGain = null;
+      this.mixDest = null;
+    }
+    if (!this.outputGain) {
+      const gain = this.outputCtx.createGain();
+      gain.gain.value = 1.0;
+      gain.connect(this.outputCtx.destination);
+      this.outputGain = gain;
+    }
+    return this.outputCtx;
+  }
+
+  // Must be invoked synchronously inside the user's click/tap handler before any `await`
+  // so Chrome/Safari/iOS autoplay policy unlocks Web Audio playback for future WS chunks.
+  public unlockOutputSynchronously(): void {
+    try {
+      const ctx = this.ensureOutputPipeline();
+      this.playbackBlockedNotified = false;
+      if (ctx.state === 'suspended') {
+        void ctx
+          .resume()
+          .then(() => {
+            this.flushPendingPcmQueue();
+          })
+          .catch(() => {});
+      }
+      const silentBuf = ctx.createBuffer(1, 1, ctx.sampleRate || 24000);
+      const src = ctx.createBufferSource();
+      src.buffer = silentBuf;
+      src.connect(this.outputGain || ctx.destination);
+      src.start(0);
+      if (ctx.state === 'running') {
+        this.flushPendingPcmQueue();
+      }
+    } catch {
+      // ignore unlock errors if browser blocks audio context creation
+    }
+  }
+
+  public async resumeOutput(): Promise<boolean> {
+    try {
+      const ctx = this.ensureOutputPipeline();
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+      if (ctx.state === 'running') {
+        this.playbackBlockedNotified = false;
+        this.flushPendingPcmQueue();
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   private updateSpeakingState(): void {
-    const next = this.activeSources.size > 0;
+    const next = this.activeSources.size > 0 || Boolean(this.activeHtmlAudio);
     if (next !== this.speaking) {
       this.speaking = next;
       this.onSpeakingChange?.(next);
@@ -314,7 +414,7 @@ export class LiveAudioController {
     this.mixDest = null;
   }
 
-  private async cleanupMediaAndContexts(): Promise<void> {
+  private async cleanupMediaAndContexts(closeOutputCtx = true): Promise<void> {
     this.capturing = false;
     this.frameHandler = null;
     if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
@@ -330,6 +430,8 @@ export class LiveAudioController {
     this.teardownMixNodes();
     try {
       this.processor?.disconnect();
+      this.highPassFilter?.disconnect();
+      this.compressorNode?.disconnect();
       this.sourceNode?.disconnect();
       this.silentSink?.disconnect();
     } catch {
@@ -338,30 +440,45 @@ export class LiveAudioController {
     this.mediaStream?.getTracks().forEach((t) => t.stop());
     this.mediaStream = null;
     this.processor = null;
+    this.highPassFilter = null;
+    this.compressorNode = null;
     this.sourceNode = null;
     this.silentSink = null;
 
     const inCtx = this.inputCtx;
-    const outCtx = this.outputCtx;
     this.inputCtx = null;
-    this.outputCtx = null;
-
     if (inCtx && inCtx.state !== 'closed') {
       await inCtx.close().catch(() => {});
     }
-    if (outCtx && outCtx.state !== 'closed') {
-      await outCtx.close().catch(() => {});
+
+    if (closeOutputCtx) {
+      try {
+        this.outputGain?.disconnect();
+      } catch {
+        // ignore
+      }
+      this.outputGain = null;
+      const outCtx = this.outputCtx;
+      this.outputCtx = null;
+      if (outCtx && outCtx.state !== 'closed') {
+        await outCtx.close().catch(() => {});
+      }
     }
   }
 
   public async startMic(
     onAudioFrame: (base64Pcm: string, rmsLevel: number) => void,
     vadThreshold = 0.008,
-    handsFreeMode = false
+    handsFreeMode = false,
+    noiseProfile?: AudioNoiseProfile
   ): Promise<boolean> {
     const mySeq = ++this.sessionSeq;
     this.frameHandler = onAudioFrame;
-    this.vadThreshold = vadThreshold;
+    if (noiseProfile) {
+      this.setNoiseProfile(noiseProfile);
+    } else {
+      this.vadThreshold = vadThreshold;
+    }
     this.vadHangoverFrames = 0;
     this.handsFreeMode = handsFreeMode;
 
@@ -370,15 +487,13 @@ export class LiveAudioController {
       if (this.inputCtx.state === 'suspended') {
         await this.inputCtx.resume().catch(() => {});
       }
-      if (!this.outputCtx || this.outputCtx.state === 'closed') {
-        this.outputCtx = createAudioContext(24000);
-        this.teardownMixNodes();
-      }
-      if (this.outputCtx.state === 'suspended') {
-        await this.outputCtx.resume().catch(() => {});
+      const outCtx = this.ensureOutputPipeline();
+      if (outCtx.state === 'suspended') {
+        await outCtx.resume().catch(() => {});
       }
       if (mySeq !== this.sessionSeq) return false;
-      this.nextStartTime = this.outputCtx.currentTime;
+      this.setNoiseProfile(noiseProfile || this.noiseProfile);
+      this.nextStartTime = outCtx.currentTime;
       this.mediaStream.getAudioTracks().forEach((t) => {
         t.enabled = true;
       });
@@ -387,7 +502,8 @@ export class LiveAudioController {
       return true;
     }
 
-    await this.cleanupMediaAndContexts();
+    // Keep outputCtx unlocked across mic setup so user-gesture blessing is preserved
+    await this.cleanupMediaAndContexts(false);
     if (mySeq !== this.sessionSeq) {
       return false;
     }
@@ -396,9 +512,8 @@ export class LiveAudioController {
       throw new Error('Microphone access requires HTTPS or a supported browser.');
     }
 
-    // Create & resume AudioContexts inside user gesture before awaiting getUserMedia
     const inputCtx = createAudioContext(16000);
-    const outputCtx = createAudioContext(24000);
+    const outputCtx = this.ensureOutputPipeline();
     if (inputCtx.state === 'suspended') {
       await inputCtx.resume().catch(() => {});
     }
@@ -429,19 +544,21 @@ export class LiveAudioController {
       }
     } catch (err) {
       await inputCtx.close().catch(() => {});
-      await outputCtx.close().catch(() => {});
       throw err;
     }
 
     if (mySeq !== this.sessionSeq) {
       stream.getTracks().forEach((t) => t.stop());
       await inputCtx.close().catch(() => {});
-      await outputCtx.close().catch(() => {});
       return false;
     }
 
+    // Re-resume outputCtx after getUserMedia in case OS audio routing switched to PlayAndRecord
+    if (outputCtx.state === 'suspended') {
+      await outputCtx.resume().catch(() => {});
+    }
+
     this.inputCtx = inputCtx;
-    this.outputCtx = outputCtx;
     this.mediaStream = stream;
     this.nextStartTime = outputCtx.currentTime;
     this.capturing = true;
@@ -449,10 +566,24 @@ export class LiveAudioController {
     this.ensureMixDestination();
 
     const sourceNode = inputCtx.createMediaStreamSource(stream);
+    const highPass = inputCtx.createBiquadFilter();
+    highPass.type = 'highpass';
+    highPass.frequency.value = this.noiseProfile === 'noisy' ? 85 : 25;
+    highPass.Q.value = 0.7;
+
+    const compressor = inputCtx.createDynamicsCompressor();
+    compressor.threshold.value = this.noiseProfile === 'noisy' ? -24 : 0;
+    compressor.knee.value = 12;
+    compressor.ratio.value = this.noiseProfile === 'noisy' ? 4 : 1;
+    compressor.attack.value = 0.005;
+    compressor.release.value = 0.15;
+
     const processor = inputCtx.createScriptProcessor(1024, 1, 1);
     const silentSink = inputCtx.createGain();
     silentSink.gain.value = 0;
     this.sourceNode = sourceNode;
+    this.highPassFilter = highPass;
+    this.compressorNode = compressor;
     this.processor = processor;
     this.silentSink = silentSink;
 
@@ -468,6 +599,22 @@ export class LiveAudioController {
       }
       const rms = Math.sqrt(sum / pcmChannel.length);
 
+      // While Munim Ji is actively speaking out loud, require louder intentional speech
+      // for barge-in so speaker echo / room hiss does not falsely trigger `interrupted`.
+      if (this.speaking) {
+        const bargeInThreshold = Math.max(this.vadThreshold * 4.5, 0.045);
+        if (rms >= bargeInThreshold) {
+          this.vadHangoverFrames = 18;
+          this.frameHandler(float32ToPcm16Base64(pcmChannel), rms);
+        } else if (this.vadHangoverFrames > 0) {
+          this.vadHangoverFrames -= 1;
+          this.frameHandler(float32ToPcm16Base64(pcmChannel), rms);
+        } else {
+          this.frameHandler('', rms);
+        }
+        return;
+      }
+
       if (!this.handsFreeMode) {
         this.frameHandler(float32ToPcm16Base64(pcmChannel), rms);
       } else if (rms >= this.vadThreshold) {
@@ -482,7 +629,9 @@ export class LiveAudioController {
       }
     };
 
-    sourceNode.connect(processor);
+    sourceNode.connect(highPass);
+    highPass.connect(compressor);
+    compressor.connect(processor);
     processor.connect(silentSink);
     silentSink.connect(inputCtx.destination);
     return true;
@@ -499,31 +648,26 @@ export class LiveAudioController {
     });
   }
 
-  public playPcm24kChunk(base64Pcm: string): void {
-    if (!this.outputCtx || this.outputCtx.state === 'closed') {
-      this.outputCtx = createAudioContext(24000);
-      this.teardownMixNodes();
-    }
-    if (this.outputCtx.state === 'suspended') {
-      void this.outputCtx.resume().catch(() => {});
-    }
+  private schedulePcm24kNow(outCtx: AudioContext, base64Pcm: string): void {
     this.ensureMixDestination();
-
     const floatData = pcm16Base64ToFloat32(base64Pcm);
     if (floatData.length === 0) return;
 
-    const buffer = this.outputCtx.createBuffer(1, floatData.length, 24000);
-    buffer.copyToChannel(floatData as Float32Array<ArrayBuffer>, 0);
+    const buffer = outCtx.createBuffer(1, floatData.length, 24000);
+    buffer.getChannelData(0).set(floatData);
 
-    const src = this.outputCtx.createBufferSource();
+    const src = outCtx.createBufferSource();
     src.buffer = buffer;
-    src.connect(this.outputCtx.destination);
+    src.connect(this.outputGain || outCtx.destination);
     if (this.mixDest) {
       src.connect(this.mixDest);
     }
 
-    const now = this.outputCtx.currentTime;
-    const startAt = Math.max(now + 0.01, this.nextStartTime);
+    const now = outCtx.currentTime;
+    if (this.nextStartTime < now || this.nextStartTime - now > 15) {
+      this.nextStartTime = now;
+    }
+    const startAt = Math.max(now + 0.015, this.nextStartTime);
     src.start(startAt);
     this.nextStartTime = startAt + buffer.duration;
 
@@ -535,8 +679,164 @@ export class LiveAudioController {
     };
   }
 
+  private flushPendingPcmQueue(): void {
+    if (this.drainingPcmQueue || this.pendingPcmQueue.length === 0) return;
+    const outCtx = this.outputCtx;
+    if (!outCtx || outCtx.state !== 'running') return;
+    this.drainingPcmQueue = true;
+    try {
+      while (this.pendingPcmQueue.length > 0 && outCtx.state === 'running') {
+        const chunk = this.pendingPcmQueue.shift()!;
+        this.schedulePcm24kNow(outCtx, chunk);
+      }
+    } finally {
+      this.drainingPcmQueue = false;
+    }
+  }
+
+  public playPcm24kChunk(base64Pcm: string): void {
+    const outCtx = this.ensureOutputPipeline();
+    if (outCtx.state !== 'running') {
+      if (this.pendingPcmQueue.length < 180) {
+        this.pendingPcmQueue.push(base64Pcm);
+      }
+      void outCtx
+        .resume()
+        .then(() => {
+          this.playbackBlockedNotified = false;
+          this.flushPendingPcmQueue();
+        })
+        .catch(() => {});
+      if (!this.playbackBlockedNotified) {
+        this.playbackBlockedNotified = true;
+        window.setTimeout(() => {
+          if (this.outputCtx && this.outputCtx.state !== 'running' && this.pendingPcmQueue.length > 0) {
+            this.onPlaybackBlocked?.();
+          }
+        }, 350);
+      }
+      return;
+    }
+
+    this.flushPendingPcmQueue();
+    this.schedulePcm24kNow(outCtx, base64Pcm);
+  }
+
+  public async playWavBase64(base64Wav: string, mimeType = 'audio/wav'): Promise<boolean> {
+    if (!base64Wav) return false;
+    this.stopPlayback();
+    const outCtx = this.ensureOutputPipeline();
+    try {
+      if (outCtx.state === 'suspended') {
+        await outCtx.resume().catch(() => {});
+      }
+      if (outCtx.state === 'running') {
+        const normalized = base64Wav.replace(/-/g, '+').replace(/_/g, '/').replace(/\s+/g, '');
+        const binary = atob(normalized);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const audioBuf = await outCtx.decodeAudioData(bytes.buffer.slice(0));
+        const src = outCtx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(this.outputGain || outCtx.destination);
+        if (this.mixDest) {
+          src.connect(this.mixDest);
+        }
+        const startAt = Math.max(outCtx.currentTime + 0.01, this.nextStartTime);
+        this.activeSources.add(src);
+        this.updateSpeakingState();
+        return await new Promise<boolean>((resolve) => {
+          src.onended = () => {
+            this.activeSources.delete(src);
+            this.updateSpeakingState();
+            resolve(true);
+          };
+          src.start(startAt);
+          this.nextStartTime = startAt + audioBuf.duration;
+        });
+      }
+    } catch {
+      // Fall back to <audio> element below
+    }
+
+    return await new Promise<boolean>((resolve) => {
+      try {
+        const audioEl = new Audio(`data:${mimeType};base64,${base64Wav}`);
+        this.activeHtmlAudio = audioEl;
+        this.updateSpeakingState();
+        const cleanup = (ok: boolean) => {
+          if (this.activeHtmlAudio === audioEl) {
+            this.activeHtmlAudio = null;
+            this.updateSpeakingState();
+          }
+          resolve(ok);
+        };
+        audioEl.onended = () => cleanup(true);
+        audioEl.onerror = () => cleanup(false);
+        void audioEl.play().catch(() => {
+          this.onPlaybackBlocked?.();
+          cleanup(false);
+        });
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  public speakFallbackText(text: string, langCode: string): Promise<boolean> {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return Promise.resolve(false);
+    }
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (!clean) return Promise.resolve(false);
+    const bcpMap: Record<string, string> = {
+      hi: 'hi-IN',
+      mr: 'mr-IN',
+      gu: 'gu-IN',
+      te: 'te-IN',
+      kn: 'kn-IN',
+      bn: 'bn-IN',
+      ta: 'ta-IN',
+      en: 'en-IN',
+    };
+    const targetBcp = bcpMap[langCode] || 'hi-IN';
+
+    return new Promise<boolean>((resolve) => {
+      try {
+        window.speechSynthesis.cancel();
+        const utt = new SpeechSynthesisUtterance(clean);
+        utt.lang = targetBcp;
+        utt.rate = 0.96;
+        const voices = window.speechSynthesis.getVoices();
+        const exact = voices.find((v) => v.lang.toLowerCase() === targetBcp.toLowerCase());
+        const prefix = voices.find((v) =>
+          v.lang.toLowerCase().startsWith(targetBcp.split('-')[0].toLowerCase())
+        );
+        if (exact) utt.voice = exact;
+        else if (prefix) utt.voice = prefix;
+
+        this.onSpeakingChange?.(true);
+        utt.onend = () => {
+          this.onSpeakingChange?.(false);
+          resolve(true);
+        };
+        utt.onerror = () => {
+          this.onSpeakingChange?.(false);
+          resolve(false);
+        };
+        window.speechSynthesis.speak(utt);
+      } catch {
+        this.onSpeakingChange?.(false);
+        resolve(false);
+      }
+    });
+  }
+
   // Immediate <300ms barge-in queue flush (EC-03)
   public stopPlayback(): void {
+    this.pendingPcmQueue = [];
     for (const src of this.activeSources) {
       try {
         src.stop();
@@ -545,6 +845,22 @@ export class LiveAudioController {
       }
     }
     this.activeSources.clear();
+    if (this.activeHtmlAudio) {
+      try {
+        this.activeHtmlAudio.pause();
+        this.activeHtmlAudio.src = '';
+      } catch {
+        // ignore
+      }
+      this.activeHtmlAudio = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
     this.updateSpeakingState();
     if (this.outputCtx && this.outputCtx.state !== 'closed') {
       this.nextStartTime = this.outputCtx.currentTime;
@@ -553,6 +869,82 @@ export class LiveAudioController {
 
   public async stopAll(): Promise<void> {
     this.sessionSeq += 1;
-    await this.cleanupMediaAndContexts();
+    await this.cleanupMediaAndContexts(true);
+  }
+
+  public async measureAmbientNoise(durationMs = 1500): Promise<{
+    avgRms: number;
+    peakRms: number;
+    approxDbLabel: string;
+    recommendedProfile: AudioNoiseProfile;
+  }> {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Microphone access requires HTTPS or a supported browser.');
+    }
+
+    let tempStream: MediaStream | null = null;
+    try {
+      tempStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      tempStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false },
+      });
+    }
+
+    const tempCtx = createAudioContext(16000);
+    if (tempCtx.state === 'suspended') {
+      await tempCtx.resume().catch(() => {});
+    }
+
+    const src = tempCtx.createMediaStreamSource(tempStream);
+    const proc = tempCtx.createScriptProcessor(1024, 1, 1);
+    const sink = tempCtx.createGain();
+    sink.gain.value = 0;
+
+    let sumRms = 0;
+    let frames = 0;
+    let peakRms = 0;
+
+    return new Promise((resolve) => {
+      proc.onaudioprocess = (ev) => {
+        const buf = ev.inputBuffer.getChannelData(0);
+        let sq = 0;
+        for (let i = 0; i < buf.length; i++) {
+          sq += buf[i] * buf[i];
+        }
+        const rms = Math.sqrt(sq / Math.max(1, buf.length));
+        sumRms += rms;
+        frames += 1;
+        if (rms > peakRms) peakRms = rms;
+      };
+
+      src.connect(proc);
+      proc.connect(sink);
+      sink.connect(tempCtx.destination);
+
+      window.setTimeout(() => {
+        try {
+          proc.disconnect();
+          src.disconnect();
+          sink.disconnect();
+        } catch {
+          // ignore
+        }
+        tempStream?.getTracks().forEach((t) => t.stop());
+        void tempCtx.close().catch(() => {});
+
+        const avgRms = frames > 0 ? sumRms / frames : 0.005;
+        const dbApprox = Math.max(32, Math.min(85, Math.round(90 + 20 * Math.log10(Math.max(0.001, avgRms)))));
+        const recommendedProfile: AudioNoiseProfile =
+          avgRms >= 0.015 || peakRms >= 0.038 ? 'noisy' : 'quiet';
+
+        resolve({
+          avgRms: Number(avgRms.toFixed(4)),
+          peakRms: Number(peakRms.toFixed(4)),
+          approxDbLabel: `~${dbApprox} dB`,
+          recommendedProfile,
+        });
+      }, Math.max(500, Math.min(4000, durationMs)));
+    });
   }
 }

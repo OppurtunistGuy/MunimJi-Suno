@@ -17,7 +17,6 @@ import {
   ADMIN_PLAN_CONFIG,
   CONFIRMATION_TTL_SECONDS,
   ERROR_CODES,
-  SKU_DISAMBIGUATION_THRESHOLD,
   TOOL_REGISTRY,
   UNDO_WINDOW_SECONDS,
   WRITE_DEDUP_WINDOW_SECONDS,
@@ -45,6 +44,13 @@ import {
   type VoiceLogRowDTO,
   type WeeklySalesPointDTO,
 } from '../shared/toolsContract';
+import {
+  cleanPartyQuery,
+  diceSimilarity,
+  resolveBranchPure,
+  resolveSkuCandidates,
+  resolveUnitMultiplierPure,
+} from '../shared/counterResilience';
 import { firestore, handleFirestoreError, OperationType } from './firebase';
 import { LEDGER_COPY } from './ledgerCopy';
 
@@ -88,41 +94,6 @@ function tsToIso(val: unknown): string {
   return new Date().toISOString();
 }
 
-function diceSimilarity(a: string, b: string): number {
-  const s1 = a.toLowerCase().trim();
-  const s2 = b.toLowerCase().trim();
-  if (!s1 || !s2) return 0;
-  if (s1 === s2) return 1;
-  if (s2.includes(s1) || s1.includes(s2)) {
-    const ratio = Math.min(s1.length, s2.length) / Math.max(s1.length, s2.length);
-    return Math.max(0.88, Math.min(0.97, 0.85 + ratio * 0.14));
-  }
-  const bigrams = (str: string) => {
-    const set = new Map<string, number>();
-    for (let i = 0; i < str.length - 1; i++) {
-      const bg = str.slice(i, i + 2);
-      set.set(bg, (set.get(bg) || 0) + 1);
-    }
-    return set;
-  };
-  const b1 = bigrams(s1);
-  const b2 = bigrams(s2);
-  let overlap = 0;
-  for (const [k, v] of b1.entries()) {
-    const v2 = b2.get(k);
-    if (v2) overlap += Math.min(v, v2);
-  }
-  const total = Math.max(1, s1.length - 1 + (s2.length - 1));
-  return (2 * overlap) / total;
-}
-
-function cleanPartyQuery(raw: string): string {
-  return raw
-    .replace(/\b(ji|bhai|sahab|saab|shri)\b/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 function computeStockStatus(qty: number, threshold: number): 'in_stock' | 'low' | 'critical' {
   if (qty <= 0 || qty <= threshold * 0.3) return 'critical';
   if (qty <= threshold) return 'low';
@@ -135,22 +106,15 @@ function resolveUnitMultiplier(
   spokenUnit?: string | null,
   lang: AppLang = 'hi'
 ): { unit: string; multiplier: number } {
-  if (!spokenUnit) return { unit: baseUnit, multiplier: 1 };
-  const norm = spokenUnit.trim().toLowerCase();
-  if (norm === baseUnit.toLowerCase() || norm === `${baseUnit.toLowerCase()}s`) {
-    return { unit: baseUnit, multiplier: 1 };
+  const resolved = resolveUnitMultiplierPure(baseUnit, unitMultipliers, spokenUnit);
+  if (resolved.ok) {
+    return { unit: resolved.unit, multiplier: resolved.multiplier };
   }
-  for (const [k, mult] of Object.entries(unitMultipliers)) {
-    if (k.toLowerCase() === norm || `${k.toLowerCase()}s` === norm) {
-      return { unit: k, multiplier: Number(mult) };
-    }
-  }
-  const validUnits = [baseUnit, ...Object.keys(unitMultipliers)].join(', ');
   const lc = LEDGER_COPY[normalizeAppLang(lang)];
   throw new ClientGuardrailError({
     code: ERROR_CODES.VALIDATION_ERROR,
-    message: `Unknown unit '${spokenUnit}'. Valid units: ${validUnits}`,
-    voiceHintHinglish: lc.unknownUnit(validUnits),
+    message: `Unknown unit '${spokenUnit}'. Valid units: ${resolved.validUnits}`,
+    voiceHintHinglish: lc.unknownUnit(resolved.validUnits),
   });
 }
 
@@ -641,13 +605,65 @@ async function seedSingleStore(accountUid: string, bp: SeedStoreBlueprint): Prom
     });
   });
 
+  const sParle = bp.skus[2] || s0;
+  batch.set(storeSubdocRef(accountUid, bp.shopId, 'inventory_ledger', `${bp.shopId}_tx_seed_1`), {
+    ownerUid: accountUid,
+    shop_id: bp.shopId,
+    skuId: sParle.id,
+    skuName: sParle.canonicalName,
+    locationId: locMainId,
+    locationName: 'Main Store',
+    deltaQty: Number(sParle.unitMultipliers.carton || 12),
+    spokenQty: 1,
+    unit: 'carton',
+    baseUnit: sParle.baseUnit,
+    actionType: 'add',
+    actorUid: accountUid,
+    actorRole: 'owner',
+    idempotencyKey: `seed_${bp.shopId}_tx_1`,
+    syncedToSheet: false,
+    createdAtMs: now - 90 * 1000,
+    createdAt: serverTimestamp(),
+  });
+
+  batch.set(storeSubdocRef(accountUid, bp.shopId, 'inventory_ledger', `${bp.shopId}_tx_seed_2`), {
+    ownerUid: accountUid,
+    shop_id: bp.shopId,
+    skuId: s0.id,
+    skuName: s0.canonicalName,
+    locationId: locGodownId,
+    locationName: 'Godown',
+    deltaQty: 5 * Number(s0.unitMultipliers.carton || 12),
+    spokenQty: 5,
+    unit: 'carton',
+    baseUnit: s0.baseUnit,
+    actionType: 'add',
+    actorUid: accountUid,
+    actorRole: 'staff',
+    idempotencyKey: `seed_${bp.shopId}_tx_2`,
+    syncedToSheet: true,
+    createdAtMs: now - 2 * h,
+    createdAt: serverTimestamp(),
+  });
+
   batch.set(storeSubdocRef(accountUid, bp.shopId, 'receipt_logs', `${bp.shopId}_welcome`), {
     ownerUid: accountUid,
     shop_id: bp.shopId,
     channel: 'whatsapp_preview',
     recipient: bp.ownerPhone,
     messageText: `Munim Ji ready for ${bp.name} (${bp.city}). Owner PIN: 1234 · Staff PIN: 0000.`,
-    createdAtMs: now,
+    createdAtMs: now - 120 * 1000,
+    createdAt: serverTimestamp(),
+  });
+
+  batch.set(storeSubdocRef(accountUid, bp.shopId, 'receipt_logs', `${bp.shopId}_seed_rec_2`), {
+    ownerUid: accountUid,
+    shop_id: bp.shopId,
+    channel: 'whatsapp_preview',
+    recipient: bp.parties[0]?.name || bp.ownerPhone,
+    messageText: `Stock updated: +1 carton ${sParle.canonicalName} at Main Store.`,
+    relatedTxId: `${bp.shopId}_tx_seed_1`,
+    createdAtMs: now - 90 * 1000,
     createdAt: serverTimestamp(),
   });
 
@@ -656,6 +672,286 @@ async function seedSingleStore(accountUid: string, bp: SeedStoreBlueprint): Prom
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `shops/${accountUid}/stores/${bp.shopId}`);
   }
+}
+
+async function repairOrLoadBlueprintStore(
+  accountUid: string,
+  bp: SeedStoreBlueprint,
+  resetBalancesAndParties: boolean
+): Promise<number> {
+  const storeRef = storeDocRef(accountUid, bp.shopId);
+  const storeSnap = await getDoc(storeRef).catch(() => null);
+  if (!storeSnap || !storeSnap.exists()) {
+    await seedSingleStore(accountUid, bp);
+    return bp.skus.length;
+  }
+
+  const [locs, skus, balances, parties, cashflow, sales, logs, receipts] = await Promise.all([
+    listStoreSubcollection<Record<string, unknown>>(accountUid, bp.shopId, 'locations'),
+    listStoreSubcollection<Record<string, unknown>>(accountUid, bp.shopId, 'skus'),
+    listStoreSubcollection<Record<string, unknown>>(accountUid, bp.shopId, 'stock_balances'),
+    listStoreSubcollection<Record<string, unknown>>(accountUid, bp.shopId, 'parties'),
+    listStoreSubcollection<Record<string, unknown>>(accountUid, bp.shopId, 'cashflow_ledger'),
+    listStoreSubcollection<Record<string, unknown>>(accountUid, bp.shopId, 'sales_ledger'),
+    listStoreSubcollection<Record<string, unknown>>(accountUid, bp.shopId, 'inventory_ledger'),
+    listStoreSubcollection<Record<string, unknown>>(accountUid, bp.shopId, 'receipt_logs'),
+  ]);
+
+  const locIdsExisting = new Set(locs.map((d) => d.id));
+  const skuIdsExisting = new Set(skus.map((d) => d.id));
+  const balIdsExisting = new Set(balances.map((d) => d.id));
+  const partyIdsExisting = new Set(parties.map((d) => d.id));
+  const cfIdsExisting = new Set(cashflow.map((d) => d.id));
+  const saleIdsExisting = new Set(sales.map((d) => d.id));
+  const logIdsExisting = new Set(logs.map((d) => d.id));
+  const recIdsExisting = new Set(receipts.map((d) => d.id));
+
+  const batch = writeBatch(firestore);
+  let ops = 0;
+
+  const locMainId = `${bp.shopId}_loc_main`;
+  const locGodownId = `${bp.shopId}_loc_godown`;
+  const locBranch2Id = `${bp.shopId}_loc_branch2`;
+  const locDefs = [
+    { id: locMainId, name: 'Main Store', isDefault: true },
+    { id: locGodownId, name: 'Godown', isDefault: false },
+    { id: locBranch2Id, name: 'Branch 2', isDefault: false },
+  ];
+
+  for (const loc of locDefs) {
+    if (!locIdsExisting.has(loc.id)) {
+      batch.set(storeSubdocRef(accountUid, bp.shopId, 'locations', loc.id), {
+        ownerUid: accountUid,
+        shop_id: bp.shopId,
+        name: loc.name,
+        isDefault: loc.isDefault,
+        createdAt: serverTimestamp(),
+      });
+      ops += 1;
+    }
+  }
+
+  for (const s of bp.skus) {
+    if (!skuIdsExisting.has(s.id)) {
+      batch.set(storeSubdocRef(accountUid, bp.shopId, 'skus', s.id), {
+        ownerUid: accountUid,
+        shop_id: bp.shopId,
+        canonicalName: s.canonicalName,
+        aliases: s.aliases,
+        baseUnit: s.baseUnit,
+        unitMultipliers: s.unitMultipliers,
+        lowStockThreshold: s.lowStockThreshold,
+        unitPriceInr: s.unitPriceInr,
+        createdAt: serverTimestamp(),
+      });
+      ops += 1;
+    }
+
+    const locIdArr = [locMainId, locGodownId, locBranch2Id];
+    for (let idx = 0; idx < 3; idx++) {
+      const locId = locIdArr[idx];
+      const balId = `${s.id}_${locId}`;
+      if (!balIdsExisting.has(balId)) {
+        batch.set(storeSubdocRef(accountUid, bp.shopId, 'stock_balances', balId), {
+          ownerUid: accountUid,
+          shop_id: bp.shopId,
+          skuId: s.id,
+          locationId: locId,
+          baseQty: s.balances[idx],
+          updatedAt: serverTimestamp(),
+        });
+        ops += 1;
+      } else if (resetBalancesAndParties) {
+        batch.update(storeSubdocRef(accountUid, bp.shopId, 'stock_balances', balId), {
+          baseQty: s.balances[idx],
+          updatedAt: serverTimestamp(),
+        });
+        ops += 1;
+      }
+    }
+  }
+
+  const now = Date.now();
+  const h = 3600 * 1000;
+  const day = 24 * h;
+
+  for (const p of bp.parties) {
+    if (!partyIdsExisting.has(p.id)) {
+      batch.set(storeSubdocRef(accountUid, bp.shopId, 'parties', p.id), {
+        ownerUid: accountUid,
+        shop_id: bp.shopId,
+        name: p.name,
+        partyType: p.partyType,
+        phone: p.phone,
+        currentBalanceInr: p.currentBalanceInr,
+        createdAt: serverTimestamp(),
+      });
+      ops += 1;
+    } else if (resetBalancesAndParties) {
+      batch.update(storeSubdocRef(accountUid, bp.shopId, 'parties', p.id), {
+        currentBalanceInr: p.currentBalanceInr,
+      });
+      ops += 1;
+    }
+
+    const cfId = `${bp.shopId}_cf_${p.id}`;
+    if (!cfIdsExisting.has(cfId)) {
+      const dueDate = new Date(now + p.dueOffsetDays * day).toISOString().slice(0, 10);
+      batch.set(storeSubdocRef(accountUid, bp.shopId, 'cashflow_ledger', cfId), {
+        ownerUid: accountUid,
+        shop_id: bp.shopId,
+        partyId: p.id,
+        partyName: p.name,
+        entryType: 'receivable',
+        category: 'udhaar',
+        amountInr: p.currentBalanceInr,
+        dueDate,
+        status: 'open',
+        actorUid: accountUid,
+        createdAt: serverTimestamp(),
+      });
+      ops += 1;
+    }
+  }
+
+  for (let idx = 0; idx < bp.payables.length; idx++) {
+    const pay = bp.payables[idx];
+    const payId = `${bp.shopId}_pay_${idx}`;
+    if (!cfIdsExisting.has(payId)) {
+      const dueDate = new Date(now + pay.dueOffsetDays * day).toISOString().slice(0, 10);
+      batch.set(storeSubdocRef(accountUid, bp.shopId, 'cashflow_ledger', payId), {
+        ownerUid: accountUid,
+        shop_id: bp.shopId,
+        partyName: pay.partyName,
+        entryType: 'payable',
+        category: pay.category,
+        amountInr: pay.amountInr,
+        dueDate,
+        status: 'open',
+        actorUid: accountUid,
+        createdAt: serverTimestamp(),
+      });
+      ops += 1;
+    }
+  }
+
+  const m = bp.weeklySalesMultiplier;
+  const s0 = bp.skus[0];
+  const s1 = bp.skus[1];
+  const s2 = bp.skus[2];
+  const s3 = bp.skus[3];
+  const seedSales = [
+    { skuId: s0.id, qtyBase: Math.round(60 * m), totalAmountInr: Math.round(60 * m * s0.unitPriceInr), paymentMode: 'upi', soldAtMs: now - 2 * h },
+    { skuId: s1.id, qtyBase: Math.round(22 * m), totalAmountInr: Math.round(22 * m * s1.unitPriceInr), paymentMode: 'cash', soldAtMs: now - 5 * h },
+    { skuId: s2.id, qtyBase: Math.round(140 * m), totalAmountInr: Math.round(140 * m * s2.unitPriceInr), paymentMode: 'upi', soldAtMs: now - 16 * h },
+    { skuId: s3.id, qtyBase: Math.round(48 * m), totalAmountInr: Math.round(48 * m * s3.unitPriceInr), paymentMode: 'credit', soldAtMs: now - 26 * h },
+    { skuId: s0.id, qtyBase: Math.round(52 * m), totalAmountInr: Math.round(52 * m * s0.unitPriceInr), paymentMode: 'upi', soldAtMs: now - 8 * day },
+    { skuId: s1.id, qtyBase: Math.round(18 * m), totalAmountInr: Math.round(18 * m * s1.unitPriceInr), paymentMode: 'cash', soldAtMs: now - 9 * day },
+    { skuId: s2.id, qtyBase: Math.round(110 * m), totalAmountInr: Math.round(110 * m * s2.unitPriceInr), paymentMode: 'credit', soldAtMs: now - 10 * day },
+    { skuId: s0.id, qtyBase: Math.round(44 * m), totalAmountInr: Math.round(44 * m * s0.unitPriceInr), paymentMode: 'cash', soldAtMs: now - 15 * day },
+    { skuId: s1.id, qtyBase: Math.round(16 * m), totalAmountInr: Math.round(16 * m * s1.unitPriceInr), paymentMode: 'upi', soldAtMs: now - 16 * day },
+    { skuId: s3.id, qtyBase: Math.round(36 * m), totalAmountInr: Math.round(36 * m * s3.unitPriceInr), paymentMode: 'credit', soldAtMs: now - 18 * day },
+    { skuId: s0.id, qtyBase: Math.round(38 * m), totalAmountInr: Math.round(38 * m * s0.unitPriceInr), paymentMode: 'upi', soldAtMs: now - 22 * day },
+    { skuId: s1.id, qtyBase: Math.round(14 * m), totalAmountInr: Math.round(14 * m * s1.unitPriceInr), paymentMode: 'cash', soldAtMs: now - 24 * day },
+  ];
+
+  seedSales.forEach((sale, idx) => {
+    const saleId = `${bp.shopId}_sale_${idx}`;
+    if (!saleIdsExisting.has(saleId)) {
+      batch.set(storeSubdocRef(accountUid, bp.shopId, 'sales_ledger', saleId), {
+        ownerUid: accountUid,
+        shop_id: bp.shopId,
+        ...sale,
+        createdAt: serverTimestamp(),
+      });
+      ops += 1;
+    }
+  });
+
+  const sParle = bp.skus[2] || s0;
+  const tx1Id = `${bp.shopId}_tx_seed_1`;
+  const tx2Id = `${bp.shopId}_tx_seed_2`;
+  if (!logIdsExisting.has(tx1Id)) {
+    batch.set(storeSubdocRef(accountUid, bp.shopId, 'inventory_ledger', tx1Id), {
+      ownerUid: accountUid,
+      shop_id: bp.shopId,
+      skuId: sParle.id,
+      skuName: sParle.canonicalName,
+      locationId: locMainId,
+      locationName: 'Main Store',
+      deltaQty: Number(sParle.unitMultipliers.carton || 12),
+      spokenQty: 1,
+      unit: 'carton',
+      baseUnit: sParle.baseUnit,
+      actionType: 'add',
+      actorUid: accountUid,
+      actorRole: 'owner',
+      idempotencyKey: `seed_${bp.shopId}_tx_1`,
+      syncedToSheet: false,
+      createdAtMs: now - 90 * 1000,
+      createdAt: serverTimestamp(),
+    });
+    ops += 1;
+  }
+  if (!logIdsExisting.has(tx2Id)) {
+    batch.set(storeSubdocRef(accountUid, bp.shopId, 'inventory_ledger', tx2Id), {
+      ownerUid: accountUid,
+      shop_id: bp.shopId,
+      skuId: s0.id,
+      skuName: s0.canonicalName,
+      locationId: locGodownId,
+      locationName: 'Godown',
+      deltaQty: 5 * Number(s0.unitMultipliers.carton || 12),
+      spokenQty: 5,
+      unit: 'carton',
+      baseUnit: s0.baseUnit,
+      actionType: 'add',
+      actorUid: accountUid,
+      actorRole: 'staff',
+      idempotencyKey: `seed_${bp.shopId}_tx_2`,
+      syncedToSheet: true,
+      createdAtMs: now - 2 * h,
+      createdAt: serverTimestamp(),
+    });
+    ops += 1;
+  }
+
+  const rec1Id = `${bp.shopId}_welcome`;
+  const rec2Id = `${bp.shopId}_seed_rec_2`;
+  if (!recIdsExisting.has(rec1Id)) {
+    batch.set(storeSubdocRef(accountUid, bp.shopId, 'receipt_logs', rec1Id), {
+      ownerUid: accountUid,
+      shop_id: bp.shopId,
+      channel: 'whatsapp_preview',
+      recipient: bp.ownerPhone,
+      messageText: `Munim Ji ready for ${bp.name} (${bp.city}). Owner PIN: 1234 · Staff PIN: 0000.`,
+      createdAtMs: now - 120 * 1000,
+      createdAt: serverTimestamp(),
+    });
+    ops += 1;
+  }
+  if (!recIdsExisting.has(rec2Id)) {
+    batch.set(storeSubdocRef(accountUid, bp.shopId, 'receipt_logs', rec2Id), {
+      ownerUid: accountUid,
+      shop_id: bp.shopId,
+      channel: 'whatsapp_preview',
+      recipient: bp.parties[0]?.name || bp.ownerPhone,
+      messageText: `Stock updated: +1 carton ${sParle.canonicalName} at Main Store.`,
+      relatedTxId: tx1Id,
+      createdAtMs: now - 90 * 1000,
+      createdAt: serverTimestamp(),
+    });
+    ops += 1;
+  }
+
+  if (ops > 0) {
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `shops/${accountUid}/stores/${bp.shopId}`);
+    }
+  }
+  return ops;
 }
 
 export async function ensureMultiShopSeeded(user: User): Promise<string> {
@@ -730,7 +1026,34 @@ export async function ensureMultiShopSeeded(user: User): Promise<string> {
     }
   }
 
+  // Auto-repair active blueprint store if SKUs or initial Voice Logs are missing
+  const activeBp = blueprints.find((b) => b.shopId === activeShopId);
+  if (activeBp) {
+    const [skuSample, logSample] = await Promise.all([
+      listStoreSubcollection<{ id: string }>(user.uid, activeShopId, 'skus').catch(() => []),
+      listStoreSubcollection<{ id: string }>(user.uid, activeShopId, 'inventory_ledger').catch(() => []),
+    ]);
+    if (skuSample.length === 0 || logSample.length === 0) {
+      await repairOrLoadBlueprintStore(user.uid, activeBp, false);
+    }
+  }
+
   return activeShopId;
+}
+
+export async function loadAllSampleTestDataInFirestore(
+  user: User,
+  activeShopId = 'shop_gupta',
+  currentShopName = 'Gupta Kirana & General Store'
+): Promise<{ storesSeeded: number; itemsUpdated: number }> {
+  await ensureMultiShopSeeded(user);
+  const blueprints = buildSeedStoreBlueprints();
+  let itemsUpdated = 0;
+  for (const bp of blueprints) {
+    itemsUpdated += await repairOrLoadBlueprintStore(user.uid, bp, true);
+  }
+  await seedAndLoadAdminState(user.uid, activeShopId, currentShopName, 2);
+  return { storesSeeded: blueprints.length, itemsUpdated };
 }
 
 export async function switchRoleInFirestore(
@@ -1504,7 +1827,7 @@ export async function loadShopBootstrap(user: User, preferredLangHint?: AppLang)
 
   const analyticsReport = computeShopAnalyticsReport(locs, allSkus, allBalances, allSales);
 
-  const revertedSet = new Set(rawLogs.map((l) => l.revertedTxId).filter(Boolean));
+  const revertedSet = new Set(allRawLogs.map((l) => l.revertedTxId).filter(Boolean));
   const nowMs = Date.now();
   const voiceLogs: VoiceLogRowDTO[] = rawLogs.map((r) => {
     const ageSec = (nowMs - Number(r.createdAtMs)) / 1000;
@@ -1632,67 +1955,7 @@ async function resolveSkuTool(
     unitMultipliers: Record<string, number>;
     unitPriceInr?: number;
   }>(ctx.uid, ctx.shopId, 'skus');
-  const lim = args.limit ?? 5;
-
-  const scored = allSkus
-    .map((sku) => {
-      const names = [sku.canonicalName, ...(sku.aliases || [])];
-      let bestScore = 0;
-      let matchedAlias: string | null = null;
-      for (const candidate of names) {
-        const s = diceSimilarity(args.spokenQuery, candidate);
-        if (s > bestScore) {
-          bestScore = s;
-          matchedAlias = candidate;
-        }
-      }
-      const mults = sku.unitMultipliers || {};
-      let resolvedUnit = sku.baseUnit;
-      let resolvedMultiplier = 1;
-      if (args.spokenUnit) {
-        const norm = args.spokenUnit.trim().toLowerCase();
-        for (const [k, v] of Object.entries(mults)) {
-          if (k.toLowerCase() === norm || `${k.toLowerCase()}s` === norm) {
-            resolvedUnit = k;
-            resolvedMultiplier = Number(v);
-            break;
-          }
-        }
-      }
-      return {
-        skuId: sku.id,
-        canonicalName: sku.canonicalName,
-        matchedAlias,
-        confidence: Number(bestScore.toFixed(3)),
-        baseUnit: sku.baseUnit,
-        unitMultipliers: mults,
-        unitPriceInr: typeof sku.unitPriceInr === 'number' ? sku.unitPriceInr : null,
-        resolvedUnit,
-        resolvedMultiplier,
-      };
-    })
-    .sort((a, b) => b.confidence - a.confidence)
-    .slice(0, lim);
-
-  if (scored.length === 0 || scored[0].confidence < 0.35) {
-    return {
-      query: args.spokenQuery,
-      requiresDisambiguation: true,
-      selectedSku: null,
-      candidates: scored,
-    };
-  }
-
-  const top = scored[0];
-  const closeRunnerUp = scored.length > 1 && top.confidence - scored[1].confidence < 0.12;
-  const requiresDisambiguation = top.confidence < SKU_DISAMBIGUATION_THRESHOLD || closeRunnerUp;
-
-  return {
-    query: args.spokenQuery,
-    requiresDisambiguation,
-    selectedSku: requiresDisambiguation ? null : top,
-    candidates: scored,
-  };
+  return resolveSkuCandidates(allSkus, args.spokenQuery, args.spokenUnit, args.limit ?? 5);
 }
 
 async function checkStockAllLocationsTool(ctx: ClientExecContext, args: { skuId: string }) {
@@ -1841,10 +2104,7 @@ async function resolveLocationStrict(
     shopId,
     'locations'
   );
-  const norm = raw.toLowerCase().replace(/[\s_-]+/g, '');
-  const matched =
-    allLocs.find((l) => l.name.toLowerCase().replace(/[\s_-]+/g, '') === norm) ||
-    allLocs.find((l) => l.name.toLowerCase().includes(raw.toLowerCase()));
+  const matched = resolveBranchPure(allLocs, raw);
   if (!matched) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.UNKNOWN_ENTITY_ID,
@@ -2452,6 +2712,15 @@ export async function undoLastActionTool(
         if (balSnap.exists()) {
           const nextQty = Math.max(0, Number(balSnap.data().baseQty) + compDelta);
           tx.update(balRef, { baseQty: nextQty, updatedAt: serverTimestamp() });
+        } else if (compDelta > 0) {
+          tx.set(balRef, {
+            ownerUid: ctx.uid,
+            shop_id: ctx.shopId,
+            skuId: row.skuId,
+            locationId: row.locationId,
+            baseQty: compDelta,
+            updatedAt: serverTimestamp(),
+          });
         }
 
         const compTxId = crypto.randomUUID();
@@ -2468,6 +2737,7 @@ export async function undoLastActionTool(
           unit: row.unit,
           baseUnit: row.baseUnit,
           actionType: 'undo_reversal',
+          ...(row.transferGroupId ? { transferGroupId: row.transferGroupId } : {}),
           revertedTxId: row.id,
           actorUid: ctx.uid,
           actorRole: ctx.role,
@@ -2738,7 +3008,7 @@ export async function dispatchClientTool(
   const data = parsed.data as any;
   switch (toolName as ToolName) {
     case 'resolve_sku':
-      return resolveSkuTool(ctx, data);
+      return resolveSkuTool(ctx, data) as unknown as Promise<Record<string, unknown>>;
     case 'check_stock_all_locations':
       return checkStockAllLocationsTool(ctx, data);
     case 'update_stock':

@@ -1,7 +1,5 @@
 import {
-  Behavior,
   EndSensitivity,
-  FunctionResponseScheduling,
   Modality,
   StartSensitivity,
   ThinkingLevel,
@@ -14,23 +12,30 @@ import { URL } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   LANGUAGE_META_BY_CODE,
-  TOOL_REGISTRY,
   normalizeAppLang,
   type AppLang,
   type LocationDTO,
-  type ToolName,
   type UserRole,
 } from '../../shared/toolsContract.ts';
 import { isFirebaseAdminConfigured } from '../lib/firebaseAdmin.ts';
-import { getGeminiClient, getGeminiLiveClient, isGeminiConfigured } from '../lib/geminiClient.ts';
+import {
+  getGeminiClient,
+  getGeminiLiveClient,
+  getGeminiTtsClient,
+  isGeminiConfigured,
+} from '../lib/geminiClient.ts';
 import { verifyFirebaseToken } from '../middleware/auth.ts';
+import {
+  extractClientIp,
+  isAllowedBrowserOrigin,
+  SlidingWindowRateLimiter,
+} from '../middleware/securityGuard.ts';
 
 const FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'get_sales_summary',
     description:
       'Owner-only deterministic sales summary with Cash vs UPI split, WoW comparison, and top 3 moving SKUs.',
-    behavior: Behavior.NON_BLOCKING,
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -50,7 +55,6 @@ const FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     name: 'resolve_sku',
     description:
       'Fuzzy match spoken Indian regional or English product name/alias (e.g. peela tel, atta, tel, oil, parle) to catalog SKU and unit multiplier.',
-    behavior: Behavior.NON_BLOCKING,
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -64,7 +68,6 @@ const FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     name: 'check_stock_all_locations',
     description:
       'Check current deterministic stock across Main Store, Godown, and Branch 2 for a resolved skuId.',
-    behavior: Behavior.NON_BLOCKING,
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -76,7 +79,6 @@ const FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'get_cashflow_briefing',
     description: 'Owner-only summary of overdue udhaar receivables and upcoming 48h payables.',
-    behavior: Behavior.NON_BLOCKING,
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -215,9 +217,7 @@ const FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   },
 ];
 
-const TEXT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = FUNCTION_DECLARATIONS.map(
-  ({ behavior: _behavior, ...rest }) => rest
-);
+const TEXT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = FUNCTION_DECLARATIONS;
 
 const SCRIPT_NAME_BY_LANG: Record<AppLang, string> = {
   hi: 'Hindi in Devanagari script (हिन्दी)',
@@ -263,14 +263,22 @@ export const DONE_FALLBACK_BY_LANG: Record<AppLang, string> = {
   en: 'Done. Your store request is complete.',
 };
 
-function buildStrictSystemInstruction(lang: AppLang): string {
+function buildStrictSystemInstruction(
+  lang: AppLang,
+  noiseProfile: 'quiet' | 'noisy' = 'quiet',
+  role: UserRole = 'owner'
+): string {
   const meta = LANGUAGE_META_BY_CODE[lang];
   const scriptDesc = SCRIPT_NAME_BY_LANG[lang];
   const outOfScopeSample = OUT_OF_SCOPE_REFUSAL_BY_LANG[lang];
   const foreignRefusal = FOREIGN_LANG_REFUSAL_BY_LANG[lang];
+  const roleRule =
+    role === 'staff'
+      ? `\n# CURRENT USER ROLE: STAFF (RESTRICTED)\n- The active user is SHOP STAFF, NOT the Owner.\n- Staff MAY check SKUs, check stock levels, update stock (add/deduct), and undo their own recent stock write.\n- Staff MUST NOT access sales totals/revenue (\`get_sales_summary\`), cashflow/udhaar ledgers (\`get_cashflow_briefing\`, \`log_udhaar_transaction\`, \`schedule_reminder\`), or inter-branch transfers (\`transfer_stock\`). Politely refuse in ${scriptDesc} saying Owner PIN (1234) is required.\n`
+      : '';
 
   return `# ROLE & HARD BOUNDARY
-You are Munim Ji (by Team Sakhi Speaks, a product by Thinkable & Co), a dedicated shop-operations voice assistant ONLY for this retail business.
+You are Munim Ji (by Team Sakhi Speaks, a product by Thinkable & Co), a dedicated shop-operations voice assistant ONLY for this retail business.${roleRule}
 Your ONLY allowed topics are:
 1. Weekly and monthly sales summaries (Cash, UPI, customer credit, top movers).
 2. Inventory checks and on-the-go stock updates (add, remove, undo).
@@ -286,6 +294,15 @@ Your ONLY allowed topics are:
 - Keep familiar retail brand names (e.g., Fortune Sunlite Refined Oil 1L, Parle-G, Tata Salt) and canonical branch names/IDs normalized in standard English inside ALL backend function-call arguments (skuId, locationId, sourceLocationId, destinationLocationId, unit, actionType, entryType, paymentMode, numbers) so deterministic ledger and Google Sheets sync remain exact.
 - If the user unexpectedly speaks another supported Indian language mid-call (Hindi, Marathi, Gujarati, Telugu, Kannada, Bengali, Tamil, Malayalam, Punjabi, Odia), understand it naturally and respond in that language's native script (never Romanized Hinglish).
 - If the user speaks a non-Indian foreign language (Spanish, French, German, Arabic, Mandarin, Japanese, Korean, Russian, Portuguese, etc.) or asks you to switch to one, refuse in ${meta.englishName} using: "${foreignRefusal}"
+
+# NOISY COUNTER PHONETIC & UNIT RESILIENCE (${noiseProfile.toUpperCase()} PROFILE)
+- Shopkeepers often speak fast in noisy kirana stores mixing Hindi, Marathi, and Hinglish fillers ("bhaiya", "jara", "arey", "kaka", "tai").
+- Focus on core item, unit, quantity, and branch tokens even if filler chatter surrounds them:
+  * Oil: "peela tel", "pivla tel", "farchun", "तेल", "पिवळे तेल" -> Fortune Sunlite Refined Oil 1L.
+  * Atta: "aashirvad", "pith", "kanik", "कणिक", "पीठ" -> Aashirvaad Atta 10kg.
+  * Units: "peti / पेटी / khoka" -> peti or carton; "katta / कट्टा / goni / गोणी" -> katta or bag; "pauch / पाऊच" -> pouch; "pack / पॅक" -> pack.
+  * Branches: "godaam / godaun / गोदाम / गोडाऊन" -> Godown; "main dukaan / mukhya / मेन दुकान" -> Main Store; "dusri shakha / दुसरी शाखा / branch 2" -> Branch 2.
+- If multiple items or parties sound similarly close or audio was unclear, resolve via \`resolve_sku\` first or ask a short clarifying question rather than guessing.
 
 # STRICT OUT-OF-SCOPE REFUSAL
 - Refuse ANY question outside the 5 shop operations above (cricket, news, weather, jokes, recipes, coding, general knowledge, or personal advice).
@@ -310,19 +327,201 @@ export interface TextCommandTurnInput {
   contents: Array<Record<string, unknown>>;
 }
 
-export async function runTextCommandTurn({ preferredLanguage, contents }: TextCommandTurnInput) {
+function summarizeContentsForLive(contents: Array<Record<string, unknown>>): string {
+  const lines: string[] = [];
+  for (const turn of contents) {
+    const role = String(turn.role || 'user');
+    const parts = Array.isArray(turn.parts) ? (turn.parts as Array<Record<string, unknown>>) : [];
+    for (const part of parts) {
+      if (typeof part.text === 'string' && part.text.trim()) {
+        lines.push(`${role === 'model' ? 'Assistant' : 'User'}: ${part.text.trim()}`);
+      } else if (part.functionCall && typeof part.functionCall === 'object') {
+        const fc = part.functionCall as { name?: string; args?: unknown };
+        lines.push(`Assistant called ${fc.name}: ${JSON.stringify(fc.args ?? {})}`);
+      } else if (part.functionResponse && typeof part.functionResponse === 'object') {
+        const fr = part.functionResponse as { name?: string; response?: unknown };
+        lines.push(`Tool ${fr.name} returned: ${JSON.stringify(fr.response ?? {})}`);
+      }
+    }
+  }
+  return lines.join('\n') || 'Hello';
+}
+
+async function runLiveTextFallbackTurn(
+  sysInstr: string,
+  activeLang: AppLang,
+  contents: Array<Record<string, unknown>>
+) {
+  const liveAi = getGeminiLiveClient();
+  const promptText = summarizeContentsForLive(contents);
+
+  return new Promise<{
+    status: 'tool_calls' | 'done';
+    modelContent?: Record<string, unknown>;
+    functionCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>;
+    reply?: string;
+  }>((resolve, reject) => {
+    let done = false;
+    let liveSess: any = null;
+    let setupDone = false;
+    let promptSent = false;
+    let transcript = '';
+    const collectedCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
+
+    const sendTurn = () => {
+      if (!liveSess || !setupDone || promptSent || done) return;
+      promptSent = true;
+      liveSess.sendRealtimeInput({ text: promptText });
+    };
+
+    const timer = setTimeout(() => {
+      if (!done) {
+        done = true;
+        try {
+          liveSess?.close?.();
+        } catch {}
+        if (collectedCalls.length > 0) {
+          resolve({
+            status: 'tool_calls',
+            modelContent: {
+              role: 'model',
+              parts: collectedCalls.map((c) => ({ functionCall: { id: c.id, name: c.name, args: c.args } })),
+            },
+            functionCalls: collectedCalls,
+          });
+        } else if (transcript.trim()) {
+          resolve({ status: 'done', reply: transcript.trim() });
+        } else {
+          reject(new Error('Gemini Live text fallback timed out'));
+        }
+      }
+    }, 22000);
+
+    liveAi.live
+      .connect({
+        model: 'gemini-3.8-live',
+        config: {
+          responseModalities: [Modality.AUDIO],
+          temperature: 0.2,
+          outputAudioTranscription: {},
+          systemInstruction: sysInstr,
+          tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
+        },
+        callbacks: {
+          onmessage: (m: LiveServerMessage) => {
+            if (m.setupComplete) {
+              setupDone = true;
+              sendTurn();
+            }
+            if (m.serverContent?.outputTranscription?.text) {
+              transcript += m.serverContent.outputTranscription.text;
+            }
+            for (const c of m.toolCall?.functionCalls ?? []) {
+              collectedCalls.push({
+                id: c.id || `${c.name}-${Date.now()}`,
+                name: c.name || '',
+                args: (c.args as Record<string, unknown>) || {},
+              });
+            }
+            if ((collectedCalls.length > 0 || m.serverContent?.turnComplete) && !done) {
+              done = true;
+              clearTimeout(timer);
+              try {
+                liveSess?.close?.();
+              } catch {}
+              if (collectedCalls.length > 0) {
+                resolve({
+                  status: 'tool_calls',
+                  modelContent: {
+                    role: 'model',
+                    parts: collectedCalls.map((c) => ({
+                      functionCall: { id: c.id, name: c.name, args: c.args },
+                    })),
+                  },
+                  functionCalls: collectedCalls,
+                });
+              } else {
+                resolve({
+                  status: 'done',
+                  reply: transcript.trim() || DONE_FALLBACK_BY_LANG[activeLang],
+                });
+              }
+            }
+          },
+          onerror: (err: unknown) => {
+            if (!done) {
+              done = true;
+              clearTimeout(timer);
+              reject(err instanceof Error ? err : new Error(String(err)));
+            }
+          },
+        },
+      })
+      .then((s) => {
+        liveSess = s;
+        sendTurn();
+      })
+      .catch((err) => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          reject(err);
+        }
+      });
+  });
+}
+
+export async function runTextCommandTurn({
+  role,
+  preferredLanguage,
+  contents,
+}: TextCommandTurnInput) {
   const activeLang = normalizeAppLang(preferredLanguage);
   const ai = getGeminiClient();
+  const sysInstr = buildStrictSystemInstruction(activeLang, 'quiet', role);
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: contents as any,
-    config: {
-      systemInstruction: buildStrictSystemInstruction(activeLang),
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      tools: [{ functionDeclarations: TEXT_FUNCTION_DECLARATIONS }],
-    },
-  });
+  const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+  let response: any = null;
+  let lastErr: unknown = null;
+
+  for (let i = 0; i < modelsToTry.length; i++) {
+    const model = modelsToTry[i];
+    try {
+      response = await ai.models.generateContent({
+        model,
+        contents: contents as any,
+        config: {
+          systemInstruction: sysInstr,
+          thinkingConfig: {
+            thinkingLevel: model === 'gemini-4-hydrogen' ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
+          },
+          tools: [{ functionDeclarations: TEXT_FUNCTION_DECLARATIONS }],
+        },
+      });
+      break;
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTransientOrQuota = /503|504|429|UNAVAILABLE|DEADLINE_EXCEEDED|RESOURCE_EXHAUSTED|high demand/i.test(msg);
+      if (isTransientOrQuota && i < modelsToTry.length - 1) {
+        if (!/429|RESOURCE_EXHAUSTED/i.test(msg)) {
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        continue;
+      }
+      if (!isTransientOrQuota) {
+        throw err;
+      }
+    }
+  }
+
+  if (!response) {
+    const msg = lastErr instanceof Error ? lastErr.message : String(lastErr);
+    if (/503|504|429|UNAVAILABLE|DEADLINE_EXCEEDED|RESOURCE_EXHAUSTED|high demand/i.test(msg)) {
+      return await runLiveTextFallbackTurn(sysInstr, activeLang, contents);
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('Model generation failed');
+  }
 
   const candidateContent = response.candidates?.[0]?.content;
   const calls = response.functionCalls ?? [];
@@ -331,7 +530,7 @@ export async function runTextCommandTurn({ preferredLanguage, contents }: TextCo
     return {
       status: 'tool_calls' as const,
       modelContent: candidateContent,
-      functionCalls: calls.map((c) => ({
+      functionCalls: calls.map((c: any) => ({
         id: c.id || `${c.name}-${Date.now()}`,
         name: c.name || '',
         args: (c.args as Record<string, unknown>) || {},
@@ -345,8 +544,56 @@ export async function runTextCommandTurn({ preferredLanguage, contents }: TextCo
   };
 }
 
+export async function synthesizeMunimSpeechWav(
+  text: string,
+  preferredLanguage?: AppLang
+): Promise<{ audioBase64: string; mimeType: string } | null> {
+  const cleanText = text.replace(/\s+/g, ' ').trim().slice(0, 750);
+  if (!cleanText || !isGeminiConfigured()) return null;
+  const activeLang = normalizeAppLang(preferredLanguage);
+  const langMeta = LANGUAGE_META_BY_CODE[activeLang];
+  const ttsAi = getGeminiTtsClient();
+
+  const response = await ttsAi.models.generateContent({
+    model: 'gemini-3.8-flash-lite-tts',
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            text: cleanText,
+            speechMetadata: {
+              style: `Warm, respectful Indian shopkeeper accountant speaking clearly in ${langMeta.englishName}`,
+            },
+          },
+        ],
+      },
+    ],
+    config: {
+      responseModalities: [Modality.AUDIO],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: { voiceName: 'Kore' },
+        },
+      },
+    },
+  });
+
+  const inlinePart = response.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+  const base64Audio = inlinePart?.inlineData?.data;
+  if (!base64Audio) return null;
+  return {
+    audioBase64: base64Audio,
+    mimeType: inlinePart?.inlineData?.mimeType || 'audio/wav',
+  };
+}
+
 export function attachLiveWebSocketServer(httpServer: import('node:http').Server) {
   const wss = new WebSocketServer({ server: httpServer, path: '/ws/live' });
+  const wsConnectionLimiter = new SlidingWindowRateLimiter({
+    maxRequests: 25,
+    windowMs: 60_000,
+  });
 
   wss.on('connection', async (clientWs: WebSocket, req: IncomingMessage) => {
     let liveSession: any = null;
@@ -368,6 +615,37 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
     };
 
     try {
+      const originAllowed = isAllowedBrowserOrigin({
+        originHeader: req.headers.origin,
+        hostHeader: req.headers.host,
+        forwardedHostHeader: req.headers['x-forwarded-host'],
+      });
+      if (!originAllowed) {
+        clientWs.send(
+          JSON.stringify({
+            type: 'error',
+            code: 'ORIGIN_NOT_ALLOWED',
+            message: 'Unauthorized origin blocked by Munim Ji anti-cloning guard.',
+          })
+        );
+        clientWs.close(1008, 'Origin not allowed');
+        return;
+      }
+
+      const wsIp = extractClientIp(req);
+      const wsRate = wsConnectionLimiter.check(`ws_live:${wsIp}`);
+      if (!wsRate.allowed) {
+        clientWs.send(
+          JSON.stringify({
+            type: 'error',
+            code: 'RATE_LIMITED',
+            message: `Too many live voice sessions from this IP. Retry in ${wsRate.retryAfterSec}s.`,
+          })
+        );
+        clientWs.close(1008, 'Rate limit exceeded');
+        return;
+      }
+
       const url = new URL(req.url || '/ws/live', 'http://localhost');
       const isJurySession = url.searchParams.get('jury') === '1';
       if (!isGeminiConfigured()) {
@@ -397,7 +675,8 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
       const startGeminiLive = async (
         role: UserRole,
         _locations: LocationDTO[],
-        preferredLanguage: AppLang
+        preferredLanguage: AppLang,
+        noiseProfile: 'quiet' | 'noisy' = 'quiet'
       ) => {
         if (sessionInitialized || closed) return;
         sessionInitialized = true;
@@ -413,8 +692,10 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
         const emitReadyOnce = () => {
           if (readySent || closed || clientWs.readyState !== clientWs.OPEN) return;
           readySent = true;
-          clientWs.send(JSON.stringify({ type: 'ready', role, preferredLanguage }));
+          clientWs.send(JSON.stringify({ type: 'ready', role, preferredLanguage, noiseProfile }));
         };
+
+        const isNoisy = noiseProfile === 'noisy';
 
         liveSession = await ai.live.connect({
           model: 'gemini-3.8-live',
@@ -427,15 +708,19 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
             realtimeInputConfig: {
               automaticActivityDetection: {
                 disabled: false,
-                startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
-                endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
-                prefixPaddingMs: 80,
-                silenceDurationMs: 320,
+                startOfSpeechSensitivity: isNoisy
+                  ? StartSensitivity.START_SENSITIVITY_LOW
+                  : StartSensitivity.START_SENSITIVITY_HIGH,
+                endOfSpeechSensitivity: isNoisy
+                  ? EndSensitivity.END_SENSITIVITY_LOW
+                  : EndSensitivity.END_SENSITIVITY_HIGH,
+                prefixPaddingMs: isNoisy ? 120 : 80,
+                silenceDurationMs: isNoisy ? 520 : 320,
               },
             },
             inputAudioTranscription: {},
             outputAudioTranscription: {},
-            systemInstruction: buildStrictSystemInstruction(preferredLanguage),
+            systemInstruction: buildStrictSystemInstruction(preferredLanguage, noiseProfile, role),
             tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
           },
           callbacks: {
@@ -520,7 +805,8 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
             const role: UserRole = msg.role === 'staff' ? 'staff' : 'owner';
             const locations: LocationDTO[] = Array.isArray(msg.locations) ? msg.locations : [];
             const preferredLanguage = normalizeAppLang(msg.preferredLanguage);
-            await startGeminiLive(role, locations, preferredLanguage);
+            const noiseProfile: 'quiet' | 'noisy' = msg.noiseProfile === 'noisy' ? 'noisy' : 'quiet';
+            await startGeminiLive(role, locations, preferredLanguage, noiseProfile);
           } else if (msg.type === 'audio' && msg.data && liveSession) {
             resetIdleTimer();
             liveSession.sendRealtimeInput({
@@ -532,12 +818,6 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
           } else if (msg.type === 'tool_response' && liveSession) {
             resetIdleTimer();
             const callName = String(msg.name || '');
-            const spec = TOOL_REGISTRY[callName as ToolName];
-            const isNonBlockingDecl = spec?.executionMode === 'NON_BLOCKING';
-            const scheduling =
-              spec?.schedulingPolicy === 'SILENT'
-                ? FunctionResponseScheduling.SILENT
-                : FunctionResponseScheduling.WHEN_IDLE;
 
             liveSession.sendToolResponse({
               functionResponses: [
@@ -545,7 +825,6 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
                   id: String(msg.callId || ''),
                   name: callName,
                   response: (msg.response as Record<string, unknown>) || {},
-                  ...(isNonBlockingDecl ? { scheduling } : {}),
                 },
               ],
             });

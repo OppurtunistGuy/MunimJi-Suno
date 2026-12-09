@@ -1,8 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
   Building2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Download,
   Lock,
   PieChart as PieChartIcon,
   TrendingUp,
@@ -20,11 +24,20 @@ import {
   YAxis,
 } from 'recharts';
 import { UI_COPY, type AppLang } from '../lib/i18n';
+import { OWNER_UX_COPY } from '../lib/ownerUxCopy';
+import {
+  buildTimeSavedCsv,
+  formatSavedDurationHuman,
+  type TimeSavedEvent,
+  type TimeSavedSummary,
+} from '../lib/timeSavedTracker';
 import type { ShopBootstrapDTO } from '../shared/toolsContract';
 
 interface AnalyticsViewProps {
   data: ShopBootstrapDTO;
   lang: AppLang;
+  timeSavedSummary: TimeSavedSummary;
+  timeSavedEvents: TimeSavedEvent[];
   onOpenPinModal: () => void;
 }
 
@@ -36,12 +49,30 @@ function formatAxisInr(value: number): string {
 export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   data,
   lang,
+  timeSavedSummary,
+  timeSavedEvents,
   onOpenPinModal,
 }) => {
   const copy = UI_COPY[lang].analytics;
   const counterCopy = UI_COPY[lang].counter;
+  const uxCopy = OWNER_UX_COPY[lang];
   const report = data.analyticsReport;
   const isOwner = data.user.activeRole === 'owner';
+  const [breakdownOpen, setBreakdownOpen] = useState(false);
+
+  const handleDownloadCsv = () => {
+    if (timeSavedEvents.length === 0 || typeof document === 'undefined') return;
+    const csv = buildTimeSavedCsv(timeSavedEvents);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `munimji-time-saved-${data.shop.id}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   const splitRows = [
     {
@@ -80,6 +111,114 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             {data.shop.name}
           </span>
         </div>
+      </section>
+
+      {/* Time Saved for Your Business (Single Clean Elevation Card + Optional Breakdown) */}
+      <section className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#16A34A]" />
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">{uxCopy.timeSavedTitle}</h3>
+              <p className="mt-0.5 text-xs text-slate-500">{uxCopy.timeSavedSub}</p>
+            </div>
+          </div>
+
+          {timeSavedEvents.length > 0 && (
+            <button
+              type="button"
+              onClick={handleDownloadCsv}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-[#FAF9F6] transition-colors shrink-0"
+            >
+              <Download className="h-3.5 w-3.5 text-[#F97316]" />
+              <span>{uxCopy.downloadCsvBtn}</span>
+            </button>
+          )}
+        </div>
+
+        <div className="mt-4 grid grid-cols-2 divide-y divide-[#E5E7EB] rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+          <div className="p-3.5">
+            <p className="text-[11px] font-semibold text-slate-500">{uxCopy.savedTodayLabel}</p>
+            <p className="mt-1 font-mono text-2xl font-bold text-[#16A34A] tabular-nums">
+              {formatSavedDurationHuman(timeSavedSummary.todaySavedSec)}
+            </p>
+          </div>
+          <div className="p-3.5">
+            <p className="text-[11px] font-semibold text-slate-500">{uxCopy.totalSavedLabel}</p>
+            <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+              {formatSavedDurationHuman(timeSavedSummary.totalSavedSec)}
+            </p>
+          </div>
+          <div className="p-3.5">
+            <p className="text-[11px] font-semibold text-slate-500">{uxCopy.fasterThanManualLabel}</p>
+            <p className="mt-1 font-mono text-2xl font-bold text-[#F97316] tabular-nums">
+              {timeSavedSummary.avgSpeedupX > 0 ? `${timeSavedSummary.avgSpeedupX}x` : '—'}
+            </p>
+          </div>
+          <div className="p-3.5">
+            <p className="text-[11px] font-semibold text-slate-500">{uxCopy.tasksTimedLabel}</p>
+            <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+              {timeSavedSummary.tasksTimed}
+            </p>
+          </div>
+        </div>
+
+        {timeSavedSummary.tasksTimed === 0 ? (
+          <p className="mt-3 text-xs text-slate-500">{uxCopy.noTimedTasksYet}</p>
+        ) : (
+          <div className="mt-3">
+            <button
+              type="button"
+              onClick={() => setBreakdownOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-[#F97316]"
+              aria-expanded={breakdownOpen}
+            >
+              {breakdownOpen ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+              <span>{breakdownOpen ? uxCopy.breakdownToggleClose : uxCopy.breakdownToggleOpen}</span>
+            </button>
+
+            {breakdownOpen && (
+              <div className="mt-3 overflow-x-auto rounded-xl border border-[#E5E7EB]">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#FAF9F6] text-[11px] font-semibold text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2">{uxCopy.thWorkflow}</th>
+                      <th className="px-3 py-2 text-right">{uxCopy.thTasks}</th>
+                      <th className="px-3 py-2 text-right">{uxCopy.thAvgAppTime}</th>
+                      <th className="px-3 py-2 text-right">{uxCopy.thManualTime}</th>
+                      <th className="px-3 py-2 text-right">{uxCopy.thSaved}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {timeSavedSummary.byWorkflow.map((row) => (
+                      <tr key={row.workflow} className="bg-white">
+                        <td className="px-3 py-2 font-semibold text-slate-800">
+                          {uxCopy.workflowNames[row.workflow]}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700">
+                          {row.count}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700">
+                          {row.avgDurationSec}s
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-500">
+                          {row.baselineSec}s
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-bold tabular-nums text-[#16A34A]">
+                          {formatSavedDurationHuman(row.totalSavedSec)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {!isOwner ? (
