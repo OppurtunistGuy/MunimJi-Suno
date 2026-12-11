@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import type { HumanVoiceName } from './voiceSafetyAndWake';
+
+export type { HumanVoiceName };
 
 export const USER_ROLES = ['owner', 'staff'] as const;
 export type UserRole = (typeof USER_ROLES)[number];
@@ -75,6 +78,7 @@ export const ERROR_CODES = {
   NOTHING_TO_UNDO: 'NOTHING_TO_UNDO',
   INVALID_PIN: 'INVALID_PIN',
   VALIDATION_ERROR: 'VALIDATION_ERROR',
+  ABUSIVE_CONTENT_BLOCKED: 'ABUSIVE_CONTENT_BLOCKED',
 } as const;
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
 
@@ -395,7 +399,7 @@ export interface ReceiptLogDTO {
 
 export type AdminPlanTier = 'trial' | 'starter' | 'pro';
 export type AdminShopStatus = 'active' | 'paused';
-export type IvrGuardrailStatus = 'normal' | 'out_of_scope_refused';
+export type IvrGuardrailStatus = 'normal' | 'out_of_scope_refused' | 'abusive_blocked';
 
 export const ADMIN_PLAN_CONFIG: Record<
   AdminPlanTier,
@@ -525,6 +529,19 @@ export interface IvrLogDTO {
   createdAt: string;
 }
 
+export interface AbuseAuditEventDTO {
+  id: string;
+  tenantShopId: string;
+  shopName: string;
+  actorRole: UserRole;
+  language: AppLang;
+  source: 'voice' | 'text' | 'live_ws' | 'wake_listener';
+  matchedCategory: string;
+  maskedSnippet: string;
+  createdAtMs: number;
+  createdAt: string;
+}
+
 export interface ShopBootstrapDTO {
   shop: {
     id: string;
@@ -539,6 +556,9 @@ export interface ShopBootstrapDTO {
     eveningRoutineEnabled: boolean;
     adminStatus?: AdminShopStatus;
     preferredLanguage?: AppLang | null;
+    wakeWord?: string;
+    stopKeywords?: string[];
+    voiceName?: HumanVoiceName;
   };
   user: {
     uid: string;

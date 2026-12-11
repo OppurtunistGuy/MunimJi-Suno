@@ -1,12 +1,13 @@
 import React, { useMemo } from 'react';
-import { CheckCircle2, Clock, History, RotateCcw } from 'lucide-react';
+import { CheckCircle2, Clock, History, RotateCcw, ShieldAlert } from 'lucide-react';
 import { formatClockTime } from '../lib/formatters';
 import { UI_COPY, type AppLang } from '../lib/i18n';
-import type { ShopBootstrapDTO, VoiceLogRowDTO } from '../shared/toolsContract';
+import type { AbuseAuditEventDTO, ShopBootstrapDTO, VoiceLogRowDTO } from '../shared/toolsContract';
 
 interface VoiceLogsViewProps {
   data: ShopBootstrapDTO;
   lang: AppLang;
+  abuseAuditLogs?: AbuseAuditEventDTO[];
   onUndoTx: (txId: string) => Promise<void>;
   onSimulateWhatsappUndo: () => Promise<void>;
 }
@@ -86,6 +87,7 @@ function buildTimelineEntries(rows: VoiceLogRowDTO[]): TimelineEntry[] {
 export const VoiceLogsView: React.FC<VoiceLogsViewProps> = ({
   data,
   lang,
+  abuseAuditLogs = [],
   onUndoTx,
   onSimulateWhatsappUndo,
 }) => {
@@ -183,6 +185,47 @@ export const VoiceLogsView: React.FC<VoiceLogsViewProps> = ({
             </ul>
           )}
         </div>
+      </section>
+
+      <section className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="h-4 w-4 text-[#DC2626]" />
+            <h3 className="text-sm font-bold text-slate-900">
+              Respectful Language &amp; Safety Audit ({abuseAuditLogs.length})
+            </h3>
+          </div>
+          <span className="text-[11px] font-medium text-slate-500">Multilingual Guardrail</span>
+        </div>
+
+        {abuseAuditLogs.length === 0 ? (
+          <p className="py-5 text-center text-xs text-slate-500">
+            No abusive or profane language incidents recorded. Multilingual guardrail protection is active.
+          </p>
+        ) : (
+          <ul className="mt-3 space-y-2.5">
+            {abuseAuditLogs.map((ev) => (
+              <li
+                key={ev.id}
+                className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-red-200 bg-red-50/50 p-3 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="font-mono font-semibold text-slate-900 break-words">
+                    {ev.maskedSnippet}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-600">
+                    Category: <strong className="text-[#DC2626]">{ev.matchedCategory}</strong> ·{' '}
+                    <span className="capitalize">{ev.actorRole}</span> · {ev.language.toUpperCase()} ·{' '}
+                    {ev.source}
+                  </p>
+                </div>
+                <span className="font-mono text-[11px] font-semibold text-slate-500 tabular-nums shrink-0">
+                  {formatClockTime(ev.createdAt)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
     </div>
   );

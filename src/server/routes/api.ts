@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { detectAbusiveLanguage } from '../../shared/voiceSafetyAndWake.ts';
 import {
   ERROR_CODES,
   normalizeAppLang,
@@ -15,6 +16,7 @@ import {
 } from '../middleware/securityGuard.ts';
 import {
   runTextCommandTurn,
+  streamMunimSpeechPcm,
   synthesizeMunimSpeechWav,
 } from '../services/geminiOrchestrator.ts';
 
@@ -116,7 +118,39 @@ apiRouter.post('/jury-tts', juryCommandRateLimiter, async (req, res) => {
         error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'text is required' },
       });
     }
-    const tts = await synthesizeMunimSpeechWav(text, preferredLanguage);
+    const voiceName = req.body?.voiceName;
+    const wantStream = req.body?.stream === true;
+    const textToSpeak = detectAbusiveLanguage(text, preferredLanguage).blocked
+      ? detectAbusiveLanguage(text, preferredLanguage).warningMessage
+      : text;
+
+    if (wantStream) {
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('X-Audio-Format', 'pcm-24k-s16le');
+      res.setHeader('Cache-Control', 'no-store');
+      let clientClosed = false;
+      res.on('close', () => {
+        clientClosed = true;
+      });
+      let bytesSent = 0;
+      for await (const pcmChunk of streamMunimSpeechPcm(textToSpeak, preferredLanguage, voiceName)) {
+        if (clientClosed || res.writableEnded) break;
+        bytesSent += pcmChunk.length;
+        res.write(pcmChunk);
+      }
+      if (bytesSent === 0 && !res.headersSent) {
+        return res.status(502).json({
+          ok: false,
+          error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'TTS audio unavailable' },
+        });
+      }
+      if (!res.writableEnded) {
+        res.end();
+      }
+      return;
+    }
+
+    const tts = await synthesizeMunimSpeechWav(textToSpeak, preferredLanguage, voiceName);
     if (!tts) {
       return res.status(502).json({
         ok: false,
@@ -126,13 +160,17 @@ apiRouter.post('/jury-tts', juryCommandRateLimiter, async (req, res) => {
     res.json({ ok: true, ...tts });
   } catch (err) {
     console.error('POST /api/jury-tts error:', err);
-    res.status(500).json({
-      ok: false,
-      error: {
-        code: ERROR_CODES.VALIDATION_ERROR,
-        message: err instanceof Error ? err.message : 'TTS generation failed',
-      },
-    });
+    if (!res.headersSent) {
+      res.status(500).json({
+        ok: false,
+        error: {
+          code: ERROR_CODES.VALIDATION_ERROR,
+          message: err instanceof Error ? err.message : 'TTS generation failed',
+        },
+      });
+    } else {
+      res.end();
+    }
   }
 });
 
@@ -155,7 +193,39 @@ apiRouter.post('/tts', async (req: AuthedRequest, res) => {
         error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'text is required' },
       });
     }
-    const tts = await synthesizeMunimSpeechWav(text, preferredLanguage);
+    const voiceName = req.body?.voiceName;
+    const wantStream = req.body?.stream === true;
+    const textToSpeak = detectAbusiveLanguage(text, preferredLanguage).blocked
+      ? detectAbusiveLanguage(text, preferredLanguage).warningMessage
+      : text;
+
+    if (wantStream) {
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('X-Audio-Format', 'pcm-24k-s16le');
+      res.setHeader('Cache-Control', 'no-store');
+      let clientClosed = false;
+      res.on('close', () => {
+        clientClosed = true;
+      });
+      let bytesSent = 0;
+      for await (const pcmChunk of streamMunimSpeechPcm(textToSpeak, preferredLanguage, voiceName)) {
+        if (clientClosed || res.writableEnded) break;
+        bytesSent += pcmChunk.length;
+        res.write(pcmChunk);
+      }
+      if (bytesSent === 0 && !res.headersSent) {
+        return res.status(502).json({
+          ok: false,
+          error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'TTS audio unavailable' },
+        });
+      }
+      if (!res.writableEnded) {
+        res.end();
+      }
+      return;
+    }
+
+    const tts = await synthesizeMunimSpeechWav(textToSpeak, preferredLanguage, voiceName);
     if (!tts) {
       return res.status(502).json({
         ok: false,
@@ -165,13 +235,17 @@ apiRouter.post('/tts', async (req: AuthedRequest, res) => {
     res.json({ ok: true, ...tts });
   } catch (err) {
     console.error('POST /api/tts error:', err);
-    res.status(500).json({
-      ok: false,
-      error: {
-        code: ERROR_CODES.VALIDATION_ERROR,
-        message: err instanceof Error ? err.message : 'TTS generation failed',
-      },
-    });
+    if (!res.headersSent) {
+      res.status(500).json({
+        ok: false,
+        error: {
+          code: ERROR_CODES.VALIDATION_ERROR,
+          message: err instanceof Error ? err.message : 'TTS generation failed',
+        },
+      });
+    } else {
+      res.end();
+    }
   }
 });
 

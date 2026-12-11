@@ -54,6 +54,9 @@
         "sheetId": { "type": "string", "maxLength": 200 },
         "sheetTitle": { "type": "string", "maxLength": 200 },
         "preferredLanguage": { "type": "string", "enum": ["hi", "mr", "gu", "te", "kn", "bn", "ta", "en"] },
+        "wakeWord": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "stopKeywords": { "type": "array", "description": "Bounded list (<=10) of stop phrases." },
+        "voiceName": { "type": "string", "enum": ["Kore", "Zephyr", "Puck"] },
         "morningRoutineEnabled": { "type": "boolean" },
         "eveningRoutineEnabled": { "type": "boolean" },
         "isSeeded": { "type": "boolean" },
@@ -355,7 +358,7 @@
         "language": { "type": "string", "minLength": 1, "maxLength": 40 },
         "durationSeconds": { "type": "number" },
         "toolsTriggered": { "type": "array", "description": "Bounded list (<=20) of tool names triggered." },
-        "guardrailStatus": { "type": "string", "enum": ["normal", "out_of_scope_refused"] },
+        "guardrailStatus": { "type": "string", "enum": ["normal", "out_of_scope_refused", "abusive_blocked"] },
         "transcriptLines": { "type": "array", "description": "Bounded list (<=60) of conversation turn lines." },
         "audioDataUrl": { "type": "string", "maxLength": 450000 },
         "hasSampleAudio": { "type": "boolean" },
@@ -373,6 +376,35 @@
         "guardrailStatus",
         "transcriptLines",
         "hasSampleAudio",
+        "createdAtMs",
+        "createdAt"
+      ]
+    },
+    "AbuseAuditLog": {
+      "title": "AbuseAuditLog",
+      "description": "Immutable safety audit record created whenever abusive/profane language is blocked on voice or text input.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tenantShopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorRole": { "type": "string", "enum": ["owner", "staff"] },
+        "language": { "type": "string", "enum": ["hi", "mr", "gu", "te", "kn", "bn", "ta", "en"] },
+        "source": { "type": "string", "enum": ["voice", "text", "live_ws", "wake_listener"] },
+        "matchedCategory": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "maskedSnippet": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shopId",
+        "tenantShopId",
+        "shopName",
+        "actorRole",
+        "language",
+        "source",
+        "matchedCategory",
+        "maskedSnippet",
         "createdAtMs",
         "createdAt"
       ]
@@ -434,6 +466,10 @@
     "/shops/{accountUid}/ivr_logs/{logId}": {
       "schema": { "$ref": "#/entities/IvrLog" },
       "description": "Recorded live voice sessions and seeded multilingual IVR audit logs scoped by tenantShopId."
+    },
+    "/shops/{accountUid}/abuse_audit_logs/{auditId}": {
+      "schema": { "$ref": "#/entities/AbuseAuditLog" },
+      "description": "Immutable safety audit logs of blocked abusive inputs scoped by accountUid and tenantShopId."
     }
   }
 }

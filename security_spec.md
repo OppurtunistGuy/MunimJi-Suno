@@ -5,7 +5,7 @@
 2. **Parent Existence & Relational Sync**: Subcollection writes verify `exists(/databases/$(database)/documents/shops/$(shopId))` and `incoming().shopId == shopId`.
 3. **Immutability & Append-Only Ledgers**:
    - `inventory_ledger` documents cannot be deleted; updates can only flip `syncedToSheet` (`false -> true`) on existing rows.
-   - `cashflow_ledger` and `receipt_logs` are strictly append-only (no `update` or `delete`).
+   - `cashflow_ledger`, `receipt_logs`, `ivr_logs`, and `abuse_audit_logs` are strictly append-only (no `update` or `delete`).
    - `pending_confirmations` enforce status locking: once `status` leaves `'pending'` (`'confirmed'`, `'cancelled'`, `'expired'`), it is terminal and immutable.
 4. **Server Temporal Integrity**: All `createdAt` / `updatedAt` fields must equal `request.time`.
 

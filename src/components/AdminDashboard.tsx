@@ -24,6 +24,7 @@ import { formatClockTime, formatFriendlyDate } from '../lib/formatters';
 import { createSynthesizedVoiceSampleWavUrl } from '../lib/liveAudio';
 import {
   ADMIN_PLAN_CONFIG,
+  type AbuseAuditEventDTO,
   type AdminPlanTier,
   type AdminShopDTO,
   type AdminShopStatus,
@@ -38,6 +39,7 @@ interface AdminDashboardProps {
   shops: AdminShopDTO[];
   ivrLogs: IvrLogDTO[];
   invites: ShopInviteDTO[];
+  abuseAuditLogs?: AbuseAuditEventDTO[];
   loading: boolean;
   onExitAdmin: () => void;
   onChangePlan: (tenantId: string, planTier: AdminPlanTier) => Promise<void>;
@@ -76,6 +78,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   shops,
   ivrLogs,
   invites,
+  abuseAuditLogs = [],
   loading,
   onExitAdmin,
   onChangePlan,
@@ -84,9 +87,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [busyTenantId, setBusyTenantId] = useState<string | null>(null);
-  const [guardrailFilter, setGuardrailFilter] = useState<'all' | 'normal' | 'out_of_scope_refused'>(
-    'all'
-  );
+  const [guardrailFilter, setGuardrailFilter] = useState<
+    'all' | 'normal' | 'out_of_scope_refused' | 'abusive_blocked'
+  >('all');
   const [languageFilter, setLanguageFilter] = useState<string>('all');
   const [selectedLog, setSelectedLog] = useState<IvrLogDTO | null>(null);
   const [synthesizedAudioUrl, setSynthesizedAudioUrl] = useState<string | null>(null);
@@ -819,6 +822,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         { id: 'all', label: 'All Sessions' },
                         { id: 'normal', label: 'Normal' },
                         { id: 'out_of_scope_refused', label: 'Out-of-Scope Refused' },
+                        { id: 'abusive_blocked', label: 'Abuse Blocked' },
                       ] as const
                     ).map((f) => (
                       <button
@@ -908,7 +912,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               )}
                             </td>
                             <td className="px-4 py-3.5 text-right whitespace-nowrap">
-                              {log.guardrailStatus === 'out_of_scope_refused' ? (
+                              {log.guardrailStatus === 'abusive_blocked' ? (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-red-100 px-2 py-0.5 text-[11px] font-bold text-[#DC2626]">
+                                  <ShieldAlert className="h-3 w-3" />
+                                  Abuse Blocked
+                                </span>
+                              ) : log.guardrailStatus === 'out_of_scope_refused' ? (
                                 <span className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-bold text-[#DC2626]">
                                   <ShieldAlert className="h-3 w-3" />
                                   Out-of-Scope Refused
@@ -945,7 +954,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </p>
                           </div>
 
-                          {log.guardrailStatus === 'out_of_scope_refused' ? (
+                          {log.guardrailStatus === 'abusive_blocked' ? (
+                            <span className="shrink-0 rounded-md border border-red-300 bg-red-100 px-2 py-0.5 text-[10px] font-bold text-[#DC2626]">
+                              Abuse Blocked
+                            </span>
+                          ) : log.guardrailStatus === 'out_of_scope_refused' ? (
                             <span className="shrink-0 rounded-md border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-bold text-[#DC2626]">
                               Out-of-Scope Refused
                             </span>
@@ -987,6 +1000,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   {filteredLogs.length === 0 && (
                     <div className="p-8 text-center text-xs text-slate-500">
                       No IVR logs match the selected filters.
+                    </div>
+                  )}
+                </div>
+
+                {/* Abusive Language Safety Audit Card */}
+                <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div className="flex items-center gap-2">
+                      <ShieldAlert className="h-4 w-4 text-[#DC2626]" />
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Language Safety &amp; Abuse Audit Log ({abuseAuditLogs.length})
+                      </h3>
+                    </div>
+                    <span className="text-xs text-slate-500">Masked snippet · Never stored in ledger</span>
+                  </div>
+
+                  {abuseAuditLogs.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-slate-500">
+                      No abusive or profane language incidents recorded.
+                    </p>
+                  ) : (
+                    <div className="mt-3 divide-y divide-slate-100">
+                      {abuseAuditLogs.map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="flex flex-wrap items-start justify-between gap-2 py-3 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="font-mono font-semibold text-slate-900 break-words">
+                              {ev.maskedSnippet}
+                            </p>
+                            <p className="mt-1 text-[11px] text-slate-600">
+                              Category: <strong className="text-[#DC2626]">{ev.matchedCategory}</strong>{' '}
+                              · <span className="capitalize">{ev.actorRole}</span> ·{' '}
+                              {ev.language.toUpperCase()} · {ev.source}
+                            </p>
+                          </div>
+                          <span className="font-mono text-[11px] text-slate-500 tabular-nums shrink-0">
+                            {formatFriendlyDate(ev.createdAt)} · {formatClockTime(ev.createdAt)}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -1185,7 +1240,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800">
                   Language: {selectedLog.language}
                 </span>
-                {selectedLog.guardrailStatus === 'out_of_scope_refused' ? (
+                {selectedLog.guardrailStatus === 'abusive_blocked' ? (
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-100 px-2.5 py-1 text-xs font-bold text-[#DC2626]">
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                    Abuse Blocked
+                  </span>
+                ) : selectedLog.guardrailStatus === 'out_of_scope_refused' ? (
                   <span className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-bold text-[#DC2626]">
                     <ShieldAlert className="h-3.5 w-3.5" />
                     Out-of-Scope Refused

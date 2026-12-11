@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, type RefObject } from 'react';
 import {
   ArrowRight,
   Check,
@@ -22,6 +22,8 @@ import { JURY_SAMPLE_PRESETS, type JuryPresetId } from '../lib/jurySandbox';
 import { OWNER_UX_COPY } from '../lib/ownerUxCopy';
 import type { CounterNoiseMode } from '../lib/timeSavedTracker';
 import type { ShopBootstrapDTO } from '../shared/toolsContract';
+import { DEFAULT_WAKE_WORD } from '../shared/voiceSafetyAndWake';
+import { FormattedMessage } from './FormattedMessage';
 import { InlineAnalyticsCard, type InlineAnalyticsPayload } from './InlineAnalyticsCard';
 
 export interface TranscriptActionCard {
@@ -49,9 +51,10 @@ interface VoiceCounterViewProps {
   isLiveConnected: boolean;
   isMicActive: boolean;
   isSpeaking: boolean;
+  isWakeArmed?: boolean;
   voiceMode: 'ptt' | 'handsfree';
   noiseMode: CounterNoiseMode;
-  micLevel: number;
+  orbPulseRef?: RefObject<HTMLSpanElement | null>;
   transcripts: TranscriptItem[];
   commandBusy: boolean;
   confirmationBusy: boolean;
@@ -98,9 +101,10 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
   isLiveConnected,
   isMicActive,
   isSpeaking,
+  isWakeArmed = false,
   voiceMode,
   noiseMode,
-  micLevel,
+  orbPulseRef,
   transcripts,
   commandBusy,
   confirmationBusy,
@@ -183,7 +187,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = inputText.trim();
-    if (!trimmed || commandBusy) return;
+    if (!trimmed) return;
     setInputText('');
     await onSendTextCommand(trimmed);
   };
@@ -207,7 +211,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onChangeNoiseMode('quiet')}
-                  className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
+                  className={`min-h-[44px] sm:min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
                     noiseMode === 'quiet'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -218,7 +222,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onChangeNoiseMode('noisy')}
-                  className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
+                  className={`min-h-[44px] sm:min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
                     noiseMode === 'noisy'
                       ? 'bg-[#0F172A] text-white shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -232,7 +236,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onChangeVoiceMode('ptt')}
-                  className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
+                  className={`min-h-[44px] sm:min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
                     voiceMode === 'ptt'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -243,7 +247,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onChangeVoiceMode('handsfree')}
-                  className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
+                  className={`min-h-[44px] sm:min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
                     voiceMode === 'handsfree'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -257,7 +261,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                 <button
                   type="button"
                   onClick={onToggleVoiceReply}
-                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer ${
                     voiceReplyEnabled
                       ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                       : 'border-[#E5E7EB] bg-[#FAF9F6] text-slate-600 hover:text-slate-900'
@@ -284,7 +288,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
               <button
                 type="button"
                 onClick={onUnlockAudioOutput}
-                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-[#F97316] px-3 text-xs font-bold text-white hover:bg-orange-600 cursor-pointer"
+                className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg bg-[#F97316] px-3 text-xs font-bold text-white hover:bg-orange-600 cursor-pointer"
               >
                 <Volume2 className="h-3.5 w-3.5" />
                 <span>Tap to Hear Munim Ji</span>
@@ -357,12 +361,12 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
           {/* Centered Animated Saffron Voice Mic Orb */}
           <div className="mt-4 flex flex-col items-center justify-center rounded-2xl border border-[#E5E7EB] bg-[#FAF9F6] px-4 py-6">
             <div className="relative flex h-36 w-36 items-center justify-center">
-              {/* Soft pulse animation when actively listening */}
+              {/* Soft pulse animation driven off-thread via orbPulseRef */}
               {!isShopPaused && orbState === 'listening' && (
                 <>
                   <span
-                    className="absolute h-32 w-32 rounded-full bg-[#F97316]/20 transition-transform duration-150"
-                    style={{ transform: `scale(${1.05 + Math.min(0.4, micLevel * 6.5)})` }}
+                    ref={orbPulseRef}
+                    className="absolute h-32 w-32 rounded-full bg-[#F97316]/20 transition-transform duration-100 will-change-transform"
                   />
                   <span className="absolute h-32 w-32 animate-ping rounded-full bg-[#F97316]/15" />
                 </>
@@ -439,6 +443,13 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                 <p className="text-base font-bold text-slate-900">{orbTitle}</p>
               )}
               <p className="mt-0.5 max-w-xs text-xs text-slate-600">{orbSub}</p>
+              {voiceMode === 'handsfree' && !isShopPaused && (
+                <p className="mt-1.5 text-[11px] font-medium text-slate-500">
+                  {isWakeArmed
+                    ? `Wake active: say "${data.shop.wakeWord || DEFAULT_WAKE_WORD}" · Say "Ruko" or "Bas" to stop`
+                    : `Wake word: "${data.shop.wakeWord || DEFAULT_WAKE_WORD}" · Say "Ruko" / "Stop" anytime`}
+                </p>
+              )}
             </div>
 
             {/* 3 Clickable Quick-Prompt Chips below Mic (or 6 Sample Presets in Jury / Super User Mode) */}
@@ -454,9 +465,8 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                     <button
                       key={preset.id}
                       type="button"
-                      disabled={commandBusy}
                       onClick={() => void onRunJuryPreset(preset.id)}
-                      className="flex min-h-[42px] items-start gap-2 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-left shadow-2xs transition-all duration-150 active:scale-[0.98] hover:border-[#F97316] hover:bg-orange-50/50 disabled:opacity-50 cursor-pointer"
+                      className="flex min-h-[44px] items-start gap-2 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-left shadow-2xs transition-all duration-150 active:scale-[0.98] hover:border-[#F97316] hover:bg-orange-50/50 cursor-pointer"
                     >
                       <ArrowRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#F97316]" />
                       <div className="min-w-0">
@@ -481,9 +491,8 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                     <button
                       key={prompt}
                       type="button"
-                      disabled={commandBusy}
-                      onClick={() => onSendTextCommand(prompt)}
-                      className="inline-flex min-h-[38px] max-w-full items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 py-1.5 text-left text-xs font-semibold text-slate-800 shadow-2xs transition-all duration-150 active:scale-[0.98] hover:border-[#F97316] hover:bg-orange-50/50 disabled:opacity-50"
+                      onClick={() => void onSendTextCommand(prompt)}
+                      className="inline-flex min-h-[44px] sm:min-h-[38px] max-w-full items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 py-1.5 text-left text-xs font-semibold text-slate-800 shadow-2xs transition-all duration-150 active:scale-[0.98] hover:border-[#F97316] hover:bg-orange-50/50"
                     >
                       <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
                       <span className="leading-snug break-words">{prompt}</span>
@@ -505,7 +514,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
             />
             <button
               type="submit"
-              disabled={commandBusy || !inputText.trim()}
+              disabled={!inputText.trim()}
               className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#F97316] px-3.5 text-sm font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Send className="h-4 w-4" />
@@ -525,7 +534,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
               <button
                 type="button"
                 onClick={onUndoLatest}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-semibold text-[#DC2626] transition-transform active:scale-[0.98] hover:bg-red-100 whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-semibold text-[#DC2626] transition-transform active:scale-[0.98] hover:bg-red-100 whitespace-nowrap shrink-0"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 {copy.undoLast} ({latestUndoable.spokenQty} {latestUndoable.unit})
@@ -581,7 +590,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                               type="button"
                               disabled={confirmationBusy}
                               onClick={() => onConfirmAction(card.confirmationId!)}
-                              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#F97316] px-3 text-xs font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600 disabled:opacity-50"
+                              className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 rounded-lg bg-[#F97316] px-3 text-xs font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600 disabled:opacity-50"
                             >
                               <Check className="h-3.5 w-3.5" />
                               {copy.confirmBtn}
@@ -590,7 +599,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                               type="button"
                               disabled={confirmationBusy}
                               onClick={() => onCancelAction(card.confirmationId!)}
-                              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-slate-700 transition-transform active:scale-[0.98] hover:bg-slate-50 disabled:opacity-50"
+                              className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-slate-700 transition-transform active:scale-[0.98] hover:bg-slate-50 disabled:opacity-50"
                             >
                               <X className="h-3.5 w-3.5" />
                               {copy.cancelBtn}
@@ -602,7 +611,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onUndoTx(card.txId!)}
-                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-red-200 bg-white px-3 text-xs font-semibold text-[#DC2626] transition-transform active:scale-[0.98] hover:bg-red-50"
+                            className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 rounded-lg border border-red-200 bg-white px-3 text-xs font-semibold text-[#DC2626] transition-transform active:scale-[0.98] hover:bg-red-50"
                           >
                             <RotateCcw className="h-3.5 w-3.5" />
                             {copy.undoBtn}
@@ -613,7 +622,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                           href={buildWhatsappHref(card.whatsappText)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="ml-auto inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-green-300 bg-white px-2.5 text-xs font-semibold text-[#16A34A] transition-transform active:scale-[0.98] hover:bg-green-50"
+                          className="ml-auto inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 rounded-lg border border-green-300 bg-white px-2.5 text-xs font-semibold text-[#16A34A] transition-transform active:scale-[0.98] hover:bg-green-50"
                           aria-label={copy.shareOnWhatsapp}
                         >
                           <MessageCircle className="h-3.5 w-3.5" />
@@ -651,57 +660,34 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                 }
 
                 const speakReply = (textToSpeak: string) => {
-                  if (onReplayMessageVoice) {
-                    onReplayMessageVoice(textToSpeak);
-                    return;
-                  }
-                  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-                  const bcpMap: Record<AppLang, string> = {
-                    hi: 'hi-IN',
-                    mr: 'mr-IN',
-                    gu: 'gu-IN',
-                    te: 'te-IN',
-                    kn: 'kn-IN',
-                    bn: 'bn-IN',
-                    ta: 'ta-IN',
-                    en: 'en-IN',
-                  };
-                  try {
-                    window.speechSynthesis.cancel();
-                    const utter = new SpeechSynthesisUtterance(textToSpeak);
-                    utter.lang = bcpMap[lang] || 'hi-IN';
-                    utter.rate = 1.0;
-                    window.speechSynthesis.speak(utter);
-                  } catch {
-                    // ignore speechSynthesis errors
-                  }
+                  onReplayMessageVoice?.(textToSpeak);
                 };
 
                 return (
                   <div
                     key={t.id}
                     className={`mr-auto rounded-2xl rounded-bl-sm border border-[#E5E7EB] bg-white px-3.5 py-2.5 text-sm text-slate-800 shadow-2xs ${
-                      t.analyticsCard ? 'w-full max-w-[94%]' : 'max-w-[85%]'
+                      t.analyticsCard ? 'w-full max-w-[94%]' : 'max-w-[90%] sm:max-w-[85%]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-3 text-[11px] text-slate-500">
                       <span className="font-semibold text-slate-700">Munim Ji</span>
-                      <div className="flex items-center gap-2">
-                        {Boolean(t.text) && (
+                      <div className="flex items-center gap-1">
+                        {Boolean(t.text) && onReplayMessageVoice && (
                           <button
                             type="button"
                             onClick={() => speakReply(t.text)}
                             title="Listen to Munim Ji"
                             aria-label="Listen to reply"
-                            className="inline-flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:bg-orange-50 hover:text-[#F97316] transition-colors cursor-pointer"
+                            className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[28px] sm:min-w-[28px] -my-2 items-center justify-center rounded-lg text-slate-400 hover:bg-orange-50 hover:text-[#F97316] transition-colors cursor-pointer"
                           >
-                            <Volume2 className="h-3.5 w-3.5" />
+                            <Volume2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                           </button>
                         )}
                         <span className="font-mono tabular-nums">{t.timestamp}</span>
                       </div>
                     </div>
-                    <p className="mt-1 leading-relaxed break-words">{t.text}</p>
+                    <FormattedMessage text={t.text} />
                     {t.analyticsCard && (
                       <InlineAnalyticsCard
                         payload={t.analyticsCard}
@@ -798,7 +784,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
             <button
               type="button"
               onClick={onOpenPinModal}
-              className="mt-3 min-h-[40px] rounded-xl border border-[#F97316] px-3.5 text-xs font-semibold text-[#F97316] transition-transform active:scale-[0.98] hover:bg-orange-50"
+              className="mt-3 min-h-[44px] sm:min-h-[40px] rounded-xl border border-[#F97316] px-3.5 text-xs font-semibold text-[#F97316] transition-transform active:scale-[0.98] hover:bg-orange-50"
             >
               {copy.unlockOwnerPin}
             </button>

@@ -109,6 +109,14 @@ import {
   isAllowedBrowserOrigin,
   SlidingWindowRateLimiter,
 } from '../src/server/middleware/securityGuard.ts';
+import {
+  DEFAULT_STOP_KEYWORDS,
+  DEFAULT_WAKE_WORD,
+  detectAbusiveLanguage,
+  matchWakeOrStopPhrase,
+  mergeTranscriptChunk,
+  parseStructuredMessageBlocks,
+} from '../src/shared/voiceSafetyAndWake.ts';
 
 export interface SuiteTestCaseRecord {
   id: string;
@@ -1594,6 +1602,128 @@ async function main() {
         assert.equal(res.status, 503);
         assert.equal(json.error?.code, 'KEY_NOT_SET');
         return `httpStatus=503, errorCode=${json.error?.code}`;
+      }
+    );
+
+    await runCase(
+      'VS-01',
+      'voiceSafetyAndWake',
+      'detectAbusiveLanguage (multilingual + kirana false-positive guard)',
+      'Blocks English/Hinglish/Indic profanity with polite warning & masked snippet while keeping clean kirana terms safe',
+      'Profanity in en/hi/mr/ta/te/kn/gu/bn + clean queries (basmati rice, atta katta, masala sheet, chawal)',
+      'All profanity blocked with maskedSnippet (never raw leak); all kirana terms allowed',
+      () => {
+        const abusiveCases: Array<{ text: string; lang: 'en' | 'hi' | 'mr' | 'ta' | 'te' | 'kn' | 'gu' | 'bn' }> = [
+          { text: 'You are bloody bullshit', lang: 'en' },
+          { text: 'abe bhosdike maal bhej', lang: 'hi' },
+          { text: 'अरे चूतिया दुकानदार', lang: 'hi' },
+          { text: 'मादरचोद हिशोब दे', lang: 'mr' },
+          { text: 'தேவடியா பையன்', lang: 'ta' },
+          { text: 'లంచకొడకా', lang: 'te' },
+          { text: 'ಬೋಳಿಮಗನೆ', lang: 'kn' },
+          { text: 'લોડા હિસાબ આપ', lang: 'gu' },
+          { text: 'খানকি মাগি', lang: 'bn' },
+        ];
+        for (const c of abusiveCases) {
+          const out = detectAbusiveLanguage(c.text, c.lang);
+          assert.equal(out.blocked, true, `Expected abuse block for "${c.text}"`);
+          assert.ok(out.warningMessage.length > 10);
+          assert.ok(out.maskedSnippet.includes('*'), `Expected masked asterisks in "${out.maskedSnippet}"`);
+        }
+
+        const cleanKirana = [
+          'Basmati rice 5 kg',
+          'Atta katta main godam mein add karo',
+          'Masala sheet update karo',
+          'Chawal 20 kilo becha',
+          'Fortune oil 3 peti branch 2 bhejo',
+        ];
+        for (const clean of cleanKirana) {
+          const out = detectAbusiveLanguage(clean, 'hi');
+          assert.equal(out.blocked, false, `False positive on clean kirana text: "${clean}"`);
+        }
+        return `blockedAll=${abusiveCases.length}, cleanKiranaSafe=${cleanKirana.length}`;
+      }
+    );
+
+    await runCase(
+      'VS-02',
+      'voiceSafetyAndWake',
+      'matchWakeOrStopPhrase',
+      'Matches default/custom wake phrases and multilingual stop phrases cleanly without triggering on basmati/normal text',
+      'Ok Munim Ji + trailing command, custom wake phrase, regional stops (Ruko, बस करो, நிறுத்து, ఆపు, ನಿಲ್ಲಿಸು), and Basmati false positive',
+      'Wake extracts trailingCommand; stop phrases return type="stop"; "Basmati rice 5 kg" returns type="none"',
+      () => {
+        const w1 = matchWakeOrStopPhrase('Ok Munim Ji aaj ki sale batao', DEFAULT_WAKE_WORD, [...DEFAULT_STOP_KEYWORDS]);
+        assert.equal(w1.type, 'wake');
+        assert.equal(w1.trailingCommand, 'aaj ki sale batao');
+
+        const wCustom = matchWakeOrStopPhrase('Hey Sakhi Fortune oil check karo', 'Hey Sakhi', ['Band karo']);
+        assert.equal(wCustom.type, 'wake');
+        assert.equal(wCustom.trailingCommand, 'Fortune oil check karo');
+
+        for (const stopPhrase of ['Ruko', 'बस करो', 'நிறுத்து', 'ఆపు', 'ನಿಲ್ಲಿಸು', 'thambo', 'stop']) {
+          const s = matchWakeOrStopPhrase(stopPhrase, DEFAULT_WAKE_WORD, [...DEFAULT_STOP_KEYWORDS]);
+          assert.equal(s.type, 'stop', `Expected stop match for "${stopPhrase}"`);
+        }
+
+        const safeItem = matchWakeOrStopPhrase('Basmati rice 5 kg', DEFAULT_WAKE_WORD, [...DEFAULT_STOP_KEYWORDS]);
+        assert.equal(safeItem.type, 'none');
+        return `wakeTrailing="${w1.trailingCommand}", customTrailing="${wCustom.trailingCommand}", basmatiType=${safeItem.type}`;
+      }
+    );
+
+    await runCase(
+      'VS-03',
+      'voiceSafetyAndWake',
+      'mergeTranscriptChunk + parseStructuredMessageBlocks',
+      'Joins streaming Indic/Latin chunks without glued words or broken matras and parses headings/bullets/rupee blocks',
+      'Chunk joins ("Godown","Stock"), ("गयी","हैं"), ("भ","ई"), plus Markdown stock reply',
+      'Space inserted between ASCII words & separated Hindi words; Indic matras intact; blocks detect heading + bullet-list + rupee',
+      () => {
+        assert.equal(mergeTranscriptChunk('Godown', 'Stock'), 'Godown Stock');
+        assert.equal(mergeTranscriptChunk('Fortune', 'तेल'), 'Fortune तेल');
+        assert.equal(mergeTranscriptChunk('बिक,', 'गयी'), 'बिक, गयी');
+        assert.equal(mergeTranscriptChunk('रुप', 'ये'), 'रुपये');
+        assert.equal(mergeTranscriptChunk('किर', 'ाना'), 'किराना');
+
+        const blocks = parseStructuredMessageBlocks(
+          '**Stock Summary**\n- **Fortune Oil**: ₹1,450 remaining\n1. Main Store: 12 pouch\n2. Godown: 24 pouch'
+        );
+        assert.equal(blocks[0].type, 'heading');
+        assert.equal(blocks[1].type, 'bullet-list');
+        assert.equal(blocks[2].type, 'ordered-list');
+        return `blocks=[${blocks.map((b) => b.type).join(',')}]`;
+      }
+    );
+
+    await runCase(
+      'SRV-10',
+      'serverApi',
+      'POST /api/jury-tts (streaming PCM & voiceName)',
+      'Streams raw 24kHz PCM when stream=true and rejects spoofed/abusive payloads safely',
+      'POST /api/jury-tts { stream: true, voiceName: "Zephyr", preferredLanguage: "hi" }',
+      'Returns application/octet-stream with X-Audio-Format=pcm-24k-s16le when configured, or 503 KEY_NOT_SET cleanly',
+      async () => {
+        const res = await fetch(`${baseHttp}/api/jury-tts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: 'Namaste Seth Ji, Fortune Oil godam mein 24 pouch uplabdh hai.',
+            preferredLanguage: 'hi',
+            voiceName: 'Zephyr',
+            stream: true,
+          }),
+        });
+        if (hasGeminiKey) {
+          assert.equal(res.status, 200);
+          assert.equal(res.headers.get('x-audio-format'), 'pcm-24k-s16le');
+          const bytes = Buffer.from(await res.arrayBuffer());
+          assert.ok(bytes.length > 200, `Expected non-empty PCM bytes, got ${bytes.length}`);
+          return `httpStatus=200, xAudioFormat=${res.headers.get('x-audio-format')}, pcmBytes=${bytes.length}`;
+        }
+        assert.equal(res.status, 503);
+        return `httpStatus=503 (KEY_NOT_SET)`;
       }
     );
 

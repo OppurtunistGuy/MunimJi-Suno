@@ -14,6 +14,12 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  DEFAULT_HUMAN_VOICE,
+  DEFAULT_WAKE_WORD,
+  HUMAN_VOICE_NAMES,
+  type HumanVoiceName,
+} from '../shared/voiceSafetyAndWake';
+import {
   ADMIN_PLAN_CONFIG,
   CONFIRMATION_TTL_SECONDS,
   ERROR_CODES,
@@ -23,6 +29,7 @@ import {
   formatDigitSpacedNumber,
   isValidAppLang,
   normalizeAppLang,
+  type AbuseAuditEventDTO,
   type AdminPlanTier,
   type AdminShopDTO,
   type AdminShopStatus,
@@ -177,7 +184,7 @@ function storeSubdocRef(accountUid: string, shopId: string, sub: string, docId: 
 
 async function listAccountSubcollection<T extends Record<string, unknown>>(
   accountUid: string,
-  sub: 'stores' | 'shop_invitations' | 'admin_shops' | 'ivr_logs'
+  sub: 'stores' | 'shop_invitations' | 'admin_shops' | 'ivr_logs' | 'abuse_audit_logs'
 ): Promise<Array<T & { id: string }>> {
   const path = `shops/${accountUid}/${sub}`;
   const filterField = sub === 'stores' || sub === 'shop_invitations' ? 'ownerUid' : 'shopId';
@@ -1105,6 +1112,42 @@ export async function updateShopPreferredLanguage(
   }
 }
 
+export async function updateStoreVoiceSettings(
+  accountUid: string,
+  shopId: string,
+  input: {
+    wakeWord: string;
+    stopKeywords: string[];
+    voiceName: HumanVoiceName;
+  }
+): Promise<{ wakeWord: string; stopKeywords: string[]; voiceName: HumanVoiceName }> {
+  const cleanWake = (input.wakeWord || DEFAULT_WAKE_WORD).trim().slice(0, 40);
+  const safeWake = cleanWake.length >= 2 ? cleanWake : DEFAULT_WAKE_WORD;
+  const safeStops = Array.from(
+    new Set(
+      (input.stopKeywords || [])
+        .map((s) => String(s || '').trim().slice(0, 40))
+        .filter((s) => s.length >= 1)
+    )
+  ).slice(0, 10);
+  const safeVoice: HumanVoiceName = (HUMAN_VOICE_NAMES as readonly string[]).includes(input.voiceName)
+    ? input.voiceName
+    : DEFAULT_HUMAN_VOICE;
+
+  const storePath = `shops/${accountUid}/stores/${shopId}`;
+  try {
+    await updateDoc(storeDocRef(accountUid, shopId), {
+      wakeWord: safeWake,
+      stopKeywords: safeStops,
+      voiceName: safeVoice,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, storePath);
+  }
+  return { wakeWord: safeWake, stopKeywords: safeStops, voiceName: safeVoice };
+}
+
 export async function switchActiveShop(uid: string, targetShopId: string): Promise<void> {
   const storeSnap = await getDoc(storeDocRef(uid, targetShopId));
   if (!storeSnap.exists()) {
@@ -1880,6 +1923,16 @@ export async function loadShopBootstrap(user: User, preferredLangHint?: AppLang)
       eveningRoutineEnabled: Boolean(storeData.eveningRoutineEnabled ?? true),
       adminStatus,
       preferredLanguage: savedStoreLang,
+      wakeWord:
+        typeof storeData.wakeWord === 'string' && storeData.wakeWord.trim().length >= 2
+          ? storeData.wakeWord.trim()
+          : DEFAULT_WAKE_WORD,
+      stopKeywords: Array.isArray(storeData.stopKeywords)
+        ? storeData.stopKeywords.filter((s): s is string => typeof s === 'string').slice(0, 10)
+        : [],
+      voiceName: (HUMAN_VOICE_NAMES as readonly string[]).includes(String(storeData.voiceName))
+        ? (storeData.voiceName as HumanVoiceName)
+        : DEFAULT_HUMAN_VOICE,
     },
     user: {
       uid: user.uid,
@@ -4339,4 +4392,82 @@ export async function recordLiveIvrSession(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `shops/${accountUid}/ivr_logs/${logId}`);
   }
+}
+
+export async function recordAbuseAuditInFirestore(
+  accountUid: string,
+  input: {
+    tenantShopId: string;
+    shopName: string;
+    actorRole: UserRole;
+    language: AppLang;
+    source: 'voice' | 'text' | 'live_ws' | 'wake_listener';
+    matchedCategory: string;
+    maskedSnippet: string;
+  }
+): Promise<AbuseAuditEventDTO> {
+  const auditId = crypto.randomUUID();
+  const createdAtMs = Date.now();
+  const payload = {
+    shopId: accountUid,
+    tenantShopId: (input.tenantShopId || 'shop_gupta').slice(0, 120),
+    shopName: (input.shopName || 'Gupta Kirana & General Store').slice(0, 120),
+    actorRole: input.actorRole,
+    language: normalizeAppLang(input.language),
+    source: input.source,
+    matchedCategory: (input.matchedCategory || 'abusive_language').slice(0, 80),
+    maskedSnippet: (input.maskedSnippet || '***').slice(0, 40),
+    createdAtMs,
+    createdAt: serverTimestamp(),
+  };
+
+  const path = `shops/${accountUid}/abuse_audit_logs/${auditId}`;
+  try {
+    await setDoc(doc(firestore, 'shops', accountUid, 'abuse_audit_logs', auditId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+
+  return {
+    id: auditId,
+    tenantShopId: payload.tenantShopId,
+    shopName: payload.shopName,
+    actorRole: payload.actorRole,
+    language: payload.language,
+    source: payload.source,
+    matchedCategory: payload.matchedCategory,
+    maskedSnippet: payload.maskedSnippet,
+    createdAtMs,
+    createdAt: new Date(createdAtMs).toISOString(),
+  };
+}
+
+export async function listAbuseAuditLogsInFirestore(accountUid: string): Promise<AbuseAuditEventDTO[]> {
+  const rows = await listAccountSubcollection<{
+    tenantShopId: string;
+    shopName: string;
+    actorRole: UserRole;
+    language: AppLang;
+    source: 'voice' | 'text' | 'live_ws' | 'wake_listener';
+    matchedCategory: string;
+    maskedSnippet: string;
+    createdAtMs: number;
+    createdAt: unknown;
+  }>(accountUid, 'abuse_audit_logs').catch(() => []);
+
+  return rows
+    .map((r) => ({
+      id: r.id,
+      tenantShopId: r.tenantShopId,
+      shopName: r.shopName,
+      actorRole: r.actorRole,
+      language: normalizeAppLang(r.language),
+      source: r.source,
+      matchedCategory: r.matchedCategory,
+      maskedSnippet: r.maskedSnippet,
+      createdAtMs: Number(r.createdAtMs || 0),
+      createdAt: tsToIso(r.createdAt),
+    }))
+    .sort((a, b) => b.createdAtMs - a.createdAtMs)
+    .slice(0, 40);
 }

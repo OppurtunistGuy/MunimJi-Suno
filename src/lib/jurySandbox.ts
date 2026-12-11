@@ -1,4 +1,11 @@
 import {
+  DEFAULT_HUMAN_VOICE,
+  DEFAULT_WAKE_WORD,
+  detectAbusiveLanguage,
+  HUMAN_VOICE_NAMES,
+  type HumanVoiceName,
+} from '../shared/voiceSafetyAndWake';
+import {
   ADMIN_PLAN_CONFIG,
   CONFIRMATION_TTL_SECONDS,
   ERROR_CODES,
@@ -7,6 +14,7 @@ import {
   WRITE_DEDUP_WINDOW_SECONDS,
   formatDigitSpacedNumber,
   normalizeAppLang,
+  type AbuseAuditEventDTO,
   type AdminPlanTier,
   type AdminShopDTO,
   type AdminShopStatus,
@@ -82,6 +90,9 @@ interface JuryStoreState {
   ownerPhone: string;
   planTier: AdminPlanTier;
   preferredLanguage: AppLang | null;
+  wakeWord?: string;
+  stopKeywords?: string[];
+  voiceName?: HumanVoiceName;
   morningRoutineEnabled: boolean;
   eveningRoutineEnabled: boolean;
   sheetId: string | null;
@@ -113,6 +124,7 @@ interface JurySandboxState {
   adminShops: AdminShopDTO[];
   ivrLogs: IvrLogDTO[];
   invites: ShopInviteDTO[];
+  abuseAuditLogs?: AbuseAuditEventDTO[];
 }
 
 export type JuryPresetId =
@@ -1219,6 +1231,11 @@ export function getJuryBootstrap(langHint: AppLang = 'hi'): ShopBootstrapDTO {
       eveningRoutineEnabled: store.eveningRoutineEnabled,
       adminStatus: adminMatch?.status || 'active',
       preferredLanguage: store.preferredLanguage,
+      wakeWord: store.wakeWord || DEFAULT_WAKE_WORD,
+      stopKeywords: store.stopKeywords || [],
+      voiceName: (HUMAN_VOICE_NAMES as readonly string[]).includes(String(store.voiceName))
+        ? store.voiceName
+        : DEFAULT_HUMAN_VOICE,
     },
     user: {
       uid: 'jury_sandbox_user',
@@ -1271,6 +1288,32 @@ export async function updateJuryPreferredLanguage(shopId: string, lang: AppLang)
   const store = state.stores.find((s) => s.shopId === shopId) || getActiveStore(state);
   store.preferredLanguage = normalizeAppLang(lang);
   saveState(state);
+}
+
+export async function updateJuryVoiceSettings(
+  shopId: string,
+  input: { wakeWord: string; stopKeywords: string[]; voiceName: HumanVoiceName }
+): Promise<{ wakeWord: string; stopKeywords: string[]; voiceName: HumanVoiceName }> {
+  const state = loadState();
+  const store = state.stores.find((s) => s.shopId === shopId) || getActiveStore(state);
+  const cleanWake = (input.wakeWord || DEFAULT_WAKE_WORD).trim().slice(0, 40);
+  store.wakeWord = cleanWake.length >= 2 ? cleanWake : DEFAULT_WAKE_WORD;
+  store.stopKeywords = Array.from(
+    new Set(
+      (input.stopKeywords || [])
+        .map((s) => String(s || '').trim().slice(0, 40))
+        .filter((s) => s.length >= 1)
+    )
+  ).slice(0, 10);
+  store.voiceName = (HUMAN_VOICE_NAMES as readonly string[]).includes(input.voiceName)
+    ? input.voiceName
+    : DEFAULT_HUMAN_VOICE;
+  saveState(state);
+  return {
+    wakeWord: store.wakeWord,
+    stopKeywords: store.stopKeywords,
+    voiceName: store.voiceName,
+  };
 }
 
 export async function switchJuryShop(targetShopId: string): Promise<void> {
@@ -2622,10 +2665,29 @@ export async function runJuryFreeTextCommand(
   assistantReply: string;
   analyticsKind: 'sales' | 'cashflow' | 'stock' | null;
   stagedConfirmation: PendingConfirmationDTO | null;
+  blockedByAbuse?: boolean;
 }> {
   const state = loadState();
   const store = getActiveStore(state);
   const lc = LEDGER_COPY[normalizeAppLang(lang)];
+  const abuseCheck = detectAbusiveLanguage(rawText, lang);
+  if (abuseCheck.blocked) {
+    recordJuryAbuseAudit({
+      tenantShopId: store.shopId,
+      shopName: store.name,
+      actorRole: state.activeRole,
+      language: lang,
+      source: 'text',
+      matchedCategory: abuseCheck.matchedCategory || 'abusive_language',
+      maskedSnippet: abuseCheck.maskedSnippet || '***',
+    });
+    return {
+      assistantReply: abuseCheck.warningMessage,
+      analyticsKind: null,
+      stagedConfirmation: null,
+      blockedByAbuse: true,
+    };
+  }
   const lower = rawText.toLowerCase().trim();
 
   const outOfScopeKeywords = [
@@ -2874,6 +2936,40 @@ export async function recordJuryLiveIvrSession(input: {
     tenant.updatedAt = new Date().toISOString();
   }
   saveState(state);
+}
+
+export function recordJuryAbuseAudit(input: {
+  tenantShopId: string;
+  shopName: string;
+  actorRole: UserRole;
+  language: AppLang;
+  source: 'voice' | 'text' | 'live_ws' | 'wake_listener';
+  matchedCategory: string;
+  maskedSnippet: string;
+}): AbuseAuditEventDTO {
+  const state = loadState();
+  const now = Date.now();
+  const entry: AbuseAuditEventDTO = {
+    id: `jury_abuse_${crypto.randomUUID().slice(0, 8)}`,
+    tenantShopId: input.tenantShopId,
+    shopName: input.shopName,
+    actorRole: input.actorRole,
+    language: normalizeAppLang(input.language),
+    source: input.source,
+    matchedCategory: input.matchedCategory,
+    maskedSnippet: input.maskedSnippet,
+    createdAtMs: now,
+    createdAt: new Date(now).toISOString(),
+  };
+  const existing = Array.isArray(state.abuseAuditLogs) ? state.abuseAuditLogs : [];
+  state.abuseAuditLogs = [entry, ...existing].slice(0, 50);
+  saveState(state);
+  return entry;
+}
+
+export function listJuryAbuseAudits(): AbuseAuditEventDTO[] {
+  const state = loadState();
+  return Array.isArray(state.abuseAuditLogs) ? state.abuseAuditLogs : [];
 }
 
 

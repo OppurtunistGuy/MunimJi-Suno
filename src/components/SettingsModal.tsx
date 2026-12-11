@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -16,12 +16,21 @@ import {
   ShieldEllipsis,
   Store,
   Upload,
+  Volume2,
   X,
 } from 'lucide-react';
 import { LANGUAGE_META_BY_CODE, UI_COPY, type AppLang } from '../lib/i18n';
 import { OWNER_UX_COPY } from '../lib/ownerUxCopy';
 import type { CounterNoiseMode } from '../lib/timeSavedTracker';
 import type { ShopBootstrapDTO, UserRole } from '../shared/toolsContract';
+import {
+  DEFAULT_HUMAN_VOICE,
+  DEFAULT_STOP_KEYWORDS,
+  DEFAULT_WAKE_WORD,
+  HUMAN_VOICE_META,
+  HUMAN_VOICE_NAMES,
+  type HumanVoiceName,
+} from '../shared/voiceSafetyAndWake';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsModalProps {
@@ -59,6 +68,12 @@ interface SettingsModalProps {
   sampleLoadBusy?: boolean;
   onLoadSampleData?: () => Promise<void>;
   onOpenAdminDirect?: () => void;
+  onSaveVoiceSettings?: (input: {
+    wakeWord: string;
+    stopKeywords: string[];
+    voiceName: HumanVoiceName;
+  }) => Promise<void>;
+  onTestHumanVoice?: (voiceName: HumanVoiceName) => Promise<void>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -91,6 +106,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   sampleLoadBusy = false,
   onLoadSampleData,
   onOpenAdminDirect,
+  onSaveVoiceSettings,
+  onTestHumanVoice,
 }) => {
   const copy = UI_COPY[lang];
   const sCopy = copy.settings;
@@ -108,10 +125,53 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   } | null>(null);
   const [noiseError, setNoiseError] = useState<string | null>(null);
 
+  const [wakeWordDraft, setWakeWordDraft] = useState(DEFAULT_WAKE_WORD);
+  const [stopKeywordsDraft, setStopKeywordsDraft] = useState(DEFAULT_STOP_KEYWORDS.join(', '));
+  const [voiceNameDraft, setVoiceNameDraft] = useState<HumanVoiceName>(DEFAULT_HUMAN_VOICE);
+  const [savingVoiceSettings, setSavingVoiceSettings] = useState(false);
+  const [testingVoice, setTestingVoice] = useState(false);
+  const [voiceFeedback, setVoiceFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setWakeWordDraft(data?.shop.wakeWord || DEFAULT_WAKE_WORD);
+    setStopKeywordsDraft(
+      (data?.shop.stopKeywords && data.shop.stopKeywords.length > 0
+        ? data.shop.stopKeywords
+        : [...DEFAULT_STOP_KEYWORDS]
+      ).join(', ')
+    );
+    setVoiceNameDraft(data?.shop.voiceName || DEFAULT_HUMAN_VOICE);
+    setVoiceFeedback(null);
+  }, [open, data?.shop.wakeWord, data?.shop.stopKeywords, data?.shop.voiceName]);
+
   if (!open) return null;
 
   const sheetId = data?.shop.sheetId || null;
   const unsyncedCount = data?.unsyncedCount ?? 0;
+
+  const handleSaveWakeAndVoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveVoiceSettings) return;
+    setSavingVoiceSettings(true);
+    setVoiceFeedback(null);
+    try {
+      const parsedStops = stopKeywordsDraft
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await onSaveVoiceSettings({
+        wakeWord: wakeWordDraft.trim() || DEFAULT_WAKE_WORD,
+        stopKeywords: parsedStops.length > 0 ? parsedStops : [...DEFAULT_STOP_KEYWORDS],
+        voiceName: voiceNameDraft,
+      });
+      setVoiceFeedback('Saved wake phrase & human voice.');
+    } catch (err) {
+      setVoiceFeedback(err instanceof Error ? err.message : 'Could not save voice settings');
+    } finally {
+      setSavingVoiceSettings(false);
+    }
+  };
 
   return (
     <div
@@ -155,13 +215,119 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onClose();
                   onOpenLanguagePicker();
                 }}
-                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-[#F97316] px-3.5 text-xs font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600"
+                className="inline-flex min-h-[44px] sm:min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-[#F97316] px-3.5 text-xs font-semibold text-white transition-transform active:scale-[0.98] hover:bg-orange-600"
               >
                 <Globe className="h-3.5 w-3.5" />
                 <span>{sCopy.changeLanguageBtn}</span>
               </button>
             </div>
           </section>
+
+          {/* Wake Word, Multilingual Stop Phrases & Human Voice */}
+          {onSaveVoiceSettings && (
+            <section className="rounded-xl border border-[#E5E7EB] bg-white p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900">Wake Word &amp; Human Voice</h3>
+                  <p className="mt-0.5 text-xs text-slate-600">
+                    Customize the hands-free wake phrase, instant stop phrases, and Munim Ji&apos;s natural voice.
+                  </p>
+                </div>
+                <Volume2 className="h-5 w-5 shrink-0 text-[#F97316]" />
+              </div>
+
+              <form onSubmit={handleSaveWakeAndVoice} className="mt-3 space-y-3">
+                <div>
+                  <label htmlFor="settings-wake-word" className="block text-xs font-semibold text-slate-700">
+                    Wake Keyword (Default: Ok Munim Ji)
+                  </label>
+                  <input
+                    id="settings-wake-word"
+                    type="text"
+                    value={wakeWordDraft}
+                    onChange={(e) => setWakeWordDraft(e.target.value)}
+                    placeholder={DEFAULT_WAKE_WORD}
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] px-3 text-sm text-slate-900 focus:border-[#F97316] focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="settings-stop-keywords" className="block text-xs font-semibold text-slate-700">
+                    Stop Keywords (comma-separated, any language)
+                  </label>
+                  <input
+                    id="settings-stop-keywords"
+                    type="text"
+                    value={stopKeywordsDraft}
+                    onChange={(e) => setStopKeywordsDraft(e.target.value)}
+                    placeholder="ruko, bas karo, stop, thambo"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] px-3 text-xs text-slate-900 focus:border-[#F97316] focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <span className="block text-xs font-semibold text-slate-700">
+                    Munim Ji Human Voice
+                  </span>
+                  <div className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {HUMAN_VOICE_NAMES.map((vn) => {
+                      const meta = HUMAN_VOICE_META[vn];
+                      const active = voiceNameDraft === vn;
+                      return (
+                        <button
+                          key={vn}
+                          type="button"
+                          onClick={() => setVoiceNameDraft(vn)}
+                          className={`min-h-[44px] rounded-xl border px-3 py-2 text-left transition-all ${
+                            active
+                              ? 'border-[#F97316] bg-orange-50/70 text-slate-900'
+                              : 'border-[#E5E7EB] bg-[#FAF9F6] text-slate-700 hover:bg-white'
+                          }`}
+                        >
+                          <p className="text-xs font-bold">{meta.label}</p>
+                          <p className="text-[11px] text-slate-500">{meta.description}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {voiceFeedback && (
+                  <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-[#16A34A]">
+                    {voiceFeedback}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {onTestHumanVoice && (
+                    <button
+                      type="button"
+                      disabled={testingVoice}
+                      onClick={async () => {
+                        setTestingVoice(true);
+                        try {
+                          await onTestHumanVoice(voiceNameDraft);
+                        } finally {
+                          setTestingVoice(false);
+                        }
+                      }}
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-[#FAF9F6] disabled:opacity-50"
+                    >
+                      <Volume2 className="h-4 w-4 text-[#F97316]" />
+                      <span>{testingVoice ? 'Playing...' : 'Test Human Voice'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={savingVoiceSettings}
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-[#0F172A] px-4 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {savingVoiceSettings ? 'Saving...' : 'Save Voice Settings'}
+                  </button>
+                </div>
+              </form>
+            </section>
+          )}
 
           {/* Excel Import Section */}
           <section className="rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] p-4">

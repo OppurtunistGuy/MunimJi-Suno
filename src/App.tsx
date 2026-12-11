@@ -59,9 +59,11 @@ import {
   executeGeminiToolCallOnClient,
   getUnsyncedVoiceLogs,
   importExcelDataToFirestore,
+  listAbuseAuditLogsInFirestore,
   loadAllSampleTestDataInFirestore,
   loadShopBootstrap,
   markLedgerSyncedInFirestore,
+  recordAbuseAuditInFirestore,
   recordLiveIvrSession,
   saveSheetConnectionInFirestore,
   seedAndLoadAdminState,
@@ -73,6 +75,7 @@ import {
   triggerRoutinePreviewInFirestore,
   updateAdminShopPlan,
   updateShopPreferredLanguage,
+  updateStoreVoiceSettings,
   verifyAdminPinInFirestore,
   type ClientExecContext,
   type ExcelImportInput,
@@ -94,7 +97,9 @@ import {
   getJuryBootstrap,
   importJuryExcelData,
   JURY_SAMPLE_PRESETS,
+  listJuryAbuseAudits,
   loadJuryAdminState,
+  recordJuryAbuseAudit,
   recordJuryLiveIvrSession,
   resetJurySandbox,
   runJuryFreeTextCommand,
@@ -107,6 +112,7 @@ import {
   triggerJuryRoutinePreview,
   updateJuryAdminPlan,
   updateJuryPreferredLanguage,
+  updateJuryVoiceSettings,
   type JuryPresetId,
 } from './lib/jurySandbox';
 import { LiveAudioController } from './lib/liveAudio';
@@ -125,9 +131,11 @@ import {
   type TimeSavedSummary,
   type WorkflowKind,
 } from './lib/timeSavedTracker';
+import { WakeWordEngine } from './lib/wakeWordEngine';
 import {
   ERROR_CODES,
   isSuperUserEmail,
+  type AbuseAuditEventDTO,
   type AdminPlanTier,
   type AdminShopDTO,
   type AdminShopStatus,
@@ -139,6 +147,15 @@ import {
   type ToolName,
   type UserRole,
 } from './shared/toolsContract';
+import {
+  DEFAULT_HUMAN_VOICE,
+  DEFAULT_STOP_KEYWORDS,
+  DEFAULT_WAKE_WORD,
+  detectAbusiveLanguage,
+  matchWakeOrStopPhrase,
+  mergeTranscriptChunk,
+  type HumanVoiceName,
+} from './shared/voiceSafetyAndWake';
 
 type TabKey = 'counter' | 'stock' | 'cashflow' | 'analytics' | 'logs';
 
@@ -279,10 +296,11 @@ export default function App() {
   const [isMicActive, setIsMicActive] = useState(false);
   const [isLiveConnected, setIsLiveConnected] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [micLevel, setMicLevel] = useState(0);
+  const [isWakeArmed, setIsWakeArmed] = useState(false);
   const [commandBusy, setCommandBusy] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
   const [sampleDataBusy, setSampleDataBusy] = useState(false);
+  const [abuseAuditLogs, setAbuseAuditLogs] = useState<AbuseAuditEventDTO[]>([]);
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('munimji_voice_reply_v1');
@@ -300,6 +318,9 @@ export default function App() {
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<LiveAudioController | null>(null);
+  const orbPulseRef = useRef<HTMLSpanElement | null>(null);
+  const wakeEngineRef = useRef<WakeWordEngine | null>(null);
+  const pendingWakeCommandRef = useRef<string | null>(null);
   const audioPreBufferRef = useRef<string[]>([]);
   const activeUserBubbleIdRef = useRef<string | null>(null);
   const activeBotBubbleIdRef = useRef<string | null>(null);
@@ -307,9 +328,14 @@ export default function App() {
   const liveAudioReceivedInTurnRef = useRef(false);
   const liveTurnOutTextRef = useRef('');
   const ttsSeqRef = useRef(0);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const commandSeqRef = useRef(0);
+  const commandAbortRef = useRef<AbortController | null>(null);
   const clientIdleTimerRef = useRef<number | null>(null);
   const liveReadyRef = useRef(false);
   const liveRunIdRef = useRef(0);
+  const isMicActiveRef = useRef(false);
+  isMicActiveRef.current = isMicActive;
   const bootstrapRef = useRef<ShopBootstrapDTO | null>(null);
   bootstrapRef.current = bootstrap;
   const langRef = useRef<AppLang>(lang);
@@ -325,6 +351,9 @@ export default function App() {
   const pendingTimersRef = useRef<Map<string, () => number>>(new Map());
   const liveToolTimerRef = useRef<(() => number) | null>(null);
   const handleSendTextCommandRef = useRef<((text: string) => Promise<void>) | null>(null);
+  const speakMunimTextRef = useRef<
+    ((text: string, opts?: { force?: boolean; voiceNameOverride?: HumanVoiceName }) => Promise<void>) | null
+  >(null);
 
   // Live voice session IVR telemetry refs
   const ivrActiveRef = useRef(false);
@@ -426,7 +455,7 @@ export default function App() {
           const merged =
             currentText.length > 0 && chunk.startsWith(currentText)
               ? chunk
-              : `${currentText}${chunk}`;
+              : mergeTranscriptChunk(currentText, chunk);
           next[idx] = { ...next[idx], text: merged };
           return next;
         }
@@ -557,8 +586,107 @@ export default function App() {
       setAudioOutputBlocked(true);
       showToast('Browser muted speaker audio — tap "Tap to Hear Munim Ji" to enable voice.', 'info');
     });
+    ctrl.setOnRmsLevel((rms) => {
+      const el = orbPulseRef.current;
+      if (el) {
+        const scale = 1.04 + Math.min(0.42, rms * 6.5);
+        el.style.transform = `scale(${scale.toFixed(3)})`;
+      }
+    });
+    ctrl.setOnSpeechBargeIn(() => {
+      ttsSeqRef.current += 1;
+      if (ttsAbortRef.current) {
+        try {
+          ttsAbortRef.current.abort();
+        } catch {
+          // ignore abort error
+        }
+        ttsAbortRef.current = null;
+      }
+      commandSeqRef.current += 1;
+      if (commandAbortRef.current) {
+        try {
+          commandAbortRef.current.abort();
+        } catch {
+          // ignore abort error
+        }
+        commandAbortRef.current = null;
+      }
+    });
     return ctrl;
   }, [showToast]);
+
+  const interruptOngoingTurn = useCallback(() => {
+    ttsSeqRef.current += 1;
+    if (ttsAbortRef.current) {
+      try {
+        ttsAbortRef.current.abort();
+      } catch {
+        // ignore abort error
+      }
+      ttsAbortRef.current = null;
+    }
+    commandSeqRef.current += 1;
+    if (commandAbortRef.current) {
+      try {
+        commandAbortRef.current.abort();
+      } catch {
+        // ignore abort error
+      }
+      commandAbortRef.current = null;
+    }
+    audioRef.current?.stopPlayback();
+  }, []);
+
+  const handleRecordAbuse = useCallback(
+    (
+      source: 'voice' | 'text' | 'live_ws' | 'wake_listener',
+      warningMessage: string,
+      matchedCategory: string,
+      maskedSnippet: string
+    ) => {
+      interruptOngoingTurn();
+      const ctrl = ensureAudioController();
+      ctrl.unlockOutputSynchronously();
+      ctrl.playCueChime('blocked');
+      appendTranscript('system', warningMessage);
+      showToast(warningMessage, 'error');
+      void speakMunimTextRef.current?.(warningMessage, { force: true });
+
+      const curr = bootstrapRef.current;
+      const tenantShopId = curr?.shop.id || 'shop_gupta';
+      const shopName = curr?.shop.name || 'Gupta Kirana & General Store';
+      const actorRole: UserRole = curr?.user.activeRole || 'owner';
+
+      if (juryModeRef.current && !user) {
+        const ev = recordJuryAbuseAudit({
+          tenantShopId,
+          shopName,
+          actorRole,
+          language: langRef.current,
+          source,
+          matchedCategory,
+          maskedSnippet,
+        });
+        setAbuseAuditLogs((prev) => [ev, ...prev.filter((x) => x.id !== ev.id)].slice(0, 40));
+      } else if (user) {
+        void recordAbuseAuditInFirestore(user.uid, {
+          tenantShopId,
+          shopName,
+          actorRole,
+          language: langRef.current,
+          source,
+          matchedCategory,
+          maskedSnippet,
+        })
+          .then((ev) => {
+            setAbuseAuditLogs((prev) => [ev, ...prev.filter((x) => x.id !== ev.id)].slice(0, 40));
+          })
+          .catch(() => {});
+      }
+    },
+    [appendTranscript, ensureAudioController, interruptOngoingTurn, showToast, user]
+  );
 
   const handleUnlockAudioOutput = useCallback(async () => {
     const ctrl = ensureAudioController();
@@ -580,8 +708,7 @@ export default function App() {
       // ignore storage errors
     }
     if (!next) {
-      ttsSeqRef.current += 1;
-      audioRef.current?.stopPlayback();
+      interruptOngoingTurn();
     } else {
       const ctrl = ensureAudioController();
       ctrl.unlockOutputSynchronously();
@@ -589,64 +716,155 @@ export default function App() {
         if (ok) setAudioOutputBlocked(false);
       });
     }
-  }, [ensureAudioController]);
+  }, [ensureAudioController, interruptOngoingTurn]);
 
   const speakMunimText = useCallback(
-    async (text: string, opts?: { force?: boolean }) => {
+    async (
+      text: string,
+      opts?: { force?: boolean; voiceNameOverride?: HumanVoiceName }
+    ) => {
       const clean = text.trim();
       if (!clean) return;
       if (!opts?.force && !voiceReplyEnabledRef.current) return;
+      if (!serverKeysRef.current.geminiConfigured) return;
 
       const audio = ensureAudioController();
       audio.unlockOutputSynchronously();
       const mySeq = ++ttsSeqRef.current;
+      if (ttsAbortRef.current) {
+        try {
+          ttsAbortRef.current.abort();
+        } catch {
+          // ignore
+        }
+      }
+      const abortCtrl = new AbortController();
+      ttsAbortRef.current = abortCtrl;
+      const chosenVoice: HumanVoiceName =
+        opts?.voiceNameOverride ||
+        bootstrapRef.current?.shop.voiceName ||
+        DEFAULT_HUMAN_VOICE;
 
       try {
-        if (serverKeysRef.current.geminiConfigured) {
-          let ttsRes: { audioBase64?: string; mimeType?: string } | null = null;
-          if (user) {
-            ttsRes = await authedFetch('/api/tts', {
-              method: 'POST',
-              body: JSON.stringify({
-                text: clean,
-                preferredLanguage: langRef.current,
-              }),
-            });
-          } else if (juryModeRef.current) {
-            const raw = await fetch('/api/jury-tts', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                text: clean,
-                preferredLanguage: langRef.current,
-              }),
-            });
-            if (raw.ok) {
-              ttsRes = await raw.json().catch(() => null);
-            }
-          }
+        if (user) {
+          const idToken = await user.getIdToken();
+          if (mySeq !== ttsSeqRef.current || abortCtrl.signal.aborted) return;
 
+          const streamRes = await fetch('/api/tts', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${idToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              text: clean,
+              preferredLanguage: langRef.current,
+              voiceName: chosenVoice,
+              stream: true,
+            }),
+            signal: abortCtrl.signal,
+          });
           if (mySeq !== ttsSeqRef.current) return;
-          if (ttsRes?.audioBase64) {
-            const played = await audio.playWavBase64(
-              ttsRes.audioBase64,
-              ttsRes.mimeType || 'audio/wav'
+          if (
+            streamRes.ok &&
+            streamRes.headers.get('X-Audio-Format') === 'pcm-24k-s16le'
+          ) {
+            const ok = await audio.playPcm24kStream(
+              streamRes,
+              abortCtrl,
+              () => mySeq === ttsSeqRef.current
             );
-            if (played) {
+            if (ok) {
               setAudioOutputBlocked(false);
               return;
             }
           }
+
+          if (mySeq !== ttsSeqRef.current || abortCtrl.signal.aborted) return;
+          const wavRes = (await authedFetch('/api/tts', {
+            method: 'POST',
+            signal: abortCtrl.signal,
+            body: JSON.stringify({
+              text: clean,
+              preferredLanguage: langRef.current,
+              voiceName: chosenVoice,
+            }),
+          })) as { audioBase64?: string; mimeType?: string };
+          if (mySeq !== ttsSeqRef.current) return;
+          if (wavRes?.audioBase64) {
+            const played = await audio.playWavBase64(
+              wavRes.audioBase64,
+              wavRes.mimeType || 'audio/wav'
+            );
+            if (played) setAudioOutputBlocked(false);
+          }
+          return;
+        }
+
+        if (juryModeRef.current) {
+          const streamRes = await fetch('/api/jury-tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: clean,
+              preferredLanguage: langRef.current,
+              voiceName: chosenVoice,
+              stream: true,
+            }),
+            signal: abortCtrl.signal,
+          });
+          if (mySeq !== ttsSeqRef.current) return;
+          if (
+            streamRes.ok &&
+            streamRes.headers.get('X-Audio-Format') === 'pcm-24k-s16le'
+          ) {
+            const ok = await audio.playPcm24kStream(
+              streamRes,
+              abortCtrl,
+              () => mySeq === ttsSeqRef.current
+            );
+            if (ok) {
+              setAudioOutputBlocked(false);
+              return;
+            }
+          }
+
+          if (mySeq !== ttsSeqRef.current || abortCtrl.signal.aborted) return;
+          const raw = await fetch('/api/jury-tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: clean,
+              preferredLanguage: langRef.current,
+              voiceName: chosenVoice,
+            }),
+            signal: abortCtrl.signal,
+          });
+          if (mySeq !== ttsSeqRef.current) return;
+          if (raw.ok) {
+            const ttsRes = (await raw.json().catch(() => null)) as {
+              audioBase64?: string;
+              mimeType?: string;
+            } | null;
+            if (ttsRes?.audioBase64 && mySeq === ttsSeqRef.current) {
+              const played = await audio.playWavBase64(
+                ttsRes.audioBase64,
+                ttsRes.mimeType || 'audio/wav'
+              );
+              if (played) setAudioOutputBlocked(false);
+            }
+          }
         }
       } catch (err) {
-        console.warn('Gemini TTS fallback to browser speechSynthesis:', err);
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        console.warn('Human Gemini TTS unavailable for turn:', err);
       }
-
-      if (mySeq !== ttsSeqRef.current) return;
-      await audio.speakFallbackText(clean, langRef.current);
     },
     [authedFetch, ensureAudioController, user]
   );
+  speakMunimTextRef.current = speakMunimText;
 
   const handleReplayMessageVoice = useCallback(
     (text: string) => {
@@ -660,6 +878,7 @@ export default function App() {
       const data = getJuryBootstrap(langRef.current);
       setBootstrap(data);
       setPendingConfirmation(data.pendingConfirmation);
+      setAbuseAuditLogs(listJuryAbuseAudits());
       setBootstrapError(null);
       return;
     }
@@ -667,8 +886,32 @@ export default function App() {
     try {
       setBootstrapError(null);
       const data = await loadShopBootstrap(user, langRef.current);
+      try {
+        const cachedRaw = localStorage.getItem(`munimji_voice_prefs_${data.shop.id}`);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw) as {
+            wakeWord?: string;
+            stopKeywords?: string[];
+            voiceName?: HumanVoiceName;
+          };
+          data.shop = {
+            ...data.shop,
+            wakeWord: data.shop.wakeWord || cached.wakeWord || DEFAULT_WAKE_WORD,
+            stopKeywords:
+              data.shop.stopKeywords && data.shop.stopKeywords.length > 0
+                ? data.shop.stopKeywords
+                : cached.stopKeywords || [...DEFAULT_STOP_KEYWORDS],
+            voiceName: data.shop.voiceName || cached.voiceName || DEFAULT_HUMAN_VOICE,
+          };
+        }
+      } catch {
+        // ignore storage errors
+      }
       setBootstrap(data);
       setPendingConfirmation(data.pendingConfirmation);
+      void listAbuseAuditLogsInFirestore(user.uid)
+        .then((audits) => setAbuseAuditLogs(audits))
+        .catch(() => {});
 
       const shopId = data.shop.id;
       const firestoreLang = data.shop.preferredLanguage;
@@ -851,6 +1094,7 @@ export default function App() {
   const stopLiveVoice = useCallback(async (reason?: string) => {
     liveRunIdRef.current += 1;
     liveReadyRef.current = false;
+    pendingWakeCommandRef.current = null;
     audioPreBufferRef.current = [];
     activeUserBubbleIdRef.current = null;
     activeBotBubbleIdRef.current = null;
@@ -858,6 +1102,9 @@ export default function App() {
     if (clientIdleTimerRef.current) {
       window.clearTimeout(clientIdleTimerRef.current);
       clientIdleTimerRef.current = null;
+    }
+    if (wakeEngineRef.current?.isRunning()) {
+      await wakeEngineRef.current.stop();
     }
     const ws = wsRef.current;
     wsRef.current = null;
@@ -880,11 +1127,13 @@ export default function App() {
       recordedAudioUrl = await audioRef.current.stopSessionRecording();
       audioRef.current.pauseMic();
     }
+    if (orbPulseRef.current) {
+      orbPulseRef.current.style.transform = '';
+    }
 
     setIsMicActive(false);
     setIsLiveConnected(false);
     setIsSpeaking(false);
-    setMicLevel(0);
     if (reason) {
       appendTranscript('system', reason);
     }
@@ -939,6 +1188,8 @@ export default function App() {
 
   useEffect(() => {
     return () => {
+      void wakeEngineRef.current?.stop();
+      wakeEngineRef.current = null;
       void stopLiveVoiceRef.current();
       void audioRef.current?.stopAll();
       audioRef.current = null;
@@ -1040,7 +1291,7 @@ export default function App() {
         }
       }
       if (needsRefresh) {
-        await refreshBootstrap();
+        void refreshBootstrap();
       }
     },
     [
@@ -1052,18 +1303,26 @@ export default function App() {
     ]
   );
 
-  const startLiveVoice = useCallback(async () => {
+  const startLiveVoice = useCallback(async (trailingWakeCommand?: string) => {
     if (bootstrapRef.current?.shop.adminStatus === 'paused') {
       showToast(UI_COPY[langRef.current].counter.pausedNoticeTitle, 'error');
       return;
     }
+    // Release any running wake listener cleanly before acquiring live hardware mic
+    if (wakeEngineRef.current?.isRunning()) {
+      await wakeEngineRef.current.stop();
+      setIsWakeArmed(false);
+    }
+
     // Synchronously create & unlock output AudioContext BEFORE any await (Safari/Chrome autoplay rule)
-    ttsSeqRef.current += 1;
+    interruptOngoingTurn();
     const preAudio = ensureAudioController();
     preAudio.unlockOutputSynchronously();
     void preAudio.resumeOutput().then((ok) => {
       if (ok) setAudioOutputBlocked(false);
     });
+
+    pendingWakeCommandRef.current = trailingWakeCommand?.trim() || null;
 
     let geminiReady = serverKeysRef.current.geminiConfigured;
     let liveWsSupported = serverKeysRef.current.liveWsSupported;
@@ -1089,74 +1348,61 @@ export default function App() {
           }
         }
       } catch {
-        // fall through to offline/Jury SpeechRecognition fallback
+        // fall through to browser continuous SpeechRecognition fallback
       }
     }
     const canUseLiveWs = Boolean(geminiReady && (liveWsSupported || externalLiveWsUrl));
     if (!canUseLiveWs) {
       if (juryModeRef.current || geminiReady) {
-        const win = window as unknown as {
-          SpeechRecognition?: new () => {
-            lang: string;
-            interimResults: boolean;
-            maxAlternatives: number;
-            onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-            onerror: (() => void) | null;
-            onend: (() => void) | null;
-            start: () => void;
-          };
-          webkitSpeechRecognition?: new () => {
-            lang: string;
-            interimResults: boolean;
-            maxAlternatives: number;
-            onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-            onerror: (() => void) | null;
-            onend: (() => void) | null;
-            start: () => void;
-          };
-        };
-        const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
-        if (SpeechRec) {
-          try {
-            const rec = new SpeechRec();
-            const bcpMap: Record<AppLang, string> = {
-              hi: 'hi-IN',
-              mr: 'mr-IN',
-              gu: 'gu-IN',
-              te: 'te-IN',
-              kn: 'kn-IN',
-              bn: 'bn-IN',
-              ta: 'ta-IN',
-              en: 'en-IN',
-            };
-            rec.lang = bcpMap[langRef.current] || 'en-IN';
-            rec.interimResults = false;
-            rec.maxAlternatives = 1;
-            setIsMicActive(true);
-            let heard = false;
-            rec.onresult = (ev) => {
-              heard = true;
-              setIsMicActive(false);
-              const spoken = ev.results?.[0]?.[0]?.transcript?.trim();
-              if (spoken) {
-                void handleSendTextCommandRef.current?.(spoken);
-              }
-            };
-            rec.onerror = () => {
-              setIsMicActive(false);
-              showToast('Could not hear voice input. Try Sample Presets or type a command.', 'info');
-            };
-            rec.onend = () => {
-              setIsMicActive(false);
-              if (!heard) {
-                showToast('No speech detected. Speak clearly or click a Sample Preset.', 'info');
-              }
-            };
-            rec.start();
-            return;
-          } catch {
-            setIsMicActive(false);
+        if (WakeWordEngine.isSupported()) {
+          let engine = wakeEngineRef.current;
+          if (!engine) {
+            engine = new WakeWordEngine();
+            wakeEngineRef.current = engine;
           }
+          const currShop = bootstrapRef.current?.shop;
+          setIsMicActive(true);
+          const startedOk = engine.start({
+            mode: 'direct-command',
+            lang: langRef.current,
+            wakeWord: currShop?.wakeWord || DEFAULT_WAKE_WORD,
+            stopKeywords: currShop?.stopKeywords || [...DEFAULT_STOP_KEYWORDS],
+            onWakeTriggered: (cmd) => {
+              ensureAudioController().playCueChime('wake');
+              if (cmd) {
+                void handleSendTextCommandRef.current?.(cmd);
+              }
+            },
+            onStopTriggered: (matchedPhrase) => {
+              ensureAudioController().playCueChime('stop');
+              interruptOngoingTurn();
+              void stopLiveVoice(`Stopped ("${matchedPhrase}")`);
+            },
+            onAbuseDetected: (abuse) => {
+              handleRecordAbuse(
+                'wake_listener',
+                abuse.warningMessage,
+                abuse.matchedCategory || 'abusive_language',
+                abuse.maskedSnippet || '***'
+              );
+            },
+            onDirectTranscript: (spokenCmd) => {
+              void handleSendTextCommandRef.current?.(spokenCmd);
+            },
+            onPermissionDenied: (msg) => {
+              setIsMicActive(false);
+              showToast(msg, 'error');
+            },
+          });
+          if (startedOk) {
+            if (pendingWakeCommandRef.current) {
+              const trailing = pendingWakeCommandRef.current;
+              pendingWakeCommandRef.current = null;
+              void handleSendTextCommandRef.current?.(trailing);
+            }
+            return;
+          }
+          setIsMicActive(false);
         }
         showToast(
           geminiReady
@@ -1202,8 +1448,7 @@ export default function App() {
 
       // Start mic capture AND WebSocket/token resolution in parallel so Gemini Live is ready immediately
       const micPromise = audio.startMic(
-        (base64Pcm, rms) => {
-          setMicLevel(rms);
+        (base64Pcm) => {
           if (!base64Pcm) return;
           const activeWs = wsRef.current;
           if (activeWs && activeWs.readyState === WebSocket.OPEN && liveReadyRef.current) {
@@ -1232,6 +1477,9 @@ export default function App() {
               locations: curr?.locations || [],
               preferredLanguage: langRef.current,
               noiseProfile: noiseModeRef.current,
+              voiceName: curr?.shop.voiceName || DEFAULT_HUMAN_VOICE,
+              wakeWord: curr?.shop.wakeWord || DEFAULT_WAKE_WORD,
+              stopKeywords: curr?.shop.stopKeywords || [...DEFAULT_STOP_KEYWORDS],
             })
           );
           resetClientIdleTimer();
@@ -1254,6 +1502,12 @@ export default function App() {
               liveReadyRef.current = true;
               setIsLiveConnected(true);
               resetClientIdleTimer();
+              if (pendingWakeCommandRef.current && ws.readyState === WebSocket.OPEN) {
+                const wakeTrailing = pendingWakeCommandRef.current;
+                pendingWakeCommandRef.current = null;
+                appendTranscript('user', wakeTrailing);
+                ws.send(JSON.stringify({ type: 'text', text: wakeTrailing }));
+              }
             } else if (msg.type === 'audio' && msg.data) {
               liveAudioReceivedInTurnRef.current = true;
               resetClientIdleTimer();
@@ -1262,6 +1516,18 @@ export default function App() {
               } catch (audioErr) {
                 console.error('Audio playback failed:', audioErr);
               }
+            } else if (msg.type === 'abusive_blocked') {
+              ivrCurrentTurnTextRef.current = '';
+              handleRecordAbuse(
+                'live_ws',
+                String(msg.warningMessage || 'Please keep the conversation respectful.'),
+                String(msg.matchedCategory || 'abusive_language'),
+                String(msg.maskedSnippet || '***')
+              );
+            } else if (msg.type === 'stop_keyword_detected') {
+              audio.playCueChime('stop');
+              interruptOngoingTurn();
+              await stopLiveVoice(`Stopped ("${String(msg.matchedPhrase || 'Stop')}")`);
             } else if (msg.type === 'interrupted') {
               audio.stopPlayback();
               liveAudioReceivedInTurnRef.current = false;
@@ -1308,6 +1574,21 @@ export default function App() {
               }
             } else if (msg.type === 'input_transcript' && msg.text) {
               resetClientIdleTimer();
+              const currTurnInput =
+                ivrCurrentTurnRoleRef.current === 'user'
+                  ? mergeTranscriptChunk(ivrCurrentTurnTextRef.current, String(msg.text))
+                  : String(msg.text);
+              const localAbuse = detectAbusiveLanguage(currTurnInput, langRef.current);
+              if (localAbuse.blocked) {
+                ivrCurrentTurnTextRef.current = '';
+                handleRecordAbuse(
+                  'voice',
+                  localAbuse.warningMessage,
+                  localAbuse.matchedCategory || 'abusive_language',
+                  localAbuse.maskedSnippet || '***'
+                );
+                return;
+              }
               appendStreamingTranscript('user', msg.text);
               if (ivrCurrentTurnRoleRef.current && ivrCurrentTurnRoleRef.current !== 'user') {
                 flushIvrTurn();
@@ -1317,14 +1598,14 @@ export default function App() {
               ivrCurrentTurnTextRef.current =
                 prev.length > 0 && String(msg.text).startsWith(prev)
                   ? String(msg.text)
-                  : `${prev}${msg.text}`;
+                  : mergeTranscriptChunk(prev, String(msg.text));
             } else if (msg.type === 'output_transcript' && msg.text) {
               appendStreamingTranscript('assistant', msg.text);
               const prevOut = liveTurnOutTextRef.current;
               liveTurnOutTextRef.current =
                 prevOut.length > 0 && String(msg.text).startsWith(prevOut)
                   ? String(msg.text)
-                  : `${prevOut}${msg.text}`;
+                  : mergeTranscriptChunk(prevOut, String(msg.text));
               if (ivrCurrentTurnRoleRef.current && ivrCurrentTurnRoleRef.current !== 'assistant') {
                 flushIvrTurn();
               }
@@ -1333,13 +1614,12 @@ export default function App() {
               ivrCurrentTurnTextRef.current =
                 prev.length > 0 && String(msg.text).startsWith(prev)
                   ? String(msg.text)
-                  : `${prev}${msg.text}`;
+                  : mergeTranscriptChunk(prev, String(msg.text));
             } else if (msg.type === 'tool_call') {
               liveAudioReceivedInTurnRef.current = false;
               liveTurnOutTextRef.current = '';
               resetClientIdleTimer();
               activeUserBubbleIdRef.current = null;
-              activeBotBubbleIdRef.current = null;
               flushIvrTurn();
               const toolNameStr = String(msg.name || '');
               liveToolTimerRef.current = startActionTimer();
@@ -1374,7 +1654,7 @@ export default function App() {
                       (ev) => queuedEvents.push(ev)
                     );
               if (queuedEvents.length > 0) {
-                await applyServerEvents(queuedEvents);
+                void applyServerEvents(queuedEvents);
               }
               if (ws.readyState === WebSocket.OPEN && runId === liveRunIdRef.current) {
                 ws.send(
@@ -1391,7 +1671,7 @@ export default function App() {
               msg.type === 'confirmation:cancelled' ||
               msg.type === 'state:updated'
             ) {
-              await applyServerEvents([{ type: msg.type, payload: msg.payload }]);
+              void applyServerEvents([{ type: msg.type, payload: msg.payload }]);
             } else if (msg.type === 'idle_timeout') {
               await stopLiveVoice(UI_COPY[langRef.current].app.idleDisconnect);
             } else if (msg.type === 'error') {
@@ -1470,6 +1750,8 @@ export default function App() {
     applyServerEvents,
     ensureAudioController,
     flushIvrTurn,
+    handleRecordAbuse,
+    interruptOngoingTurn,
     lang,
     resetClientIdleTimer,
     showToast,
@@ -1479,8 +1761,103 @@ export default function App() {
     voiceMode,
   ]);
 
+  const startLiveVoiceRef = useRef(startLiveVoice);
+  startLiveVoiceRef.current = startLiveVoice;
+
+  // Auto-arm hands-free wake-word detector ("Ok Munim Ji" + regional stop words) when standby
+  useEffect(() => {
+    const shouldArmWake =
+      voiceMode === 'handsfree' &&
+      !isMicActive &&
+      (Boolean(user) || juryMode) &&
+      bootstrap?.shop.adminStatus !== 'paused' &&
+      !settingsModalOpen &&
+      !pinModalOpen &&
+      !adminUnlocked &&
+      !shopLoginOpen &&
+      !excelModalOpen;
+
+    if (!shouldArmWake) {
+      if (wakeEngineRef.current?.isRunning()) {
+        void wakeEngineRef.current.stop();
+      }
+      setIsWakeArmed(false);
+      return;
+    }
+
+    if (!WakeWordEngine.isSupported()) {
+      setIsWakeArmed(false);
+      return;
+    }
+
+    let engine = wakeEngineRef.current;
+    if (!engine) {
+      engine = new WakeWordEngine();
+      wakeEngineRef.current = engine;
+    }
+
+    const wakeWord = bootstrap?.shop.wakeWord || DEFAULT_WAKE_WORD;
+    const stopKeywords = bootstrap?.shop.stopKeywords || [...DEFAULT_STOP_KEYWORDS];
+
+    if (engine.isRunning()) {
+      engine.updateConfig({ lang, wakeWord, stopKeywords });
+      setIsWakeArmed(true);
+      return;
+    }
+
+    const startedOk = engine.start({
+      mode: 'wake-only',
+      lang,
+      wakeWord,
+      stopKeywords,
+      onWakeTriggered: (trailingCmd) => {
+        setIsWakeArmed(false);
+        ensureAudioController().playCueChime('wake');
+        void startLiveVoiceRef.current(trailingCmd);
+      },
+      onStopTriggered: (matchedPhrase) => {
+        ensureAudioController().playCueChime('stop');
+        interruptOngoingTurn();
+        showToast(`Stopped ("${matchedPhrase}")`, 'info');
+      },
+      onAbuseDetected: (abuse) => {
+        handleRecordAbuse(
+          'wake_listener',
+          abuse.warningMessage,
+          abuse.matchedCategory || 'abusive_language',
+          abuse.maskedSnippet || '***'
+        );
+      },
+      onPermissionDenied: (msg) => {
+        setIsWakeArmed(false);
+        showToast(msg, 'error');
+      },
+    });
+    setIsWakeArmed(startedOk);
+  }, [
+    adminUnlocked,
+    bootstrap?.shop.adminStatus,
+    bootstrap?.shop.stopKeywords,
+    bootstrap?.shop.wakeWord,
+    ensureAudioController,
+    excelModalOpen,
+    handleRecordAbuse,
+    interruptOngoingTurn,
+    isMicActive,
+    juryMode,
+    lang,
+    pinModalOpen,
+    settingsModalOpen,
+    shopLoginOpen,
+    showToast,
+    user,
+    voiceMode,
+  ]);
+
   const handleToggleMic = async () => {
     if (isMicActive) {
+      ensureAudioController().playCueChime('stop');
+      interruptOngoingTurn();
       await stopLiveVoice();
     } else {
       await startLiveVoice();
@@ -1491,6 +1868,9 @@ export default function App() {
     setVoiceMode(mode);
     if (isMicActive) {
       await stopLiveVoice();
+    } else if (mode === 'ptt' && wakeEngineRef.current?.isRunning()) {
+      await wakeEngineRef.current.stop();
+      setIsWakeArmed(false);
     }
   };
 
@@ -1512,14 +1892,58 @@ export default function App() {
 
   const handleSendTextCommand = async (text: string) => {
     if (!user && !juryModeRef.current) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
+
+    const currShopMeta = bootstrapRef.current?.shop;
+    const stopOrWake = matchWakeOrStopPhrase(
+      trimmed,
+      currShopMeta?.wakeWord,
+      currShopMeta?.stopKeywords
+    );
+    if (stopOrWake.type === 'stop') {
+      ensureAudioController().playCueChime('stop');
+      interruptOngoingTurn();
+      if (isMicActiveRef.current) {
+        await stopLiveVoice(`Stopped ("${stopOrWake.matchedPhrase || 'Stop'}")`);
+      } else {
+        appendTranscript('system', `Stopped ("${stopOrWake.matchedPhrase || 'Stop'}")`);
+      }
+      return;
+    }
+
+    const abuse = detectAbusiveLanguage(trimmed, langRef.current);
+    if (abuse.blocked) {
+      handleRecordAbuse(
+        'text',
+        abuse.warningMessage,
+        abuse.matchedCategory || 'abusive_language',
+        abuse.maskedSnippet || '***'
+      );
+      return;
+    }
+
+    const cleanCommandText =
+      stopOrWake.type === 'wake' && stopOrWake.trailingCommand.trim().length > 0
+        ? stopOrWake.trailingCommand.trim()
+        : trimmed;
+
+    // Instant barge-in cancellation for rapid back-to-back questions
+    interruptOngoingTurn();
     ensureAudioController().unlockOutputSynchronously();
+    const mySeq = ++commandSeqRef.current;
+    const abortCtrl = new AbortController();
+    commandAbortRef.current = abortCtrl;
     setCommandBusy(true);
     const stopTimer = startActionTimer();
-    appendTranscript('user', text);
+    appendTranscript('user', cleanCommandText);
+
     try {
       if (juryModeRef.current && !serverKeysRef.current.geminiConfigured) {
-        const res = await runJuryFreeTextCommand(text, langRef.current);
+        const res = await runJuryFreeTextCommand(cleanCommandText, langRef.current);
+        if (mySeq !== commandSeqRef.current) return;
         await refreshBootstrap();
+        if (mySeq !== commandSeqRef.current) return;
         const updated = getJuryBootstrap(langRef.current);
         const analyticsCard: InlineAnalyticsPayload | undefined = res.analyticsKind
           ? {
@@ -1537,7 +1961,7 @@ export default function App() {
             res.stagedConfirmation.spokenReadback || res.stagedConfirmation.summaryHinglish
           );
         } else {
-          const ev = trackTimedWorkflow('stock_lookup', stopTimer(), text, 'text');
+          const ev = trackTimedWorkflow('stock_lookup', stopTimer(), cleanCommandText, 'text');
           showToast(OWNER_UX_COPY[langRef.current].savedFasterToast(ev.savedSec), 'success');
           appendTranscript('assistant', res.assistantReply, undefined, analyticsCard);
           void speakMunimText(res.assistantReply);
@@ -1563,13 +1987,14 @@ export default function App() {
 
       const contents: Array<Record<string, unknown>> = [
         ...history,
-        { role: 'user', parts: [{ text }] },
+        { role: 'user', parts: [{ text: cleanCommandText }] },
       ];
 
       let finalReply = '';
       let lastStagedReadback = '';
       let inlineKind: InlineAnalyticsKind | null = null;
       for (let step = 0; step < 6; step++) {
+        if (mySeq !== commandSeqRef.current || abortCtrl.signal.aborted) return;
         const curr = bootstrapRef.current;
         const currRole: UserRole = curr?.user.activeRole || 'owner';
         const currShopId = curr?.shop.id || 'shop_gupta';
@@ -1578,6 +2003,7 @@ export default function App() {
           const rawRes = await fetch('/api/jury-command', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: abortCtrl.signal,
             body: JSON.stringify({
               role: currRole,
               locations: curr?.locations || [],
@@ -1592,6 +2018,7 @@ export default function App() {
         } else {
           res = await authedFetch('/api/command', {
             method: 'POST',
+            signal: abortCtrl.signal,
             body: JSON.stringify({
               role: currRole,
               locations: curr?.locations || [],
@@ -1600,6 +2027,8 @@ export default function App() {
             }),
           });
         }
+
+        if (mySeq !== commandSeqRef.current || abortCtrl.signal.aborted) return;
 
         if (res.status === 'done') {
           finalReply = res.reply || '';
@@ -1648,6 +2077,7 @@ export default function App() {
                   call.args || {},
                   (ev) => queuedEvents.push(ev)
                 );
+          if (mySeq !== commandSeqRef.current) return;
           responseParts.push({
             functionResponse: {
               id: call.id,
@@ -1667,9 +2097,12 @@ export default function App() {
             }
           }
           await applyServerEvents(queuedEvents);
+          if (mySeq !== commandSeqRef.current) return;
         }
         contents.push({ role: 'user', parts: responseParts });
       }
+
+      if (mySeq !== commandSeqRef.current || abortCtrl.signal.aborted) return;
 
       if (finalReply) {
         const currAfter = bootstrapRef.current;
@@ -1682,10 +2115,10 @@ export default function App() {
               }
             : undefined;
         if (!pendingConfirmation && !analyticsCard) {
-          const ev = trackTimedWorkflow('stock_lookup', stopTimer(), text, 'text');
+          const ev = trackTimedWorkflow('stock_lookup', stopTimer(), cleanCommandText, 'text');
           showToast(OWNER_UX_COPY[langRef.current].savedFasterToast(ev.savedSec), 'info');
         } else if (analyticsCard) {
-          const ev = trackTimedWorkflow('stock_lookup', stopTimer(), text, 'text');
+          const ev = trackTimedWorkflow('stock_lookup', stopTimer(), cleanCommandText, 'text');
           showToast(OWNER_UX_COPY[langRef.current].savedFasterToast(ev.savedSec), 'success');
         }
         appendTranscript('assistant', finalReply, undefined, analyticsCard);
@@ -1694,9 +2127,16 @@ export default function App() {
         void speakMunimText(lastStagedReadback);
       }
     } catch (err) {
+      if (
+        mySeq !== commandSeqRef.current ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
+        return;
+      }
       if (juryModeRef.current && !user) {
         try {
-          const fallback = await runJuryFreeTextCommand(text, langRef.current);
+          const fallback = await runJuryFreeTextCommand(cleanCommandText, langRef.current);
+          if (mySeq !== commandSeqRef.current) return;
           await refreshBootstrap();
           const updated = getJuryBootstrap(langRef.current);
           const analyticsCard: InlineAnalyticsPayload | undefined = fallback.analyticsKind
@@ -1716,7 +2156,7 @@ export default function App() {
                 fallback.stagedConfirmation.summaryHinglish
             );
           } else {
-            const ev = trackTimedWorkflow('stock_lookup', stopTimer(), text, 'text');
+            const ev = trackTimedWorkflow('stock_lookup', stopTimer(), cleanCommandText, 'text');
             showToast(OWNER_UX_COPY[langRef.current].savedFasterToast(ev.savedSec), 'success');
             appendTranscript('assistant', fallback.assistantReply, undefined, analyticsCard);
             void speakMunimText(fallback.assistantReply);
@@ -1730,12 +2170,15 @@ export default function App() {
       appendTranscript('system', msg);
       showToast(msg, 'error');
     } finally {
-      setCommandBusy(false);
+      if (mySeq === commandSeqRef.current) {
+        setCommandBusy(false);
+      }
     }
   };
   handleSendTextCommandRef.current = handleSendTextCommand;
 
   const handleRunJuryPreset = async (presetId: JuryPresetId) => {
+    interruptOngoingTurn();
     ensureAudioController().unlockOutputSynchronously();
     if (!juryModeRef.current && user) {
       const preset = JURY_SAMPLE_PRESETS.find((p) => p.id === presetId);
@@ -1745,12 +2188,15 @@ export default function App() {
       return;
     }
 
+    const mySeq = ++commandSeqRef.current;
     setCommandBusy(true);
     const stopTimer = startActionTimer();
     try {
       const res = await runJurySamplePreset(presetId, langRef.current);
+      if (mySeq !== commandSeqRef.current) return;
       appendTranscript('user', res.userPrompt);
       await refreshBootstrap();
+      if (mySeq !== commandSeqRef.current) return;
       const updated = getJuryBootstrap(langRef.current);
       const analyticsCard: InlineAnalyticsPayload | undefined = res.analyticsKind
         ? {
@@ -1774,6 +2220,7 @@ export default function App() {
         void speakMunimText(res.assistantReply);
       }
     } catch (err) {
+      if (mySeq !== commandSeqRef.current) return;
       const msg =
         err instanceof ClientGuardrailError
           ? err.toolError.voiceHintHinglish || err.message
@@ -1783,7 +2230,9 @@ export default function App() {
       appendTranscript('system', msg);
       showToast(msg, 'error');
     } finally {
-      setCommandBusy(false);
+      if (mySeq === commandSeqRef.current) {
+        setCommandBusy(false);
+      }
     }
   };
 
@@ -2159,6 +2608,67 @@ export default function App() {
       UI_COPY[nextLang].app.languageSaved(LANGUAGE_META_BY_CODE[nextLang].nativeName),
       'success'
     );
+  };
+
+  const handleSaveVoiceSettings = async (input: {
+    wakeWord: string;
+    stopKeywords: string[];
+    voiceName: HumanVoiceName;
+  }) => {
+    const shopId = bootstrapRef.current?.shop.id || 'shop_gupta';
+    const saved =
+      juryModeRef.current && !user
+        ? await updateJuryVoiceSettings(shopId, input)
+        : user
+        ? await updateStoreVoiceSettings(user.uid, shopId, input)
+        : {
+            wakeWord: (input.wakeWord || DEFAULT_WAKE_WORD).trim() || DEFAULT_WAKE_WORD,
+            stopKeywords:
+              input.stopKeywords.length > 0 ? input.stopKeywords : [...DEFAULT_STOP_KEYWORDS],
+            voiceName: input.voiceName || DEFAULT_HUMAN_VOICE,
+          };
+
+    try {
+      localStorage.setItem(`munimji_voice_prefs_${shopId}`, JSON.stringify(saved));
+    } catch {
+      // ignore storage failure
+    }
+
+    setBootstrap((prev) =>
+      prev
+        ? {
+            ...prev,
+            shop: {
+              ...prev.shop,
+              wakeWord: saved.wakeWord,
+              stopKeywords: saved.stopKeywords,
+              voiceName: saved.voiceName,
+            },
+          }
+        : prev
+    );
+    wakeEngineRef.current?.updateConfig({
+      wakeWord: saved.wakeWord,
+      stopKeywords: saved.stopKeywords,
+    });
+    showToast(`Saved "${saved.wakeWord}" & human voice (${saved.voiceName}).`, 'success');
+  };
+
+  const handleTestHumanVoice = async (voiceName: HumanVoiceName) => {
+    const sampleByLang: Record<AppLang, string> = {
+      hi: 'नमस्ते, मैं मुनीम जी बोल रहा हूँ। आपकी दुकान का स्टॉक और हिसाब तैयार है।',
+      mr: 'नमस्कार, मी मुनीम जी बोलत आहे. तुमच्या दुकानाचा स्टॉक आणि हिशोब तयार आहे.',
+      gu: 'નમસ્તે, હું મુનીમ જી બોલું છું. તમારી દુકાનનો સ્ટોક અને હિસાબ તૈયાર છે.',
+      te: 'నమస్కారం, నేను మునీమ్ జీ మాట్లాడుతున్నాను. మీ దుకాణం స్టాక్ వివరాలు సిద్ధంగా ఉన్నాయి.',
+      kn: 'ನಮಸ್ಕಾರ, ನಾನು ಮುನೀಮ್ ಜಿ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ. ನಿಮ್ಮ ಅಂಗಡಿಯ ಸ್ಟಾಕ್ ಮಾಹಿತಿ ಸಿದ್ಧವಾಗಿದೆ.',
+      bn: 'নমস্কার, আমি মুনীম জি বলছি। আপনার দোকানের স্টক ও হিসাব প্রস্তুত আছে।',
+      ta: 'வணக்கம், நான் முனீம் ஜி பேசுகிறேன். உங்கள் கடையின் சரக்கு மற்றும் கணக்கு தயாராக உள்ளது.',
+      en: 'Namaste, this is Munim Ji speaking. Your store inventory and cashflow ledger are ready.',
+    };
+    await speakMunimText(sampleByLang[langRef.current], {
+      force: true,
+      voiceNameOverride: voiceName,
+    });
   };
 
   const acceptTermsPolicy = () => {
@@ -2675,6 +3185,7 @@ export default function App() {
         shops={adminShops}
         ivrLogs={adminIvrLogs}
         invites={adminInvites}
+        abuseAuditLogs={abuseAuditLogs}
         loading={adminLoading}
         onExitAdmin={handleExitAdmin}
         onChangePlan={handleAdminChangePlan}
@@ -2869,7 +3380,7 @@ export default function App() {
               setLanguagePickerOpen(true);
             }}
             aria-label={copy.header.languageAria}
-            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 hover:bg-orange-50 whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800 hover:bg-orange-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Globe className="h-3.5 w-3.5 text-[#F97316]" />
             <span>{activeLangMeta.nativeName}</span>
@@ -2878,7 +3389,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setPinModalOpen(true)}
-            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0"
           >
             {activeRole === 'owner' ? (
               <ShieldCheck className="h-3.5 w-3.5 text-[#16A34A]" />
@@ -2891,7 +3402,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setSettingsModalOpen(true)}
-            className="flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 shrink-0"
+            className="flex h-[44px] w-[44px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 shrink-0"
             aria-label={copy.header.settings}
           >
             <Settings className="h-4 w-4" />
@@ -2995,9 +3506,10 @@ export default function App() {
                 isLiveConnected={isLiveConnected}
                 isMicActive={isMicActive}
                 isSpeaking={isSpeaking}
+                isWakeArmed={isWakeArmed}
                 voiceMode={voiceMode}
                 noiseMode={noiseMode}
-                micLevel={micLevel}
+                orbPulseRef={orbPulseRef}
                 transcripts={transcripts}
                 commandBusy={commandBusy}
                 confirmationBusy={confirmationBusy}
@@ -3058,6 +3570,7 @@ export default function App() {
               <VoiceLogsView
                 data={bootstrap}
                 lang={lang}
+                abuseAuditLogs={abuseAuditLogs}
                 onUndoTx={handleUndoTx}
                 onSimulateWhatsappUndo={handleSimulateWhatsappUndo}
               />
@@ -3154,6 +3667,8 @@ export default function App() {
         sampleLoadBusy={sampleDataBusy}
         onLoadSampleData={handleLoadSampleData}
         onOpenAdminDirect={() => void handleOpenAdminDirect()}
+        onSaveVoiceSettings={handleSaveVoiceSettings}
+        onTestHumanVoice={handleTestHumanVoice}
       />
 
       {/* Native-Script Language Picker Modal */}
