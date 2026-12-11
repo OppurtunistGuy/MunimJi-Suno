@@ -219,9 +219,11 @@ export default function App() {
   const [serverKeys, setServerKeys] = useState<{
     geminiConfigured: boolean;
     firebaseConfigured: boolean;
+    liveWsSupported: boolean;
   }>({
     geminiConfigured: false,
     firebaseConfigured: isFirebaseConfigured,
+    liveWsSupported: true,
   });
   const [authLoading, setAuthLoading] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
@@ -785,6 +787,7 @@ export default function App() {
           setServerKeys({
             geminiConfigured: Boolean(data.keys.geminiConfigured),
             firebaseConfigured: Boolean(data.keys.firebaseConfigured),
+            liveWsSupported: data.liveWsSupported !== false,
           });
         }
       } catch {
@@ -1063,6 +1066,13 @@ export default function App() {
     });
 
     let geminiReady = serverKeysRef.current.geminiConfigured;
+    let liveWsSupported = serverKeysRef.current.liveWsSupported;
+    const externalLiveWsUrl = (
+      (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_LIVE_WS_URL ||
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
     if (!geminiReady) {
       try {
         const res = await fetch('/api/health', { cache: 'no-store' });
@@ -1070,9 +1080,11 @@ export default function App() {
           const data = await res.json();
           if (data?.keys) {
             geminiReady = Boolean(data.keys.geminiConfigured);
+            liveWsSupported = data.liveWsSupported !== false;
             setServerKeys({
               geminiConfigured: geminiReady,
               firebaseConfigured: Boolean(data.keys.firebaseConfigured),
+              liveWsSupported,
             });
           }
         }
@@ -1080,8 +1092,9 @@ export default function App() {
         // fall through to offline/Jury SpeechRecognition fallback
       }
     }
-    if (!geminiReady) {
-      if (juryModeRef.current) {
+    const canUseLiveWs = Boolean(geminiReady && (liveWsSupported || externalLiveWsUrl));
+    if (!canUseLiveWs) {
+      if (juryModeRef.current || geminiReady) {
         const win = window as unknown as {
           SpeechRecognition?: new () => {
             lang: string;
@@ -1145,7 +1158,12 @@ export default function App() {
             setIsMicActive(false);
           }
         }
-        showToast('Browser voice unavailable here — use Sample Presets or type a command below.', 'info');
+        showToast(
+          geminiReady
+            ? 'Live WebSocket streaming is unavailable in serverless mode — type a command or use Chrome voice input.'
+            : 'Browser voice unavailable here — use Sample Presets or type a command below.',
+          'info'
+        );
         return;
       }
       const msg = 'GEMINI_API_KEY key not set — live voice requires GEMINI_API_KEY.';
@@ -1402,9 +1420,11 @@ export default function App() {
         };
       };
 
+      const liveWsBaseUrl = externalLiveWsUrl || `${proto}//${window.location.host}/ws/live`;
+
       let earlyWs: WebSocket | null = null;
       if (isJuryDirect) {
-        earlyWs = new WebSocket(`${proto}//${window.location.host}/ws/live?jury=1`);
+        earlyWs = new WebSocket(`${liveWsBaseUrl}?jury=1`);
         wsRef.current = earlyWs;
         attachWsHandlers(earlyWs);
       }
@@ -1421,7 +1441,7 @@ export default function App() {
 
       if (!earlyWs) {
         const ws = new WebSocket(
-          `${proto}//${window.location.host}/ws/live?token=${encodeURIComponent(idToken)}`
+          `${liveWsBaseUrl}?token=${encodeURIComponent(idToken)}`
         );
         wsRef.current = ws;
         attachWsHandlers(ws);

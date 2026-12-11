@@ -3,7 +3,7 @@ FROM node:20-slim
 WORKDIR /app
 
 # Install dependencies (includes tsx for running server.ts via `npm start`)
-COPY package*.json ./
+COPY package*.json .npmrc* ./
 RUN npm install
 
 # Copy application source and build the Vite frontend bundle

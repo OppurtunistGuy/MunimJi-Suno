@@ -46,9 +46,12 @@ const authenticatedApiRateLimiter = rateLimitMiddleware({
 });
 
 apiRouter.get('/health', (_req, res) => {
+  const isVercel = Boolean(process.env.VERCEL);
   res.json({
     status: 'ok',
     service: 'voicemunim-api',
+    runtime: isVercel ? 'vercel-serverless' : 'node-server',
+    liveWsSupported: !isVercel,
     keys: {
       geminiConfigured: isGeminiConfigured(),
       firebaseConfigured: isFirebaseAdminConfigured(),
