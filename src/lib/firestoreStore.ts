@@ -41,6 +41,7 @@ import {
   type IvrGuardrailStatus,
   type IvrLogDTO,
   type PendingConfirmationDTO,
+  type SalesPeriodBucketDTO,
   type SalesSummaryDTO,
   type ShopBootstrapDTO,
   type ShopInviteDTO,
@@ -58,6 +59,18 @@ import {
   resolveSkuCandidates,
   resolveUnitMultiplierPure,
 } from '../shared/counterResilience';
+import {
+  buildPeriodBucketsFromRows,
+  buildRollupKeysForTimestamp,
+  formatStructuredPeriodSummary,
+  generatePeriodSeeds,
+  type RollupPeriodType,
+} from '../shared/periodSummary';
+import {
+  enqueueDeferredLedgerWrite,
+  flushDeferredLedgerWrites,
+  hasPendingIdempotencyKey,
+} from './asyncLedgerQueue';
 import { firestore, handleFirestoreError, OperationType } from './firebase';
 import { LEDGER_COPY } from './ledgerCopy';
 
@@ -460,6 +473,320 @@ function buildSeedStoreBlueprints(): SeedStoreBlueprint[] {
   ];
 }
 
+function addSeedRollupsToBatch(
+  batch: ReturnType<typeof writeBatch>,
+  accountUid: string,
+  shopId: string,
+  salesRows: Array<{ totalAmountInr: number; paymentMode: string; soldAtMs: number }>
+): number {
+  const agg = new Map<
+    string,
+    {
+      periodType: RollupPeriodType;
+      periodKey: string;
+      startMs: number;
+      endMs: number;
+      totalSalesInr: number;
+      cashInr: number;
+      upiInr: number;
+      creditInr: number;
+      transactionCount: number;
+    }
+  >();
+
+  for (const sale of salesRows) {
+    const keys = buildRollupKeysForTimestamp(sale.soldAtMs);
+    const amt = Number(sale.totalAmountInr) || 0;
+    const entries: Array<{ periodType: RollupPeriodType; periodKey: string; startMs: number; endMs: number }> = [
+      { periodType: 'daily', periodKey: keys.dayKey, startMs: keys.dayStartMs, endMs: keys.dayEndMs },
+      { periodType: 'weekly', periodKey: keys.weekKey, startMs: keys.weekStartMs, endMs: keys.weekEndMs },
+      { periodType: 'monthly', periodKey: keys.monthKey, startMs: keys.monthStartMs, endMs: keys.monthEndMs },
+    ];
+    for (const e of entries) {
+      const cur = agg.get(e.periodKey) || {
+        ...e,
+        totalSalesInr: 0,
+        cashInr: 0,
+        upiInr: 0,
+        creditInr: 0,
+        transactionCount: 0,
+      };
+      cur.totalSalesInr += amt;
+      cur.transactionCount += 1;
+      if (sale.paymentMode === 'cash') cur.cashInr += amt;
+      else if (sale.paymentMode === 'upi') cur.upiInr += amt;
+      else cur.creditInr += amt;
+      agg.set(e.periodKey, cur);
+    }
+  }
+
+  for (const r of agg.values()) {
+    batch.set(storeSubdocRef(accountUid, shopId, 'sales_rollups', r.periodKey), {
+      ownerUid: accountUid,
+      shop_id: shopId,
+      periodType: r.periodType,
+      periodKey: r.periodKey,
+      startMs: r.startMs,
+      endMs: r.endMs,
+      totalSalesInr: r.totalSalesInr,
+      cashInr: r.cashInr,
+      upiInr: r.upiInr,
+      creditInr: r.creditInr,
+      transactionCount: r.transactionCount,
+      updatedAt: serverTimestamp(),
+    });
+  }
+  return agg.size;
+}
+
+async function upsertSalesRollupsIncrement(
+  accountUid: string,
+  shopId: string,
+  salesRows: Array<{ totalAmountInr: number; paymentMode: string; soldAtMs: number }>,
+  overwriteExisting = false
+): Promise<void> {
+  if (salesRows.length === 0) return;
+  const agg = new Map<
+    string,
+    {
+      periodType: RollupPeriodType;
+      periodKey: string;
+      startMs: number;
+      endMs: number;
+      totalSalesInr: number;
+      cashInr: number;
+      upiInr: number;
+      creditInr: number;
+      transactionCount: number;
+    }
+  >();
+
+  for (const sale of salesRows) {
+    const keys = buildRollupKeysForTimestamp(sale.soldAtMs);
+    const amt = Number(sale.totalAmountInr) || 0;
+    const entries: Array<{ periodType: RollupPeriodType; periodKey: string; startMs: number; endMs: number }> = [
+      { periodType: 'daily', periodKey: keys.dayKey, startMs: keys.dayStartMs, endMs: keys.dayEndMs },
+      { periodType: 'weekly', periodKey: keys.weekKey, startMs: keys.weekStartMs, endMs: keys.weekEndMs },
+      { periodType: 'monthly', periodKey: keys.monthKey, startMs: keys.monthStartMs, endMs: keys.monthEndMs },
+    ];
+    for (const e of entries) {
+      const cur = agg.get(e.periodKey) || {
+        ...e,
+        totalSalesInr: 0,
+        cashInr: 0,
+        upiInr: 0,
+        creditInr: 0,
+        transactionCount: 0,
+      };
+      cur.totalSalesInr += amt;
+      cur.transactionCount += 1;
+      if (sale.paymentMode === 'cash') cur.cashInr += amt;
+      else if (sale.paymentMode === 'upi') cur.upiInr += amt;
+      else cur.creditInr += amt;
+      agg.set(e.periodKey, cur);
+    }
+  }
+
+  for (const r of agg.values()) {
+    const ref = storeSubdocRef(accountUid, shopId, 'sales_rollups', r.periodKey);
+    await runTransaction(firestore, async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists() && !overwriteExisting) {
+        const d = snap.data();
+        tx.update(ref, {
+          totalSalesInr: Number(d.totalSalesInr || 0) + r.totalSalesInr,
+          cashInr: Number(d.cashInr || 0) + r.cashInr,
+          upiInr: Number(d.upiInr || 0) + r.upiInr,
+          creditInr: Number(d.creditInr || 0) + r.creditInr,
+          transactionCount: Number(d.transactionCount || 0) + r.transactionCount,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (snap.exists()) {
+        tx.update(ref, {
+          totalSalesInr: r.totalSalesInr,
+          cashInr: r.cashInr,
+          upiInr: r.upiInr,
+          creditInr: r.creditInr,
+          transactionCount: r.transactionCount,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(ref, {
+          ownerUid: accountUid,
+          shop_id: shopId,
+          periodType: r.periodType,
+          periodKey: r.periodKey,
+          startMs: r.startMs,
+          endMs: r.endMs,
+          totalSalesInr: r.totalSalesInr,
+          cashInr: r.cashInr,
+          upiInr: r.upiInr,
+          creditInr: r.creditInr,
+          transactionCount: r.transactionCount,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  }
+}
+
+function addSeedRollupsToBatch(
+  batch: ReturnType<typeof writeBatch>,
+  accountUid: string,
+  shopId: string,
+  salesRows: Array<{ totalAmountInr: number; paymentMode: string; soldAtMs: number }>
+): number {
+  const agg = new Map<
+    string,
+    {
+      periodType: RollupPeriodType;
+      periodKey: string;
+      startMs: number;
+      endMs: number;
+      totalSalesInr: number;
+      cashInr: number;
+      upiInr: number;
+      creditInr: number;
+      transactionCount: number;
+    }
+  >();
+
+  for (const sale of salesRows) {
+    const keys = buildRollupKeysForTimestamp(sale.soldAtMs);
+    const amt = Number(sale.totalAmountInr) || 0;
+    const entries: Array<{ periodType: RollupPeriodType; periodKey: string; startMs: number; endMs: number }> = [
+      { periodType: 'daily', periodKey: keys.dayKey, startMs: keys.dayStartMs, endMs: keys.dayEndMs },
+      { periodType: 'weekly', periodKey: keys.weekKey, startMs: keys.weekStartMs, endMs: keys.weekEndMs },
+      { periodType: 'monthly', periodKey: keys.monthKey, startMs: keys.monthStartMs, endMs: keys.monthEndMs },
+    ];
+    for (const e of entries) {
+      const cur = agg.get(e.periodKey) || {
+        ...e,
+        totalSalesInr: 0,
+        cashInr: 0,
+        upiInr: 0,
+        creditInr: 0,
+        transactionCount: 0,
+      };
+      cur.totalSalesInr += amt;
+      cur.transactionCount += 1;
+      if (sale.paymentMode === 'cash') cur.cashInr += amt;
+      else if (sale.paymentMode === 'upi') cur.upiInr += amt;
+      else cur.creditInr += amt;
+      agg.set(e.periodKey, cur);
+    }
+  }
+
+  for (const r of agg.values()) {
+    batch.set(storeSubdocRef(accountUid, shopId, 'sales_rollups', r.periodKey), {
+      ownerUid: accountUid,
+      shop_id: shopId,
+      periodType: r.periodType,
+      periodKey: r.periodKey,
+      startMs: r.startMs,
+      endMs: r.endMs,
+      totalSalesInr: r.totalSalesInr,
+      cashInr: r.cashInr,
+      upiInr: r.upiInr,
+      creditInr: r.creditInr,
+      transactionCount: r.transactionCount,
+      updatedAt: serverTimestamp(),
+    });
+  }
+  return agg.size;
+}
+
+async function upsertSalesRollupsIncrement(
+  accountUid: string,
+  shopId: string,
+  salesRows: Array<{ totalAmountInr: number; paymentMode: string; soldAtMs: number }>,
+  overwriteExisting = false
+): Promise<void> {
+  if (salesRows.length === 0) return;
+  const agg = new Map<
+    string,
+    {
+      periodType: RollupPeriodType;
+      periodKey: string;
+      startMs: number;
+      endMs: number;
+      totalSalesInr: number;
+      cashInr: number;
+      upiInr: number;
+      creditInr: number;
+      transactionCount: number;
+    }
+  >();
+
+  for (const sale of salesRows) {
+    const keys = buildRollupKeysForTimestamp(sale.soldAtMs);
+    const amt = Number(sale.totalAmountInr) || 0;
+    const entries: Array<{ periodType: RollupPeriodType; periodKey: string; startMs: number; endMs: number }> = [
+      { periodType: 'daily', periodKey: keys.dayKey, startMs: keys.dayStartMs, endMs: keys.dayEndMs },
+      { periodType: 'weekly', periodKey: keys.weekKey, startMs: keys.weekStartMs, endMs: keys.weekEndMs },
+      { periodType: 'monthly', periodKey: keys.monthKey, startMs: keys.monthStartMs, endMs: keys.monthEndMs },
+    ];
+    for (const e of entries) {
+      const cur = agg.get(e.periodKey) || {
+        ...e,
+        totalSalesInr: 0,
+        cashInr: 0,
+        upiInr: 0,
+        creditInr: 0,
+        transactionCount: 0,
+      };
+      cur.totalSalesInr += amt;
+      cur.transactionCount += 1;
+      if (sale.paymentMode === 'cash') cur.cashInr += amt;
+      else if (sale.paymentMode === 'upi') cur.upiInr += amt;
+      else cur.creditInr += amt;
+      agg.set(e.periodKey, cur);
+    }
+  }
+
+  for (const r of agg.values()) {
+    const ref = storeSubdocRef(accountUid, shopId, 'sales_rollups', r.periodKey);
+    await runTransaction(firestore, async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists() && !overwriteExisting) {
+        const d = snap.data();
+        tx.update(ref, {
+          totalSalesInr: Number(d.totalSalesInr || 0) + r.totalSalesInr,
+          cashInr: Number(d.cashInr || 0) + r.cashInr,
+          upiInr: Number(d.upiInr || 0) + r.upiInr,
+          creditInr: Number(d.creditInr || 0) + r.creditInr,
+          transactionCount: Number(d.transactionCount || 0) + r.transactionCount,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (snap.exists()) {
+        tx.update(ref, {
+          totalSalesInr: r.totalSalesInr,
+          cashInr: r.cashInr,
+          upiInr: r.upiInr,
+          creditInr: r.creditInr,
+          transactionCount: r.transactionCount,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(ref, {
+          ownerUid: accountUid,
+          shop_id: shopId,
+          periodType: r.periodType,
+          periodKey: r.periodKey,
+          startMs: r.startMs,
+          endMs: r.endMs,
+          totalSalesInr: r.totalSalesInr,
+          cashInr: r.cashInr,
+          upiInr: r.upiInr,
+          creditInr: r.creditInr,
+          transactionCount: r.transactionCount,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  }
+}
+
 async function seedSingleStore(accountUid: string, bp: SeedStoreBlueprint): Promise<void> {
   const batch = writeBatch(firestore);
   const storeRef = storeDocRef(accountUid, bp.shopId);
@@ -611,6 +938,8 @@ async function seedSingleStore(accountUid: string, bp: SeedStoreBlueprint): Prom
       createdAt: serverTimestamp(),
     });
   });
+  addSeedRollupsToBatch(batch, accountUid, bp.shopId, seedSales);
+  addSeedRollupsToBatch(batch, accountUid, bp.shopId, seedSales);
 
   const sParle = bp.skus[2] || s0;
   batch.set(storeSubdocRef(accountUid, bp.shopId, 'inventory_ledger', `${bp.shopId}_tx_seed_1`), {
@@ -874,6 +1203,12 @@ async function repairOrLoadBlueprintStore(
       ops += 1;
     }
   });
+  if (saleIdsExisting.size === 0) {
+    ops += addSeedRollupsToBatch(batch, accountUid, bp.shopId, seedSales);
+  }
+  if (saleIdsExisting.size === 0) {
+    ops += addSeedRollupsToBatch(batch, accountUid, bp.shopId, seedSales);
+  }
 
   const sParle = bp.skus[2] || s0;
   const tx1Id = `${bp.shopId}_tx_seed_1`;
@@ -1471,7 +1806,12 @@ export function computeShopAnalyticsReport(
 
 export async function getSalesSummaryTool(
   ctx: ClientExecContext,
-  args: { period?: 'today' | 'this_week' | 'this_month' | 'custom'; comparePrevious?: boolean }
+  args: {
+    period?: 'today' | 'this_week' | 'this_month' | 'custom';
+    rangeUnit?: 'day' | 'week' | 'month';
+    rangeCount?: number;
+    comparePrevious?: boolean;
+  }
 ): Promise<SalesSummaryDTO> {
   const lang = normalizeAppLang(ctx.lang);
   const lc = LEDGER_COPY[lang];
@@ -1480,6 +1820,95 @@ export async function getSalesSummaryTool(
   const now = new Date();
   const startOfToday = new Date(now);
   startOfToday.setHours(0, 0, 0, 0);
+
+  const unit: RollupPeriodType =
+    args.rangeUnit === 'day'
+      ? 'daily'
+      : args.rangeUnit === 'month'
+      ? 'monthly'
+      : args.rangeUnit === 'week'
+      ? 'weekly'
+      : period === 'today'
+      ? 'daily'
+      : period === 'this_month'
+      ? 'monthly'
+      : 'weekly';
+  const rangeCount = Math.max(1, Math.min(12, Math.round(args.rangeCount ?? 1)));
+
+  // Fast path: multi-period lookup reads pre-aggregated sales_rollups first
+  if (rangeCount > 1) {
+    const seeds = generatePeriodSeeds(unit, rangeCount, lang, now.getTime());
+    const rollupDocs = await listStoreSubcollection<{
+      periodType: RollupPeriodType;
+      periodKey: string;
+      startMs: number;
+      endMs: number;
+      totalSalesInr: number;
+      cashInr: number;
+      upiInr: number;
+      creditInr: number;
+      transactionCount: number;
+    }>(ctx.uid, ctx.shopId, 'sales_rollups').catch(() => []);
+
+    let periodBuckets: SalesPeriodBucketDTO[];
+    if (rollupDocs.length > 0) {
+      const byKey = new Map(rollupDocs.map((r) => [r.periodKey || r.id, r]));
+      periodBuckets = seeds.map((seed) => {
+        const hit = byKey.get(seed.periodKey);
+        return {
+          periodKey: seed.periodKey,
+          label: seed.label,
+          startDate: seed.startDate,
+          endDate: seed.endDate,
+          totalSalesInr: Number(hit?.totalSalesInr || 0),
+          cashInr: Number(hit?.cashInr || 0),
+          upiInr: Number(hit?.upiInr || 0),
+          creditInr: Number(hit?.creditInr || 0),
+          transactionCount: Number(hit?.transactionCount || 0),
+        };
+      });
+    } else {
+      const allSales = await listStoreSubcollection<{
+        skuId: string;
+        qtyBase: number;
+        totalAmountInr: number;
+        paymentMode: string;
+        soldAtMs: number;
+      }>(ctx.uid, ctx.shopId, 'sales_ledger');
+      periodBuckets = buildPeriodBucketsFromRows(seeds, allSales);
+      if (allSales.length > 0) {
+        enqueueDeferredLedgerWrite({
+          label: `backfill_rollups_${ctx.shopId}`,
+          run: () => upsertSalesRollupsIncrement(ctx.uid, ctx.shopId, allSales, true),
+        });
+      }
+    }
+
+    const formatted = formatStructuredPeriodSummary(periodBuckets, unit, lang);
+    const cashInr = periodBuckets.reduce((s, b) => s + b.cashInr, 0);
+    const upiInr = periodBuckets.reduce((s, b) => s + b.upiInr, 0);
+    const creditInr = periodBuckets.reduce((s, b) => s + b.creditInr, 0);
+    const totalSalesInr = formatted.totalSalesInr;
+    const transactionCount = periodBuckets.reduce((s, b) => s + b.transactionCount, 0);
+    const cashPct = totalSalesInr > 0 ? Number(((cashInr / totalSalesInr) * 100).toFixed(1)) : 0;
+    const upiPct = totalSalesInr > 0 ? Number(((upiInr / totalSalesInr) * 100).toFixed(1)) : 0;
+    const oldest = seeds[seeds.length - 1];
+    const newest = seeds[0];
+
+    return {
+      periodLabel: `${rangeCount} ${unit === 'daily' ? 'days' : unit === 'monthly' ? 'months' : 'weeks'}`,
+      startDate: oldest?.startDate || now.toISOString().slice(0, 10),
+      endDate: newest?.endDate || now.toISOString().slice(0, 10),
+      totalSalesInr,
+      previousPeriodSalesInr: null,
+      changePct: null,
+      transactionCount,
+      paymentSplit: { cashInr, upiInr, creditInr, cashPct, upiPct },
+      topMovingSkus: [],
+      periods: periodBuckets,
+      collapsedSummaryText: formatted.collapsedSummaryText,
+    };
+  }
 
   let curStart = new Date(startOfToday);
   let prevStart = new Date(startOfToday);
@@ -1501,18 +1930,38 @@ export async function getSalesSummaryTool(
     prevStart = new Date(curStart.getTime() - 7 * 24 * 3600 * 1000);
   }
 
-  const allSales = await listStoreSubcollection<{
-    skuId: string;
-    qtyBase: number;
-    totalAmountInr: number;
-    paymentMode: string;
-    soldAtMs: number;
-  }>(ctx.uid, ctx.shopId, 'sales_ledger');
+  const rollupKeysNow = buildRollupKeysForTimestamp(now.getTime());
+  const rollupKeysPrev = buildRollupKeysForTimestamp(prevStart.getTime());
+  const curRollupKey =
+    period === 'today'
+      ? rollupKeysNow.dayKey
+      : period === 'this_month'
+      ? rollupKeysNow.monthKey
+      : rollupKeysNow.weekKey;
+  const prevRollupKey =
+    period === 'today'
+      ? rollupKeysPrev.dayKey
+      : period === 'this_month'
+      ? rollupKeysPrev.monthKey
+      : rollupKeysPrev.weekKey;
 
-  const shopSkus = await listStoreSubcollection<{
-    canonicalName: string;
-    baseUnit: string;
-  }>(ctx.uid, ctx.shopId, 'skus');
+  const [curRollupSnap, prevRollupSnap, allSales, shopSkus] = await Promise.all([
+    getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'sales_rollups', curRollupKey)).catch(() => null),
+    args.comparePrevious !== false
+      ? getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'sales_rollups', prevRollupKey)).catch(() => null)
+      : Promise.resolve(null),
+    listStoreSubcollection<{
+      skuId: string;
+      qtyBase: number;
+      totalAmountInr: number;
+      paymentMode: string;
+      soldAtMs: number;
+    }>(ctx.uid, ctx.shopId, 'sales_ledger'),
+    listStoreSubcollection<{
+      canonicalName: string;
+      baseUnit: string;
+    }>(ctx.uid, ctx.shopId, 'skus'),
+  ]);
   const skuMap = new Map(shopSkus.map((s) => [s.id, s]));
 
   let totalSalesInr = 0;
@@ -1528,23 +1977,44 @@ export async function getSalesSummaryTool(
   const prevEndMs = prevEnd.getTime();
   const nowMs = now.getTime();
 
+  const useRollupTotals = Boolean(curRollupSnap && curRollupSnap.exists());
+  if (useRollupTotals) {
+    const d = curRollupSnap!.data()!;
+    totalSalesInr = Number(d.totalSalesInr || 0);
+    cashInr = Number(d.cashInr || 0);
+    upiInr = Number(d.upiInr || 0);
+    creditInr = Number(d.creditInr || 0);
+    transactionCount = Number(d.transactionCount || 0);
+    if (prevRollupSnap && prevRollupSnap.exists()) {
+      previousPeriodSalesInr = Number(prevRollupSnap.data()!.totalSalesInr || 0);
+    }
+  }
+
   for (const row of allSales) {
     const amt = Number(row.totalAmountInr);
     const soldAtMs = Number(row.soldAtMs);
     if (soldAtMs >= curStartMs && soldAtMs <= nowMs) {
-      totalSalesInr += amt;
-      transactionCount += 1;
-      if (row.paymentMode === 'cash') cashInr += amt;
-      else if (row.paymentMode === 'upi') upiInr += amt;
-      else creditInr += amt;
-
+      if (!useRollupTotals) {
+        totalSalesInr += amt;
+        transactionCount += 1;
+        if (row.paymentMode === 'cash') cashInr += amt;
+        else if (row.paymentMode === 'upi') upiInr += amt;
+        else creditInr += amt;
+      }
       const cur = skuTotals.get(row.skuId) || { units: 0, rev: 0 };
       cur.units += Number(row.qtyBase);
       cur.rev += amt;
       skuTotals.set(row.skuId, cur);
-    } else if (soldAtMs >= prevStartMs && soldAtMs < prevEndMs) {
+    } else if (!useRollupTotals && soldAtMs >= prevStartMs && soldAtMs < prevEndMs) {
       previousPeriodSalesInr += amt;
     }
+  }
+
+  if (!useRollupTotals && allSales.length > 0) {
+    enqueueDeferredLedgerWrite({
+      label: `backfill_rollups_${ctx.shopId}`,
+      run: () => upsertSalesRollupsIncrement(ctx.uid, ctx.shopId, allSales, true),
+    });
   }
 
   const cashPct = totalSalesInr > 0 ? Number(((cashInr / totalSalesInr) * 100).toFixed(1)) : 0;
@@ -1591,21 +2061,22 @@ export async function getCashflowBriefingTool(
   const todayStr = new Date().toISOString().slice(0, 10);
   const horizonStr = new Date(Date.now() + horizonHours * 3600 * 1000).toISOString().slice(0, 10);
 
-  const shopParties = await listStoreSubcollection<{
-    name: string;
-    phone?: string;
-    currentBalanceInr: number;
-  }>(ctx.uid, ctx.shopId, 'parties');
-
-  const openLedger = await listStoreSubcollection<{
-    partyId?: string;
-    partyName: string;
-    entryType: string;
-    category: string;
-    amountInr: number;
-    dueDate?: string;
-    status: string;
-  }>(ctx.uid, ctx.shopId, 'cashflow_ledger');
+  const [shopParties, openLedger] = await Promise.all([
+    listStoreSubcollection<{
+      name: string;
+      phone?: string;
+      currentBalanceInr: number;
+    }>(ctx.uid, ctx.shopId, 'parties'),
+    listStoreSubcollection<{
+      partyId?: string;
+      partyName: string;
+      entryType: string;
+      category: string;
+      amountInr: number;
+      dueDate?: string;
+      status: string;
+    }>(ctx.uid, ctx.shopId, 'cashflow_ledger'),
+  ]);
 
   const earliestDueByParty = new Map<string, string>();
   for (const row of openLedger) {
@@ -2011,32 +2482,121 @@ async function resolveSkuTool(
   return resolveSkuCandidates(allSkus, args.spokenQuery, args.spokenUnit, args.limit ?? 5);
 }
 
-async function checkStockAllLocationsTool(ctx: ClientExecContext, args: { skuId: string }) {
+async function checkStockAllLocationsTool(
+  ctx: ClientExecContext,
+  args: { skuId?: string | null; skuQuery?: string | null }
+) {
   const lang = normalizeAppLang(ctx.lang);
   const lc = LEDGER_COPY[lang];
   enforceRbac(ctx.role, 'check_stock_all_locations', lang);
-  const skuSnap = await getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', args.skuId));
-  if (!skuSnap.exists()) {
-    throw new ClientGuardrailError({
-      code: ERROR_CODES.UNKNOWN_ENTITY_ID,
-      message: `Unknown skuId=${args.skuId}`,
-      voiceHintHinglish: lc.itemNotFound,
-    });
+
+  const rawId = typeof args.skuId === 'string' ? args.skuId.trim() : '';
+  const rawQuery = typeof args.skuQuery === 'string' ? args.skuQuery.trim() : '';
+
+  let resolvedSkuId = rawId;
+  let sku: Record<string, unknown> | null = null;
+
+  if (rawId && /^[a-zA-Z0-9_-]+$/.test(rawId)) {
+    let skuSnap;
+    try {
+      skuSnap = await getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', rawId));
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.GET,
+        `shops/${ctx.uid}/stores/${ctx.shopId}/skus/${rawId}`
+      );
+    }
+    if (skuSnap?.exists()) {
+      sku = skuSnap.data() as Record<string, unknown>;
+    }
   }
-  const sku = skuSnap.data()!;
-  const shopLocs = await listStoreSubcollection<{ name: string; isDefault: boolean }>(
-    ctx.uid,
-    ctx.shopId,
-    'locations'
-  );
-  const allBalances = await listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
-    ctx.uid,
-    ctx.shopId,
-    'stock_balances'
-  );
-  const balances = allBalances.filter((b) => b.skuId === args.skuId);
+
+  let prefetchedLocs: Array<{ id: string; name: string; isDefault: boolean }> | null = null;
+  let prefetchedBalances: Array<{ skuId: string; locationId: string; baseQty: number }> | null = null;
+
+  if (!sku) {
+    const queryText = rawQuery || rawId;
+    if (!queryText) {
+      throw new ClientGuardrailError({
+        code: ERROR_CODES.UNKNOWN_ENTITY_ID,
+        message: 'Missing skuId or skuQuery',
+        voiceHintHinglish: lc.itemNotFound,
+      });
+    }
+    const [allSkus, locsNow, balsNow] = await Promise.all([
+      listStoreSubcollection<{
+        canonicalName: string;
+        aliases: string[];
+        baseUnit: string;
+        unitMultipliers: Record<string, number>;
+        lowStockThreshold?: number;
+        unitPriceInr?: number;
+      }>(ctx.uid, ctx.shopId, 'skus'),
+      listStoreSubcollection<{ name: string; isDefault: boolean }>(ctx.uid, ctx.shopId, 'locations'),
+      listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
+        ctx.uid,
+        ctx.shopId,
+        'stock_balances'
+      ),
+    ]);
+    prefetchedLocs = locsNow;
+    prefetchedBalances = balsNow;
+    const resolution = resolveSkuCandidates(allSkus, queryText, null, 5);
+    const chosen =
+      resolution.selectedSku ||
+      (resolution.candidates.length > 0 &&
+      resolution.candidates[0].confidence >= 0.45 &&
+      (resolution.candidates.length === 1 ||
+        resolution.candidates[0].confidence - resolution.candidates[1].confidence >= 0.25)
+        ? resolution.candidates[0]
+        : null);
+
+    if (!chosen) {
+      if (resolution.candidates.length > 0 && resolution.candidates[0].confidence >= 0.45) {
+        return {
+          requiresDisambiguation: true,
+          query: queryText,
+          candidates: resolution.candidates.slice(0, 3),
+        };
+      }
+      throw new ClientGuardrailError({
+        code: ERROR_CODES.UNKNOWN_ENTITY_ID,
+        message: `Unknown sku=${queryText}`,
+        voiceHintHinglish: lc.itemNotFound,
+      });
+    }
+
+    const foundDoc = allSkus.find((s) => s.id === chosen.skuId);
+    if (!foundDoc) {
+      throw new ClientGuardrailError({
+        code: ERROR_CODES.UNKNOWN_ENTITY_ID,
+        message: `Unknown skuId=${chosen.skuId}`,
+        voiceHintHinglish: lc.itemNotFound,
+      });
+    }
+    resolvedSkuId = foundDoc.id;
+    sku = foundDoc as unknown as Record<string, unknown>;
+  }
+
+  const [shopLocs, allBalances] =
+    prefetchedLocs && prefetchedBalances
+      ? [prefetchedLocs, prefetchedBalances]
+      : await Promise.all([
+          listStoreSubcollection<{ name: string; isDefault: boolean }>(
+            ctx.uid,
+            ctx.shopId,
+            'locations'
+          ),
+          listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
+            ctx.uid,
+            ctx.shopId,
+            'stock_balances'
+          ),
+        ]);
+  const balances = allBalances.filter((b) => b.skuId === resolvedSkuId);
   const balMap = new Map(balances.map((b) => [b.locationId, Number(b.baseQty)]));
-  const threshold = Number(sku.lowStockThreshold);
+  const threshold = Number(sku.lowStockThreshold ?? 10);
   let totalBaseQty = 0;
 
   const locationItems = [...shopLocs]
@@ -2048,18 +2608,129 @@ async function checkStockAllLocationsTool(ctx: ClientExecContext, args: { skuId:
         locationId: loc.id,
         locationName: loc.name,
         baseQty: qty,
-        baseUnit: String(sku.baseUnit),
+        baseUnit: String(sku!.baseUnit),
         lowStockThreshold: threshold,
         status: computeStockStatus(qty, threshold),
       };
     });
 
   return {
-    skuId: args.skuId,
+    skuId: resolvedSkuId,
     canonicalName: String(sku.canonicalName),
     totalBaseQty,
     baseUnit: String(sku.baseUnit),
     locations: locationItems,
+  };
+}
+
+async function getInventoryOverviewTool(
+  ctx: ClientExecContext,
+  args: { locationQuery?: string | null; onlyLowStock?: boolean; limit?: number }
+) {
+  const lang = normalizeAppLang(ctx.lang);
+  enforceRbac(ctx.role, 'get_inventory_overview', lang);
+
+  const [shopLocs, allSkus, allBalances] = await Promise.all([
+    listStoreSubcollection<{ name: string; isDefault: boolean }>(ctx.uid, ctx.shopId, 'locations'),
+    listStoreSubcollection<{
+      canonicalName: string;
+      aliases?: string[];
+      baseUnit: string;
+      lowStockThreshold?: number;
+      unitPriceInr?: number | null;
+    }>(ctx.uid, ctx.shopId, 'skus'),
+    listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
+      ctx.uid,
+      ctx.shopId,
+      'stock_balances'
+    ),
+  ]);
+
+  const sortedLocs = [...shopLocs].sort(
+    (a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name)
+  );
+  const matchedLoc = args.locationQuery?.trim()
+    ? resolveBranchPure(sortedLocs, args.locationQuery)
+    : null;
+  const targetLocs = matchedLoc ? [matchedLoc] : sortedLocs;
+
+  const balLookup = new Map<string, number>();
+  for (const b of allBalances) {
+    balLookup.set(`${b.skuId}::${b.locationId}`, Number(b.baseQty));
+  }
+
+  let inStockCells = 0;
+  let lowCells = 0;
+  let criticalCells = 0;
+
+  const rows = allSkus.map((sku) => {
+    const threshold = Number(sku.lowStockThreshold ?? 10);
+    let filteredTotalQty = 0;
+    let overallTotalQty = 0;
+    let worstStatus: 'in_stock' | 'low' | 'critical' = 'in_stock';
+
+    for (const loc of sortedLocs) {
+      overallTotalQty += balLookup.get(`${sku.id}::${loc.id}`) ?? 0;
+    }
+
+    const locations = targetLocs.map((loc) => {
+      const qty = balLookup.get(`${sku.id}::${loc.id}`) ?? 0;
+      filteredTotalQty += qty;
+      const status = computeStockStatus(qty, threshold);
+      if (status === 'critical') criticalCells += 1;
+      else if (status === 'low') lowCells += 1;
+      else inStockCells += 1;
+
+      if (status === 'critical') worstStatus = 'critical';
+      else if (status === 'low' && worstStatus === 'in_stock') worstStatus = 'low';
+
+      return {
+        locationId: loc.id,
+        locationName: loc.name,
+        baseQty: qty,
+        status,
+      };
+    });
+
+    const lowBranches = locations.filter((l) => l.status !== 'in_stock');
+    return {
+      skuId: sku.id,
+      canonicalName: String(sku.canonicalName),
+      baseUnit: String(sku.baseUnit),
+      lowStockThreshold: threshold,
+      unitPriceInr: typeof sku.unitPriceInr === 'number' ? sku.unitPriceInr : null,
+      totalBaseQty: filteredTotalQty,
+      overallTotalBaseQty: overallTotalQty,
+      overallStatus: worstStatus,
+      hasLowStockAlert: lowBranches.length > 0,
+      locations,
+    };
+  });
+
+  const filteredRows = args.onlyLowStock
+    ? rows
+        .filter((r) => r.hasLowStockAlert)
+        .sort(
+          (a, b) =>
+            a.totalBaseQty / Math.max(1, a.lowStockThreshold) -
+            b.totalBaseQty / Math.max(1, b.lowStockThreshold)
+        )
+    : rows;
+
+  const maxItems = Math.max(1, Math.min(50, Number(args.limit ?? 20)));
+  return {
+    totalSkusCount: allSkus.length,
+    matchedCount: filteredRows.length,
+    onlyLowStock: Boolean(args.onlyLowStock),
+    filteredLocation: matchedLoc
+      ? { locationId: matchedLoc.id, locationName: matchedLoc.name }
+      : null,
+    summaryCounts: {
+      inStock: inStockCells,
+      low: lowCells,
+      critical: criticalCells,
+    },
+    items: filteredRows.slice(0, maxItems),
   };
 }
 
@@ -2212,6 +2883,16 @@ async function updateStockTool(
   );
 
   if (!args.forceDuplicate) {
+    const queuedDup = hasPendingIdempotencyKey(idemKey, WRITE_DEDUP_WINDOW_SECONDS);
+    if (queuedDup) {
+      const secondsAgo = Math.max(1, Math.round((Date.now() - queuedDup.createdAtMs) / 1000));
+      throw new ClientGuardrailError({
+        code: ERROR_CODES.DUPLICATE_WRITE_DETECTED,
+        message: `Identical write detected ${secondsAgo}s ago.`,
+        voiceHintHinglish: lc.duplicateWrite(args.deltaQty, resolvedUnit, secondsAgo),
+        details: { previousTxId: 'queued', secondsAgo },
+      });
+    }
     const cutoffMs = Date.now() - WRITE_DEDUP_WINDOW_SECONDS * 1000;
     const allLedger = await listStoreSubcollection<{
       idempotencyKey?: string;
@@ -2270,7 +2951,32 @@ async function updateStockTool(
         });
       }
 
-      tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'inventory_ledger', txId), {
+      return nextQty;
+    });
+  } catch (err) {
+    if (err instanceof ClientGuardrailError) throw err;
+    handleFirestoreError(err, OperationType.WRITE, `shops/${ctx.uid}/stores/${ctx.shopId}/stock_balances`);
+  }
+
+  const signFull = args.actionType === 'add' ? '+' : '-';
+  const receiptFullText = lc.stockReceiptFull(
+    signFull,
+    args.deltaQty,
+    resolvedUnit,
+    Math.abs(signedBaseDelta),
+    String(sku.baseUnit),
+    String(sku.canonicalName),
+    loc.name,
+    newQty
+  );
+
+  // Policy ("1 & 3"): stock_balances commits sync above; ledger & receipt flush async after response
+  enqueueDeferredLedgerWrite({
+    label: `inventory_ledger:${txId}`,
+    idempotencyKey: idemKey,
+    run: async () => {
+      const bgBatch = writeBatch(firestore);
+      bgBatch.set(storeSubdocRef(ctx.uid, ctx.shopId, 'inventory_ledger', txId), {
         ownerUid: ctx.uid,
         shop_id: ctx.shopId,
         skuId: args.skuId,
@@ -2289,35 +2995,19 @@ async function updateStockTool(
         createdAtMs: nowMs,
         createdAt: serverTimestamp(),
       });
-
-      const sign = args.actionType === 'add' ? '+' : '-';
-      const receiptPreview = lc.stockReceiptFull(
-        sign,
-        args.deltaQty,
-        resolvedUnit,
-        Math.abs(signedBaseDelta),
-        String(sku.baseUnit),
-        String(sku.canonicalName),
-        loc.name,
-        nextQty
-      );
-      tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
+      bgBatch.set(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
         ownerUid: ctx.uid,
         shop_id: ctx.shopId,
         channel: 'whatsapp_preview',
         recipient: 'Shop Owner',
-        messageText: receiptPreview,
+        messageText: receiptFullText,
         relatedTxId: txId,
         createdAtMs: nowMs,
         createdAt: serverTimestamp(),
       });
-
-      return nextQty;
-    });
-  } catch (err) {
-    if (err instanceof ClientGuardrailError) throw err;
-    handleFirestoreError(err, OperationType.WRITE, `shops/${ctx.uid}/stores/${ctx.shopId}/stock_balances`);
-  }
+      await bgBatch.commit();
+    },
+  });
 
   const sign = args.actionType === 'add' ? '+' : '-';
   const receiptPreview = lc.stockReceiptShort(
@@ -2363,7 +3053,17 @@ async function transferStockTool(
   enforceRbac(ctx.role, 'transfer_stock', lang);
   enforceConfirmationWindow(args.confirmation, lang);
 
-  const skuSnap = await getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', args.skuId));
+  const [skuSnap, shopLocs, srcLoc, dstLoc, allBals] = await Promise.all([
+    getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', args.skuId)),
+    listStoreSubcollection<{ name: string; isDefault: boolean }>(ctx.uid, ctx.shopId, 'locations'),
+    resolveLocationStrict(ctx.uid, ctx.shopId, args.sourceLocationId, lang),
+    resolveLocationStrict(ctx.uid, ctx.shopId, args.destinationLocationId, lang),
+    listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
+      ctx.uid,
+      ctx.shopId,
+      'stock_balances'
+    ),
+  ]);
   if (!skuSnap.exists()) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.UNKNOWN_ENTITY_ID,
@@ -2380,15 +3080,6 @@ async function transferStockTool(
   );
   const baseQty = args.qty * multiplier;
 
-  const shopLocs = await listStoreSubcollection<{ name: string; isDefault: boolean }>(
-    ctx.uid,
-    ctx.shopId,
-    'locations'
-  );
-  const [srcLoc, dstLoc] = await Promise.all([
-    resolveLocationStrict(ctx.uid, ctx.shopId, args.sourceLocationId, lang),
-    resolveLocationStrict(ctx.uid, ctx.shopId, args.destinationLocationId, lang),
-  ]);
   if (srcLoc.id === dstLoc.id) {
     throw new ClientGuardrailError({
       code: ERROR_CODES.VALIDATION_ERROR,
@@ -2397,11 +3088,6 @@ async function transferStockTool(
     });
   }
 
-  const allBals = await listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
-    ctx.uid,
-    ctx.shopId,
-    'stock_balances'
-  );
   const allBalsForSku = allBals.filter((b) => b.skuId === args.skuId);
 
   const transferGroupId = crypto.randomUUID();
@@ -2414,8 +3100,23 @@ async function transferStockTool(
   const srcBalRef = storeSubdocRef(ctx.uid, ctx.shopId, 'stock_balances', `${args.skuId}_${srcLoc.id}`);
   const dstBalRef = storeSubdocRef(ctx.uid, ctx.shopId, 'stock_balances', `${args.skuId}_${dstLoc.id}`);
 
+  let txResult: {
+    transferGroupId: string;
+    txOutId: string;
+    txInId: string;
+    skuId: string;
+    canonicalName: string;
+    sourceLocationName: string;
+    destinationLocationName: string;
+    transferredBaseQty: number;
+    baseUnit: string;
+    sourceNewBaseQty: number;
+    destinationNewBaseQty: number;
+    undoDeadline: string;
+    receiptPreview: string;
+  };
   try {
-    return await runTransaction(firestore, async (tx) => {
+    txResult = await runTransaction(firestore, async (tx) => {
       const [srcSnap, dstSnap] = await Promise.all([tx.get(srcBalRef), tx.get(dstBalRef)]);
       const srcQty = srcSnap.exists() ? Number(srcSnap.data().baseQty) : 0;
       const dstQty = dstSnap.exists() ? Number(dstSnap.data().baseQty) : 0;
@@ -2472,48 +3173,6 @@ async function transferStockTool(
         });
       }
 
-      tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'inventory_ledger', txOutId), {
-        ownerUid: ctx.uid,
-        shop_id: ctx.shopId,
-        skuId: args.skuId,
-        skuName: String(sku.canonicalName),
-        locationId: srcLoc.id,
-        locationName: srcLoc.name,
-        deltaQty: -baseQty,
-        spokenQty: args.qty,
-        unit: resolvedUnit,
-        baseUnit: String(sku.baseUnit),
-        actionType: 'transfer_out',
-        transferGroupId,
-        actorUid: ctx.uid,
-        actorRole: ctx.role,
-        idempotencyKey: keyOut,
-        syncedToSheet: false,
-        createdAtMs: nowMs,
-        createdAt: serverTimestamp(),
-      });
-
-      tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'inventory_ledger', txInId), {
-        ownerUid: ctx.uid,
-        shop_id: ctx.shopId,
-        skuId: args.skuId,
-        skuName: String(sku.canonicalName),
-        locationId: dstLoc.id,
-        locationName: dstLoc.name,
-        deltaQty: baseQty,
-        spokenQty: args.qty,
-        unit: resolvedUnit,
-        baseUnit: String(sku.baseUnit),
-        actionType: 'transfer_in',
-        transferGroupId,
-        actorUid: ctx.uid,
-        actorRole: ctx.role,
-        idempotencyKey: keyIn,
-        syncedToSheet: false,
-        createdAtMs: nowMs,
-        createdAt: serverTimestamp(),
-      });
-
       const receiptPreview = lc.transferReceipt(
         args.qty,
         resolvedUnit,
@@ -2523,16 +3182,6 @@ async function transferStockTool(
         dstLoc.name,
         newDstQty
       );
-      tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
-        ownerUid: ctx.uid,
-        shop_id: ctx.shopId,
-        channel: 'whatsapp_preview',
-        recipient: 'Shop Owner',
-        messageText: receiptPreview,
-        relatedTxId: txOutId,
-        createdAtMs: nowMs,
-        createdAt: serverTimestamp(),
-      });
 
       return {
         transferGroupId,
@@ -2554,6 +3203,66 @@ async function transferStockTool(
     if (err instanceof ClientGuardrailError) throw err;
     handleFirestoreError(err, OperationType.WRITE, `shops/${ctx.uid}/stores/${ctx.shopId}/stock_balances`);
   }
+
+  enqueueDeferredLedgerWrite({
+    label: `transfer_ledger:${transferGroupId}`,
+    run: async () => {
+      const bgBatch = writeBatch(firestore);
+      bgBatch.set(storeSubdocRef(ctx.uid, ctx.shopId, 'inventory_ledger', txOutId), {
+        ownerUid: ctx.uid,
+        shop_id: ctx.shopId,
+        skuId: args.skuId,
+        skuName: String(sku.canonicalName),
+        locationId: srcLoc.id,
+        locationName: srcLoc.name,
+        deltaQty: -baseQty,
+        spokenQty: args.qty,
+        unit: resolvedUnit,
+        baseUnit: String(sku.baseUnit),
+        actionType: 'transfer_out',
+        transferGroupId,
+        actorUid: ctx.uid,
+        actorRole: ctx.role,
+        idempotencyKey: keyOut,
+        syncedToSheet: false,
+        createdAtMs: nowMs,
+        createdAt: serverTimestamp(),
+      });
+      bgBatch.set(storeSubdocRef(ctx.uid, ctx.shopId, 'inventory_ledger', txInId), {
+        ownerUid: ctx.uid,
+        shop_id: ctx.shopId,
+        skuId: args.skuId,
+        skuName: String(sku.canonicalName),
+        locationId: dstLoc.id,
+        locationName: dstLoc.name,
+        deltaQty: baseQty,
+        spokenQty: args.qty,
+        unit: resolvedUnit,
+        baseUnit: String(sku.baseUnit),
+        actionType: 'transfer_in',
+        transferGroupId,
+        actorUid: ctx.uid,
+        actorRole: ctx.role,
+        idempotencyKey: keyIn,
+        syncedToSheet: false,
+        createdAtMs: nowMs,
+        createdAt: serverTimestamp(),
+      });
+      bgBatch.set(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
+        ownerUid: ctx.uid,
+        shop_id: ctx.shopId,
+        channel: 'whatsapp_preview',
+        recipient: 'Shop Owner',
+        messageText: txResult.receiptPreview,
+        relatedTxId: txOutId,
+        createdAtMs: nowMs,
+        createdAt: serverTimestamp(),
+      });
+      await bgBatch.commit();
+    },
+  });
+
+  return txResult;
 }
 
 async function logUdhaarTransactionTool(
@@ -2574,34 +3283,23 @@ async function logUdhaarTransactionTool(
   const party = await resolvePartyStrict(ctx.uid, ctx.shopId, args.partyId, args.partyQuery, lang);
   const partyRef = storeSubdocRef(ctx.uid, ctx.shopId, 'parties', party.id);
 
+  let udhaarResult: {
+    entryIds: string[];
+    partyId: string;
+    partyName: string;
+    totalSettledInr: number;
+    previousBalanceInr: number;
+    remainingBalanceInr: number;
+    receiptPreview: string;
+  };
+  const entryIds = args.lines.map(() => crypto.randomUUID());
   try {
-    return await runTransaction(firestore, async (tx) => {
+    udhaarResult = await runTransaction(firestore, async (tx) => {
       const pSnap = await tx.get(partyRef);
       const prevBalance = Number(pSnap.data()!.currentBalanceInr);
       const totalLineAmount = args.lines.reduce((s, l) => s + Number(l.amountInr), 0);
       const isCredit = args.entryType === 'new_credit_given';
       const newBalance = isCredit ? prevBalance + totalLineAmount : prevBalance - totalLineAmount;
-
-      const entryIds: string[] = [];
-      for (const line of args.lines) {
-        const entryId = crypto.randomUUID();
-        entryIds.push(entryId);
-        const docPayload: Record<string, unknown> = {
-          ownerUid: ctx.uid,
-          shop_id: ctx.shopId,
-          partyId: party.id,
-          partyName: party.name,
-          entryType: args.entryType,
-          category: line.paymentMode === 'credit_note' ? 'damaged_return' : 'udhaar',
-          amountInr: Number(line.amountInr),
-          status: 'logged',
-          paymentMode: line.paymentMode,
-          actorUid: ctx.uid,
-          createdAt: serverTimestamp(),
-        };
-        if (line.note) docPayload.note = line.note;
-        tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'cashflow_ledger', entryId), docPayload);
-      }
 
       tx.update(partyRef, { currentBalanceInr: newBalance });
 
@@ -2609,16 +3307,6 @@ async function logUdhaarTransactionTool(
         .map((l) => `₹${Math.round(Number(l.amountInr)).toLocaleString('en-IN')} (${lc.paymentModeLabel(l.paymentMode)})`)
         .join(', ');
       const receiptPreview = lc.udhaarReceipt(party.name, breakdown, newBalance);
-
-      tx.set(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
-        ownerUid: ctx.uid,
-        shop_id: ctx.shopId,
-        channel: 'whatsapp_preview',
-        recipient: party.phone || party.name,
-        messageText: receiptPreview,
-        createdAtMs: Date.now(),
-        createdAt: serverTimestamp(),
-      });
 
       return {
         entryIds,
@@ -2634,6 +3322,42 @@ async function logUdhaarTransactionTool(
     if (err instanceof ClientGuardrailError) throw err;
     handleFirestoreError(err, OperationType.WRITE, `shops/${ctx.uid}/stores/${ctx.shopId}/parties/${party.id}`);
   }
+
+  enqueueDeferredLedgerWrite({
+    label: `udhaar_ledger:${party.id}`,
+    run: async () => {
+      const bgBatch = writeBatch(firestore);
+      args.lines.forEach((line, idx) => {
+        const docPayload: Record<string, unknown> = {
+          ownerUid: ctx.uid,
+          shop_id: ctx.shopId,
+          partyId: party.id,
+          partyName: party.name,
+          entryType: args.entryType,
+          category: line.paymentMode === 'credit_note' ? 'damaged_return' : 'udhaar',
+          amountInr: Number(line.amountInr),
+          status: 'logged',
+          paymentMode: line.paymentMode,
+          actorUid: ctx.uid,
+          createdAt: serverTimestamp(),
+        };
+        if (line.note) docPayload.note = line.note;
+        bgBatch.set(storeSubdocRef(ctx.uid, ctx.shopId, 'cashflow_ledger', entryIds[idx]), docPayload);
+      });
+      bgBatch.set(storeSubdocRef(ctx.uid, ctx.shopId, 'receipt_logs', crypto.randomUUID()), {
+        ownerUid: ctx.uid,
+        shop_id: ctx.shopId,
+        channel: 'whatsapp_preview',
+        recipient: party.phone || party.name,
+        messageText: udhaarResult.receiptPreview,
+        createdAtMs: Date.now(),
+        createdAt: serverTimestamp(),
+      });
+      await bgBatch.commit();
+    },
+  });
+
+  return udhaarResult;
 }
 
 async function scheduleReminderTool(
@@ -2691,6 +3415,7 @@ export async function undoLastActionTool(
   const lang = normalizeAppLang(ctx.lang);
   const lc = LEDGER_COPY[lang];
   enforceRbac(ctx.role, 'undo_last_action', lang);
+  await flushDeferredLedgerWrites();
 
   const allLedgerRows = await listStoreSubcollection<{
     skuId: string;
@@ -3064,6 +3789,8 @@ export async function dispatchClientTool(
       return resolveSkuTool(ctx, data) as unknown as Promise<Record<string, unknown>>;
     case 'check_stock_all_locations':
       return checkStockAllLocationsTool(ctx, data);
+    case 'get_inventory_overview':
+      return getInventoryOverviewTool(ctx, data);
     case 'update_stock':
       return updateStockTool(ctx, data);
     case 'transfer_stock':
@@ -3454,11 +4181,17 @@ export async function importExcelDataToFirestore(
   }
 
   let salesImported = 0;
+  const importedSalesForRollups: Array<{
+    totalAmountInr: number;
+    paymentMode: 'cash' | 'upi' | 'credit';
+    soldAtMs: number;
+  }> = [];
   for (const sale of input.salesRows) {
     if (!sale.skuName.trim()) continue;
     const skuId = ensureSku({ canonicalName: sale.skuName });
     const qtyBase = Math.max(1, Number(sale.qtyBase) || 1);
     const totalAmountInr = Math.max(0, Number(sale.totalAmountInr) || 0);
+    const soldAtMs = sale.soldAtMs || Date.now();
     ops.push((b) =>
       b.set(storeSubdocRef(accountUid, shopId, 'sales_ledger', crypto.randomUUID()), {
         ownerUid: accountUid,
@@ -3467,10 +4200,11 @@ export async function importExcelDataToFirestore(
         qtyBase,
         totalAmountInr,
         paymentMode: sale.paymentMode,
-        soldAtMs: sale.soldAtMs || Date.now(),
+        soldAtMs,
         createdAt: serverTimestamp(),
       })
     );
+    importedSalesForRollups.push({ totalAmountInr, paymentMode: sale.paymentMode, soldAtMs });
     salesImported += 1;
   }
 
@@ -3560,6 +4294,13 @@ export async function importExcelDataToFirestore(
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `shops/${accountUid}/stores/${shopId}`);
     }
+  }
+
+  if (importedSalesForRollups.length > 0) {
+    enqueueDeferredLedgerWrite({
+      label: `excel_sales_rollups:${shopId}`,
+      run: () => upsertSalesRollupsIncrement(accountUid, shopId, importedSalesForRollups, false),
+    });
   }
 
   return {

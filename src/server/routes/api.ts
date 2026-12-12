@@ -15,6 +15,7 @@ import {
   rateLimitMiddleware,
 } from '../middleware/securityGuard.ts';
 import {
+  phraseCompactReplyWithFlashLite,
   runTextCommandTurn,
   streamMunimSpeechPcm,
   synthesizeMunimSpeechWav,
@@ -125,16 +126,20 @@ apiRouter.post('/jury-tts', juryCommandRateLimiter, async (req, res) => {
       : text;
 
     if (wantStream) {
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader('X-Audio-Format', 'pcm-24k-s16le');
-      res.setHeader('Cache-Control', 'no-store');
       let clientClosed = false;
       res.on('close', () => {
         clientClosed = true;
       });
       let bytesSent = 0;
+      let headersConfigured = false;
       for await (const pcmChunk of streamMunimSpeechPcm(textToSpeak, preferredLanguage, voiceName)) {
         if (clientClosed || res.writableEnded) break;
+        if (!headersConfigured) {
+          headersConfigured = true;
+          res.setHeader('Content-Type', 'application/octet-stream');
+          res.setHeader('X-Audio-Format', 'pcm-24k-s16le');
+          res.setHeader('Cache-Control', 'no-store');
+        }
         bytesSent += pcmChunk.length;
         res.write(pcmChunk);
       }
@@ -174,6 +179,38 @@ apiRouter.post('/jury-tts', juryCommandRateLimiter, async (req, res) => {
   }
 });
 
+apiRouter.post('/jury-phrase', juryCommandRateLimiter, async (req, res) => {
+  const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
+  if (!isGeminiConfigured()) {
+    return res.status(503).json({
+      ok: false,
+      error: { code: 'KEY_NOT_SET', message: 'GEMINI_API_KEY key not set' },
+    });
+  }
+  try {
+    const userQuery = typeof req.body?.userQuery === 'string' ? req.body.userQuery.trim() : '';
+    const computedSummary =
+      req.body?.computedSummary && typeof req.body.computedSummary === 'object'
+        ? (req.body.computedSummary as Record<string, unknown>)
+        : {};
+    const reply = await phraseCompactReplyWithFlashLite({
+      preferredLanguage,
+      userQuery,
+      computedSummary,
+    });
+    res.json({ ok: true, reply });
+  } catch (err) {
+    console.error('POST /api/jury-phrase error:', err);
+    res.status(500).json({
+      ok: false,
+      error: {
+        code: ERROR_CODES.VALIDATION_ERROR,
+        message: err instanceof Error ? err.message : 'Phrasing failed',
+      },
+    });
+  }
+});
+
 apiRouter.use(requireAuth);
 apiRouter.use(authenticatedApiRateLimiter);
 
@@ -200,16 +237,20 @@ apiRouter.post('/tts', async (req: AuthedRequest, res) => {
       : text;
 
     if (wantStream) {
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader('X-Audio-Format', 'pcm-24k-s16le');
-      res.setHeader('Cache-Control', 'no-store');
       let clientClosed = false;
       res.on('close', () => {
         clientClosed = true;
       });
       let bytesSent = 0;
+      let headersConfigured = false;
       for await (const pcmChunk of streamMunimSpeechPcm(textToSpeak, preferredLanguage, voiceName)) {
         if (clientClosed || res.writableEnded) break;
+        if (!headersConfigured) {
+          headersConfigured = true;
+          res.setHeader('Content-Type', 'application/octet-stream');
+          res.setHeader('X-Audio-Format', 'pcm-24k-s16le');
+          res.setHeader('Cache-Control', 'no-store');
+        }
         bytesSent += pcmChunk.length;
         res.write(pcmChunk);
       }
@@ -285,6 +326,38 @@ apiRouter.post('/command', async (req: AuthedRequest, res) => {
         code: ERROR_CODES.VALIDATION_ERROR,
         message: err instanceof Error ? err.message : 'Gemini command processing failed',
         voiceHintHinglish: SERVER_ERROR_BY_LANG[preferredLanguage],
+      },
+    });
+  }
+});
+
+apiRouter.post('/phrase', async (req: AuthedRequest, res) => {
+  const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
+  if (!isGeminiConfigured()) {
+    return res.status(503).json({
+      ok: false,
+      error: { code: 'KEY_NOT_SET', message: 'GEMINI_API_KEY key not set' },
+    });
+  }
+  try {
+    const userQuery = typeof req.body?.userQuery === 'string' ? req.body.userQuery.trim() : '';
+    const computedSummary =
+      req.body?.computedSummary && typeof req.body.computedSummary === 'object'
+        ? (req.body.computedSummary as Record<string, unknown>)
+        : {};
+    const reply = await phraseCompactReplyWithFlashLite({
+      preferredLanguage,
+      userQuery,
+      computedSummary,
+    });
+    res.json({ ok: true, reply });
+  } catch (err) {
+    console.error('POST /api/phrase error:', err);
+    res.status(500).json({
+      ok: false,
+      error: {
+        code: ERROR_CODES.VALIDATION_ERROR,
+        message: err instanceof Error ? err.message : 'Phrasing failed',
       },
     });
   }

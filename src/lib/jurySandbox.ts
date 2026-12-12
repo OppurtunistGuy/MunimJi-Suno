@@ -26,6 +26,7 @@ import {
   type PartyDTO,
   type PendingConfirmationDTO,
   type ReceiptLogDTO,
+  type SalesPeriodBucketDTO,
   type SalesSummaryDTO,
   type ShopBootstrapDTO,
   type ShopInviteDTO,
@@ -43,6 +44,13 @@ import {
   resolveSkuCandidates,
   resolveUnitMultiplierPure,
 } from '../shared/counterResilience';
+import {
+  buildPeriodBucketsFromRows,
+  formatStructuredPeriodSummary,
+  generatePeriodSeeds,
+  type RollupPeriodType,
+} from '../shared/periodSummary';
+import { formatFastQueryResponse, parseCounterIntentTier0 } from '../shared/fastQueryRouter';
 import {
   ClientGuardrailError,
   computeShopAnalyticsReport,
@@ -994,16 +1002,112 @@ function enforceJuryRbac(role: UserRole, toolName: string, lang: AppLang): void 
   }
 }
 
-function computeSalesSummaryFromStore(store: JuryStoreState, lang: AppLang): SalesSummaryDTO {
-  const lc = LEDGER_COPY[normalizeAppLang(lang)];
+function computeSalesSummaryFromStore(
+  store: JuryStoreState,
+  lang: AppLang,
+  opts?: {
+    period?: string;
+    rangeUnit?: 'day' | 'week' | 'month';
+    rangeCount?: number;
+    comparePrevious?: boolean;
+  }
+): SalesSummaryDTO {
+  const activeLang = normalizeAppLang(lang);
+  const lc = LEDGER_COPY[activeLang];
   const now = new Date();
-  const curStart = new Date(getMondayStartMs(now));
+  const nowMs = now.getTime();
+  const requestedCount =
+    typeof opts?.rangeCount === 'number' && opts.rangeCount > 1
+      ? Math.min(12, Math.round(opts.rangeCount))
+      : 1;
+  const unit: RollupPeriodType =
+    opts?.rangeUnit === 'day'
+      ? 'daily'
+      : opts?.rangeUnit === 'month'
+      ? 'monthly'
+      : opts?.period === 'today'
+      ? 'daily'
+      : opts?.period === 'this_month'
+      ? 'monthly'
+      : 'weekly';
+
+  if (requestedCount > 1) {
+    const seeds = generatePeriodSeeds(unit, requestedCount, activeLang, nowMs);
+    const periods = buildPeriodBucketsFromRows(seeds, store.sales);
+    const formatted = formatStructuredPeriodSummary(periods, unit, activeLang);
+    const oldestStartMs = seeds[seeds.length - 1]?.startMs ?? getMondayStartMs(now);
+    let totalSalesInr = 0;
+    let cashInr = 0;
+    let upiInr = 0;
+    let creditInr = 0;
+    let transactionCount = 0;
+    const skuTotals = new Map<string, { units: number; rev: number }>();
+
+    for (const row of store.sales) {
+      if (row.soldAtMs >= oldestStartMs && row.soldAtMs <= nowMs) {
+        totalSalesInr += row.totalAmountInr;
+        transactionCount += 1;
+        if (row.paymentMode === 'cash') cashInr += row.totalAmountInr;
+        else if (row.paymentMode === 'upi') upiInr += row.totalAmountInr;
+        else creditInr += row.totalAmountInr;
+        const cur = skuTotals.get(row.skuId) || { units: 0, rev: 0 };
+        cur.units += row.qtyBase;
+        cur.rev += row.totalAmountInr;
+        skuTotals.set(row.skuId, cur);
+      }
+    }
+
+    const cashPct = totalSalesInr > 0 ? Number(((cashInr / totalSalesInr) * 100).toFixed(1)) : 0;
+    const upiPct = totalSalesInr > 0 ? Number(((upiInr / totalSalesInr) * 100).toFixed(1)) : 0;
+    const skuMap = new Map(store.skus.map((s) => [s.id, s]));
+    const topMovingSkus = Array.from(skuTotals.entries())
+      .map(([skuId, stats]) => {
+        const s = skuMap.get(skuId);
+        return {
+          skuId,
+          canonicalName: s?.canonicalName || 'Item',
+          unitsSold: stats.units,
+          unitLabel: s?.baseUnit || 'unit',
+          revenueInr: stats.rev,
+        };
+      })
+      .sort((a, b) => b.revenueInr - a.revenueInr)
+      .slice(0, 3);
+
+    return {
+      periodLabel: `${requestedCount} ${unit === 'daily' ? 'days' : unit === 'monthly' ? 'months' : 'weeks'}`,
+      startDate: seeds[seeds.length - 1]?.startDate || now.toISOString().slice(0, 10),
+      endDate: now.toISOString().slice(0, 10),
+      totalSalesInr,
+      previousPeriodSalesInr: 0,
+      changePct: null,
+      transactionCount,
+      paymentSplit: { cashInr, upiInr, creditInr, cashPct, upiPct },
+      topMovingSkus,
+      periods,
+      collapsedSummaryText: formatted.collapsedSummaryText,
+    };
+  }
+
+  let curStart: Date;
+  let prevStart: Date;
+  let periodLabel = lc.periodThisWeek;
+  if (unit === 'daily') {
+    curStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    prevStart = new Date(curStart.getTime() - 24 * 3600 * 1000);
+    periodLabel = activeLang === 'en' ? 'Today' : lc.periodToday;
+  } else if (unit === 'monthly') {
+    curStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
+    periodLabel = lc.periodThisMonth;
+  } else {
+    curStart = new Date(getMondayStartMs(now));
+    prevStart = new Date(curStart.getTime() - 7 * 24 * 3600 * 1000);
+  }
   const prevEnd = curStart;
-  const prevStart = new Date(curStart.getTime() - 7 * 24 * 3600 * 1000);
   const curStartMs = curStart.getTime();
   const prevStartMs = prevStart.getTime();
   const prevEndMs = prevEnd.getTime();
-  const nowMs = now.getTime();
 
   let totalSalesInr = 0;
   let cashInr = 0;
@@ -1052,7 +1156,7 @@ function computeSalesSummaryFromStore(store: JuryStoreState, lang: AppLang): Sal
     .slice(0, 3);
 
   return {
-    periodLabel: lc.periodThisWeek,
+    periodLabel,
     startDate: curStart.toISOString().slice(0, 10),
     endDate: now.toISOString().slice(0, 10),
     totalSalesInr,
@@ -1638,7 +1742,15 @@ export async function dispatchJuryTool(
   if (toolName === 'get_sales_summary') {
     incrementAdminCounters(state, store.shopId, 1, 0);
     saveState(state);
-    return computeSalesSummaryFromStore(store, lang) as unknown as Record<string, unknown>;
+    return computeSalesSummaryFromStore(store, lang, {
+      period: typeof rawArgs.period === 'string' ? rawArgs.period : undefined,
+      rangeUnit:
+        rawArgs.rangeUnit === 'day' || rawArgs.rangeUnit === 'week' || rawArgs.rangeUnit === 'month'
+          ? rawArgs.rangeUnit
+          : undefined,
+      rangeCount: typeof rawArgs.rangeCount === 'number' ? rawArgs.rangeCount : undefined,
+      comparePrevious: typeof rawArgs.comparePrevious === 'boolean' ? rawArgs.comparePrevious : undefined,
+    }) as unknown as Record<string, unknown>;
   }
 
   if (toolName === 'get_cashflow_briefing') {
@@ -1657,7 +1769,43 @@ export async function dispatchJuryTool(
   }
 
   if (toolName === 'check_stock_all_locations') {
-    const sku = store.skus.find((s) => s.id === String(rawArgs.skuId));
+    const rawId = typeof rawArgs.skuId === 'string' ? rawArgs.skuId.trim() : '';
+    const rawQuery = typeof rawArgs.skuQuery === 'string' ? rawArgs.skuQuery.trim() : '';
+    let sku = rawId ? store.skus.find((s) => s.id === rawId) : undefined;
+    if (!sku) {
+      const q = rawQuery || rawId;
+      if (!q) {
+        throw new ClientGuardrailError({
+          code: ERROR_CODES.UNKNOWN_ENTITY_ID,
+          message: 'Missing skuId or skuQuery',
+          voiceHintHinglish: lc.itemNotFound,
+        });
+      }
+      const res = resolveSkuCandidates(store.skus, q, null, 5);
+      const chosen =
+        res.selectedSku ||
+        (res.candidates.length > 0 &&
+        res.candidates[0].confidence >= 0.45 &&
+        (res.candidates.length === 1 ||
+          res.candidates[0].confidence - res.candidates[1].confidence >= 0.25)
+          ? res.candidates[0]
+          : null);
+      if (!chosen) {
+        if (res.candidates.length > 0 && res.candidates[0].confidence >= 0.45) {
+          return {
+            requiresDisambiguation: true,
+            query: q,
+            candidates: res.candidates.slice(0, 3),
+          };
+        }
+        throw new ClientGuardrailError({
+          code: ERROR_CODES.UNKNOWN_ENTITY_ID,
+          message: `Unknown sku=${q}`,
+          voiceHintHinglish: lc.itemNotFound,
+        });
+      }
+      sku = store.skus.find((s) => s.id === chosen.skuId);
+    }
     if (!sku) {
       throw new ClientGuardrailError({
         code: ERROR_CODES.UNKNOWN_ENTITY_ID,
@@ -1665,15 +1813,110 @@ export async function dispatchJuryTool(
         voiceHintHinglish: lc.itemNotFound,
       });
     }
-    const balances = store.locations.map((loc) => ({
-      locationId: loc.id,
-      locationName: loc.name,
-      baseQty: store.balances.find((b) => b.skuId === sku.id && b.locationId === loc.id)?.baseQty ?? 0,
-      baseUnit: sku.baseUnit,
-    }));
+    let totalBaseQty = 0;
+    const balances = store.locations.map((loc) => {
+      const qty =
+        store.balances.find((b) => b.skuId === sku!.id && b.locationId === loc.id)?.baseQty ?? 0;
+      totalBaseQty += qty;
+      return {
+        locationId: loc.id,
+        locationName: loc.name,
+        baseQty: qty,
+        baseUnit: sku!.baseUnit,
+        lowStockThreshold: sku!.lowStockThreshold,
+        status: computeStockStatus(qty, sku!.lowStockThreshold),
+      };
+    });
     incrementAdminCounters(state, store.shopId, 1, 0);
     saveState(state);
-    return { skuId: sku.id, canonicalName: sku.canonicalName, balances };
+    return {
+      skuId: sku.id,
+      canonicalName: sku.canonicalName,
+      totalBaseQty,
+      baseUnit: sku.baseUnit,
+      locations: balances,
+      balances,
+    };
+  }
+
+  if (toolName === 'get_inventory_overview') {
+    const locationQuery =
+      typeof rawArgs.locationQuery === 'string' ? rawArgs.locationQuery.trim() : '';
+    const onlyLowStock = rawArgs.onlyLowStock === true;
+    const limit = Math.max(1, Math.min(50, Number(rawArgs.limit ?? 20)));
+    const matchedLoc = locationQuery ? resolveBranchPure(store.locations, locationQuery) : null;
+    const targetLocs = matchedLoc ? [matchedLoc] : store.locations;
+
+    let inStock = 0;
+    let low = 0;
+    let critical = 0;
+
+    const rows = store.skus.map((sku) => {
+      let filteredTotalQty = 0;
+      let overallTotalQty = 0;
+      let worstStatus: 'in_stock' | 'low' | 'critical' = 'in_stock';
+
+      for (const loc of store.locations) {
+        overallTotalQty +=
+          store.balances.find((b) => b.skuId === sku.id && b.locationId === loc.id)?.baseQty ?? 0;
+      }
+
+      const locations = targetLocs.map((loc) => {
+        const qty =
+          store.balances.find((b) => b.skuId === sku.id && b.locationId === loc.id)?.baseQty ?? 0;
+        filteredTotalQty += qty;
+        const status = computeStockStatus(qty, sku.lowStockThreshold);
+        if (status === 'critical') critical += 1;
+        else if (status === 'low') low += 1;
+        else inStock += 1;
+
+        if (status === 'critical') worstStatus = 'critical';
+        else if (status === 'low' && worstStatus === 'in_stock') worstStatus = 'low';
+
+        return {
+          locationId: loc.id,
+          locationName: loc.name,
+          baseQty: qty,
+          status,
+        };
+      });
+
+      return {
+        skuId: sku.id,
+        canonicalName: sku.canonicalName,
+        baseUnit: sku.baseUnit,
+        lowStockThreshold: sku.lowStockThreshold,
+        unitPriceInr: sku.unitPriceInr ?? null,
+        totalBaseQty: filteredTotalQty,
+        overallTotalBaseQty: overallTotalQty,
+        overallStatus: worstStatus,
+        hasLowStockAlert: locations.some((l) => l.status !== 'in_stock'),
+        locations,
+      };
+    });
+
+    const filteredRows = onlyLowStock
+      ? rows
+          .filter((r) => r.hasLowStockAlert)
+          .sort(
+            (a, b) =>
+              a.totalBaseQty / Math.max(1, a.lowStockThreshold) -
+              b.totalBaseQty / Math.max(1, b.lowStockThreshold)
+          )
+      : rows;
+
+    incrementAdminCounters(state, store.shopId, 1, 0);
+    saveState(state);
+    return {
+      totalSkusCount: store.skus.length,
+      matchedCount: filteredRows.length,
+      onlyLowStock,
+      filteredLocation: matchedLoc
+        ? { locationId: matchedLoc.id, locationName: matchedLoc.name }
+        : null,
+      summaryCounts: { inStock, low, critical },
+      items: filteredRows.slice(0, limit),
+    };
   }
 
   if (toolName === 'update_stock') {
@@ -2666,6 +2909,8 @@ export async function runJuryFreeTextCommand(
   analyticsKind: 'sales' | 'cashflow' | 'stock' | null;
   stagedConfirmation: PendingConfirmationDTO | null;
   blockedByAbuse?: boolean;
+  periodBuckets?: SalesPeriodBucketDTO[];
+  collapsedSummaryText?: string;
 }> {
   const state = loadState();
   const store = getActiveStore(state);
@@ -2705,7 +2950,6 @@ export async function runJuryFreeTextCommand(
     'क्रिकेट',
     'मौसम',
     'గానా',
-    'क्रिकेट',
   ];
   if (outOfScopeKeywords.some((kw) => lower.includes(kw))) {
     const res = await runJurySamplePreset('guardrail_refusal', lang);
@@ -2714,6 +2958,39 @@ export async function runJuryFreeTextCommand(
       analyticsKind: null,
       stagedConfirmation: null,
     };
+  }
+
+  // Tier 0 deterministic parser + parallel read lookups (<5ms)
+  const tier0 = parseCounterIntentTier0(rawText, state.activeRole, lang);
+  if (tier0.matched) {
+    if (tier0.rbacDenied) {
+      return {
+        assistantReply: tier0.rbacMessage || lc.ownerPinRequired,
+        analyticsKind: null,
+        stagedConfirmation: null,
+      };
+    }
+    if (tier0.plan) {
+      const stepResults = await Promise.all(
+        tier0.plan.steps.map(async (s) => ({
+          name: s.name,
+          args: s.args,
+          out: await executeJuryGeminiToolCall(s.name, s.args, lang),
+        }))
+      );
+      const formatted = formatFastQueryResponse(
+        stepResults,
+        lang,
+        tier0.plan.rangeUnit || 'weekly'
+      );
+      return {
+        assistantReply: formatted.reply || lc.genericToolError,
+        analyticsKind: formatted.analyticsKind,
+        stagedConfirmation: null,
+        periodBuckets: formatted.periodBuckets,
+        collapsedSummaryText: formatted.collapsedSummaryText,
+      };
+    }
   }
 
   const normalizedText = normalizeSpokenQuery(rawText);
@@ -2878,6 +3155,60 @@ export async function runJuryFreeTextCommand(
     return {
       assistantReply: res.assistantReply,
       analyticsKind: 'sales',
+      stagedConfirmation: null,
+    };
+  }
+
+  const isOverviewStockQuery =
+    (!skuResolution.selectedSku &&
+      (!topSkuCandidate || topSkuCandidate.confidence < 0.5) &&
+      (lower.includes('stock') ||
+        lower.includes('inventory') ||
+        lower.includes('maal') ||
+        lower.includes('स्टॉक') ||
+        lower.includes('साठा') ||
+        lower.includes('સમાન'))) ||
+    lower.includes('low stock') ||
+    lower.includes('sabhi item') ||
+    lower.includes('all item') ||
+    lower.includes('all stock') ||
+    lower.includes('kya kya') ||
+    lower.includes('khatam') ||
+    lower.includes('shortage') ||
+    lower.includes('कम स्टॉक') ||
+    lower.includes('सभी');
+
+  if (isOverviewStockQuery) {
+    const onlyLow =
+      lower.includes('low') ||
+      lower.includes('critical') ||
+      lower.includes('khatam') ||
+      lower.includes('shortage') ||
+      lower.includes('kam ') ||
+      lower.includes('कम');
+    const overview = (await dispatchJuryTool(
+      'get_inventory_overview',
+      {
+        locationQuery: matchedLocFromText ? matchedLocFromText.name : null,
+        onlyLowStock: onlyLow,
+        limit: 12,
+      },
+      lang
+    )) as {
+      items: Array<{
+        canonicalName: string;
+        totalBaseQty: number;
+        baseUnit: string;
+        overallStatus: string;
+      }>;
+    };
+    const listText = overview.items
+      .slice(0, 8)
+      .map((i) => `- **${i.canonicalName}**: ${i.totalBaseQty} ${i.baseUnit}`)
+      .join('\n');
+    return {
+      assistantReply: listText || lc.itemNotFound,
+      analyticsKind: 'stock',
       stagedConfirmation: null,
     };
   }

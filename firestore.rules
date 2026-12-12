@@ -196,6 +196,52 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidSalesRollup(data, accountUid, shopId) {
+      return data.keys().hasAll([
+        'ownerUid', 'shop_id', 'periodType', 'periodKey', 'startMs', 'endMs',
+        'totalSalesInr', 'cashInr', 'upiInr', 'creditInr', 'transactionCount', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'shop_id', 'periodType', 'periodKey', 'startMs', 'endMs',
+        'totalSalesInr', 'cashInr', 'upiInr', 'creditInr', 'transactionCount', 'updatedAt'
+      ])
+      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
+      && data.periodType in ['daily', 'weekly', 'monthly']
+      && data.periodKey is string && data.periodKey.size() >= 1 && data.periodKey.size() <= 32
+      && data.startMs is number
+      && data.endMs is number && data.endMs >= data.startMs
+      && data.totalSalesInr is number && data.totalSalesInr >= 0
+      && data.cashInr is number && data.cashInr >= 0
+      && data.upiInr is number && data.upiInr >= 0
+      && data.creditInr is number && data.creditInr >= 0
+      && data.transactionCount is number && data.transactionCount >= 0
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidSalesRollup(data, accountUid, shopId) {
+      return data.keys().hasAll([
+        'ownerUid', 'shop_id', 'periodType', 'periodKey', 'startMs', 'endMs',
+        'totalSalesInr', 'cashInr', 'upiInr', 'creditInr', 'transactionCount', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'shop_id', 'periodType', 'periodKey', 'startMs', 'endMs',
+        'totalSalesInr', 'cashInr', 'upiInr', 'creditInr', 'transactionCount', 'updatedAt'
+      ])
+      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
+      && data.periodType in ['daily', 'weekly', 'monthly']
+      && data.periodKey is string && data.periodKey.size() >= 1 && data.periodKey.size() <= 32
+      && data.startMs is number
+      && data.endMs is number && data.endMs >= data.startMs
+      && data.totalSalesInr is number && data.totalSalesInr >= 0
+      && data.cashInr is number && data.cashInr >= 0
+      && data.upiInr is number && data.upiInr >= 0
+      && data.creditInr is number && data.creditInr >= 0
+      && data.transactionCount is number && data.transactionCount >= 0
+      && data.updatedAt is timestamp;
+    }
+
     function isValidCashflowLedger(data, accountUid, shopId) {
       return data.keys().hasAll([
         'ownerUid', 'shop_id', 'partyName', 'entryType', 'category', 'amountInr', 'status', 'actorUid', 'createdAt'
@@ -420,6 +466,30 @@ service cloud.firestore {
           allow update, delete: if false;
         }
 
+        match /sales_rollups/{rollupId} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(rollupId) && isAccountOwner(accountUid);
+          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(rollupId)
+            && isAccountOwner(accountUid)
+            && isValidSalesRollup(incoming(), accountUid, shopId)
+            && incoming().updatedAt == request.time
+            && storeExists(accountUid, shopId);
+          allow update: if isValidId(accountUid) && isValidId(shopId) && isValidId(rollupId)
+            && isAccountOwner(accountUid)
+            && isValidSalesRollup(incoming(), accountUid, shopId)
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().shop_id == existing().shop_id
+            && incoming().periodType == existing().periodType
+            && incoming().periodKey == existing().periodKey
+            && incoming().startMs == existing().startMs
+            && incoming().endMs == existing().endMs
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalSalesInr', 'cashInr', 'upiInr', 'creditInr', 'transactionCount', 'updatedAt'
+            ]);
+          allow delete: if false;
+        }
+
         match /skus/{skuId} {
           allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(skuId) && isAccountOwner(accountUid);
           allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
@@ -504,6 +574,30 @@ service cloud.firestore {
             && incoming().createdAt == request.time
             && storeExists(accountUid, shopId);
           allow update, delete: if false;
+        }
+
+        match /sales_rollups/{rollupId} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(rollupId) && isAccountOwner(accountUid);
+          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(rollupId)
+            && isAccountOwner(accountUid)
+            && isValidSalesRollup(incoming(), accountUid, shopId)
+            && incoming().updatedAt == request.time
+            && storeExists(accountUid, shopId);
+          allow update: if isValidId(accountUid) && isValidId(shopId) && isValidId(rollupId)
+            && isAccountOwner(accountUid)
+            && isValidSalesRollup(incoming(), accountUid, shopId)
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().shop_id == existing().shop_id
+            && incoming().periodType == existing().periodType
+            && incoming().periodKey == existing().periodKey
+            && incoming().startMs == existing().startMs
+            && incoming().endMs == existing().endMs
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalSalesInr', 'cashInr', 'upiInr', 'creditInr', 'transactionCount', 'updatedAt'
+            ]);
+          allow delete: if false;
         }
 
         match /cashflow_ledger/{entryId} {

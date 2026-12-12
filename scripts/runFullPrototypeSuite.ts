@@ -20,14 +20,17 @@ import {
   resolveUnitMultiplierPure,
 } from '../src/shared/counterResilience.ts';
 import {
+  CheckStockAllLocationsInputSchema,
   ERROR_CODES,
   formatDigitSpacedNumber,
+  GetInventoryOverviewInputSchema,
   isSuperUserEmail,
   isValidAppLang,
   LogUdhaarTransactionInputSchema,
   normalizeAppLang,
   TOOL_REGISTRY,
   TransferStockInputSchema,
+  UndoLastActionInputSchema,
   UpdateStockInputSchema,
   APP_LANGS,
   type LocationDTO,
@@ -89,6 +92,42 @@ import {
   computeShopAnalyticsReport,
   enforceRbac,
 } from '../src/lib/firestoreStore.ts';
+import {
+  formatFastQueryResponse,
+  INSTANT_ACK_BY_LANG,
+  parseCounterIntentTier0,
+} from '../src/shared/fastQueryRouter.ts';
+import {
+  buildPeriodBucketsFromRows,
+  buildRollupKeysForTimestamp,
+  formatStructuredPeriodSummary,
+  generatePeriodSeeds,
+} from '../src/shared/periodSummary.ts';
+import {
+  enqueueDeferredLedgerWrite,
+  flushDeferredLedgerWrites,
+  getDeferredQueueStats,
+  hasPendingIdempotencyKey,
+  resetDeferredQueueStatsForTests,
+} from '../src/lib/asyncLedgerQueue.ts';
+import {
+  formatFastQueryResponse,
+  INSTANT_ACK_BY_LANG,
+  parseCounterIntentTier0,
+} from '../src/shared/fastQueryRouter.ts';
+import {
+  buildPeriodBucketsFromRows,
+  buildRollupKeysForTimestamp,
+  formatStructuredPeriodSummary,
+  generatePeriodSeeds,
+} from '../src/shared/periodSummary.ts';
+import {
+  enqueueDeferredLedgerWrite,
+  flushDeferredLedgerWrites,
+  getDeferredQueueStats,
+  hasPendingIdempotencyKey,
+  resetDeferredQueueStatsForTests,
+} from '../src/lib/asyncLedgerQueue.ts';
 import {
   formatClockTime,
   formatDisplayPhone,
@@ -1189,6 +1228,288 @@ async function main() {
   );
 
   // =========================================================================
+  // 5b. MODULES: fastQueryRouter + periodSummary + asyncLedgerQueue + Jury multi-period
+  // =========================================================================
+  await runCase(
+    'FQ-01',
+    'fastQueryRouter',
+    'parseCounterIntentTier0 + INSTANT_ACK_BY_LANG',
+    'Tier 0 parses single/multi-period sales, combined stock+sales, low stock, enforces RBAC, and skips Hindi/English mutations',
+    '"last 3 weeks sales", "Fortune oil aur aaj ki sale", staff sales denial, "गोदाम में 5 कार्टन तेल जोड़ दो"',
+    'Matched read queries resolve deterministically with rangeCount/parallel steps; staff sales denied; mutation bypassed; 8-lang acks non-empty',
+    () => {
+      const pMulti = parseCounterIntentTier0('last 3 weeks sales', 'owner', 'en');
+      assert.equal(pMulti.matched, true);
+      assert.equal(pMulti.plan?.steps[0]?.name, 'get_sales_summary');
+      assert.equal(pMulti.plan?.rangeUnit, 'weekly');
+      assert.equal(pMulti.plan?.rangeCount, 3);
+
+      const pCombined = parseCounterIntentTier0('Fortune oil stock aur aaj ki sale', 'owner', 'hi');
+      assert.equal(pCombined.matched, true);
+      assert.equal(pCombined.plan?.category, 'combined');
+      assert.ok((pCombined.plan?.steps.length || 0) >= 2);
+
+      const pStaffDenied = parseCounterIntentTier0('aaj ki total sales batao', 'staff', 'mr');
+      assert.equal(pStaffDenied.matched, true);
+      assert.equal(pStaffDenied.rbacDenied, true);
+      assert.ok(pStaffDenied.rbacMessage && pStaffDenied.rbacMessage.length > 10);
+
+      const pMutHindi = parseCounterIntentTier0('गोदाम में 5 कार्टन तेल जोड़ दो', 'owner', 'hi');
+      assert.equal(pMutHindi.matched, false);
+
+      const pMutEn = parseCounterIntentTier0('Add 5 cartons Fortune Oil', 'owner', 'en');
+      assert.equal(pMutEn.matched, false);
+
+      for (const l of APP_LANGS) {
+        assert.ok(INSTANT_ACK_BY_LANG[l].trim().length >= 3, `Missing instant ack for ${l}`);
+      }
+      return `multiRange=${pMulti.plan?.rangeUnit}x${pMulti.plan?.rangeCount}, combinedSteps=${pCombined.plan?.steps.length}, staffDenied=true, mutBypass=true, ackLangs=${APP_LANGS.length}`;
+    }
+  );
+
+  await runCase(
+    'PS-01',
+    'periodSummary',
+    'buildRollupKeysForTimestamp + generatePeriodSeeds + buildPeriodBucketsFromRows + formatStructuredPeriodSummary',
+    'Pre-aggregated rollup keys, period bucketing, and consecutive zero-sale period collapsing across languages',
+    '3 weekly buckets with ₹1,500 in Week 1 and ₹0 in Weeks 2-3',
+    'Produces "Week 1: ₹1,500, Week 2–3: no sales" in EN and localized zero-collapse in HI/MR',
+    () => {
+      const now = new Date('2026-12-10T10:00:00Z').getTime();
+      const keys = buildRollupKeysForTimestamp(now);
+      assert.ok(keys.dayKey.startsWith('day_2026-'));
+      assert.ok(keys.weekKey.startsWith('week_'));
+      assert.ok(keys.monthKey === 'month_2026-12');
+
+      const seedsEn = generatePeriodSeeds('weekly', 3, 'en', now);
+      assert.equal(seedsEn.length, 3);
+      const bucketsEn = buildPeriodBucketsFromRows(seedsEn, [
+        { totalAmountInr: 1000, paymentMode: 'upi', soldAtMs: now - 3600 * 1000 },
+        { totalAmountInr: 500, paymentMode: 'cash', soldAtMs: now - 1800 * 1000 },
+      ]);
+      const fmtEn = formatStructuredPeriodSummary(bucketsEn, 'weekly', 'en');
+      assert.ok(fmtEn.collapsedSummaryText.includes('Week 1: ₹1,500'));
+      assert.ok(
+        fmtEn.collapsedSummaryText.includes('Week 2–Week 3: no sales'),
+        `Unexpected EN summary: ${fmtEn.collapsedSummaryText}`
+      );
+
+      const seedsHi = generatePeriodSeeds('weekly', 3, 'hi', now);
+      const bucketsHi = buildPeriodBucketsFromRows(seedsHi, [
+        { totalAmountInr: 1500, paymentMode: 'upi', soldAtMs: now - 1800 * 1000 },
+      ]);
+      const fmtHi = formatStructuredPeriodSummary(bucketsHi, 'weekly', 'hi');
+      assert.ok(fmtHi.collapsedSummaryText.includes('कोई बिक्री नहीं'));
+      return `en="${fmtEn.collapsedSummaryText}", hi="${fmtHi.collapsedSummaryText}"`;
+    }
+  );
+
+  await runCase(
+    'AQ-01',
+    'asyncLedgerQueue',
+    'enqueueDeferredLedgerWrite + hasPendingIdempotencyKey + flushDeferredLedgerWrites',
+    'Non-blocking background ledger queue dedups pending idempotency keys and flushes cleanly',
+    'Enqueue 2 deferred ledger tasks with idempotency keys -> verify pending -> flushDeferredLedgerWrites',
+    'Pending key detected immediately before drain; both tasks complete on flush; failedCount === 0, pendingCount === 0',
+    async () => {
+      resetDeferredQueueStatsForTests();
+      const completed: string[] = [];
+      enqueueDeferredLedgerWrite({
+        label: 'ledger_test_1',
+        idempotencyKey: 'idem_test_1',
+        run: async () => {
+          await new Promise((r) => setTimeout(r, 15));
+          completed.push('1');
+        },
+      });
+      enqueueDeferredLedgerWrite({
+        label: 'ledger_test_2',
+        idempotencyKey: 'idem_test_2',
+        run: async () => {
+          await new Promise((r) => setTimeout(r, 10));
+          completed.push('2');
+        },
+      });
+      assert.equal(Boolean(hasPendingIdempotencyKey('idem_test_1')), true);
+      assert.equal(hasPendingIdempotencyKey('idem_nonexistent'), null);
+
+      await flushDeferredLedgerWrites();
+      const stats = getDeferredQueueStats();
+      assert.equal(completed.length, 2);
+      assert.equal(stats.pendingCount, 0);
+      assert.equal(stats.completedCount, 2);
+      assert.equal(stats.failedCount, 0);
+      return `completed=${stats.completedCount}, pending=${stats.pendingCount}, failed=${stats.failedCount}`;
+    }
+  );
+
+  await runCase(
+    'JS-14',
+    'jurySandbox',
+    'runJuryFreeTextCommand (Multi-period structured sales output)',
+    'Jury free-text multi-period sales queries return periodBuckets and collapsed zero-sale ranges without conversational fluff',
+    '"last 3 weeks sales", "pichle 3 hafte ki bikri", "last 5 days sales"',
+    'Returns 3 weekly / 5 daily periodBuckets with collapsedSummaryText and analyticsKind="sales"',
+    async () => {
+      resetJurySandbox();
+      const rEn = await runJuryFreeTextCommand('last 3 weeks sales', 'en');
+      assert.equal(rEn.analyticsKind, 'sales');
+      assert.equal(rEn.periodBuckets?.length, 3);
+      assert.ok(rEn.collapsedSummaryText && rEn.collapsedSummaryText.length > 5);
+
+      const rHi = await runJuryFreeTextCommand('pichle 3 hafte ki bikri', 'hi');
+      assert.equal(rHi.analyticsKind, 'sales');
+      assert.equal(rHi.periodBuckets?.length, 3);
+
+      const rDays = await runJuryFreeTextCommand('last 5 days sales', 'en');
+      assert.equal(rDays.analyticsKind, 'sales');
+      assert.equal(rDays.periodBuckets?.length, 5);
+      return `enSummary="${rEn.collapsedSummaryText}", hiSummary="${rHi.collapsedSummaryText}", daysBuckets=${rDays.periodBuckets?.length}`;
+    }
+  );
+
+  // =========================================================================
+  // 5b. MODULES: fastQueryRouter + periodSummary + asyncLedgerQueue + Jury multi-period
+  // =========================================================================
+  await runCase(
+    'FQ-01',
+    'fastQueryRouter',
+    'parseCounterIntentTier0 + INSTANT_ACK_BY_LANG',
+    'Tier 0 parses single/multi-period sales, combined stock+sales, low stock, enforces RBAC, and skips Hindi/English mutations',
+    '"last 3 weeks sales", "Fortune oil aur aaj ki sale", staff sales denial, "गोदाम में 5 कार्टन तेल जोड़ दो"',
+    'Matched read queries resolve deterministically with rangeCount/parallel steps; staff sales denied; mutation bypassed; 8-lang acks non-empty',
+    () => {
+      const pMulti = parseCounterIntentTier0('last 3 weeks sales', 'owner', 'en');
+      assert.equal(pMulti.matched, true);
+      assert.equal(pMulti.plan?.steps[0]?.name, 'get_sales_summary');
+      assert.equal(pMulti.plan?.rangeUnit, 'weekly');
+      assert.equal(pMulti.plan?.rangeCount, 3);
+
+      const pCombined = parseCounterIntentTier0('Fortune oil stock aur aaj ki sale', 'owner', 'hi');
+      assert.equal(pCombined.matched, true);
+      assert.equal(pCombined.plan?.category, 'combined');
+      assert.ok((pCombined.plan?.steps.length || 0) >= 2);
+
+      const pStaffDenied = parseCounterIntentTier0('aaj ki total sales batao', 'staff', 'mr');
+      assert.equal(pStaffDenied.matched, true);
+      assert.equal(pStaffDenied.rbacDenied, true);
+      assert.ok(pStaffDenied.rbacMessage && pStaffDenied.rbacMessage.length > 10);
+
+      const pMutHindi = parseCounterIntentTier0('गोदाम में 5 कार्टन तेल जोड़ दो', 'owner', 'hi');
+      assert.equal(pMutHindi.matched, false);
+
+      const pMutEn = parseCounterIntentTier0('Add 5 cartons Fortune Oil', 'owner', 'en');
+      assert.equal(pMutEn.matched, false);
+
+      for (const l of APP_LANGS) {
+        assert.ok(INSTANT_ACK_BY_LANG[l].trim().length >= 3, `Missing instant ack for ${l}`);
+      }
+      return `multiRange=${pMulti.plan?.rangeUnit}x${pMulti.plan?.rangeCount}, combinedSteps=${pCombined.plan?.steps.length}, staffDenied=true, mutBypass=true, ackLangs=${APP_LANGS.length}`;
+    }
+  );
+
+  await runCase(
+    'PS-01',
+    'periodSummary',
+    'buildRollupKeysForTimestamp + generatePeriodSeeds + buildPeriodBucketsFromRows + formatStructuredPeriodSummary',
+    'Pre-aggregated rollup keys, period bucketing, and consecutive zero-sale period collapsing across languages',
+    '3 weekly buckets with ₹1,500 in Week 1 and ₹0 in Weeks 2-3',
+    'Produces "Week 1: ₹1,500, Week 2–3: no sales" in EN and localized zero-collapse in HI/MR',
+    () => {
+      const now = new Date('2026-12-10T10:00:00Z').getTime();
+      const keys = buildRollupKeysForTimestamp(now);
+      assert.ok(keys.dayKey.startsWith('day_2026-'));
+      assert.ok(keys.weekKey.startsWith('week_'));
+      assert.ok(keys.monthKey === 'month_2026-12');
+
+      const seedsEn = generatePeriodSeeds('weekly', 3, 'en', now);
+      assert.equal(seedsEn.length, 3);
+      const bucketsEn = buildPeriodBucketsFromRows(seedsEn, [
+        { totalAmountInr: 1000, paymentMode: 'upi', soldAtMs: now - 3600 * 1000 },
+        { totalAmountInr: 500, paymentMode: 'cash', soldAtMs: now - 1800 * 1000 },
+      ]);
+      const fmtEn = formatStructuredPeriodSummary(bucketsEn, 'weekly', 'en');
+      assert.ok(fmtEn.collapsedSummaryText.includes('Week 1: ₹1,500'));
+      assert.ok(
+        fmtEn.collapsedSummaryText.includes('Week 2–Week 3: no sales'),
+        `Unexpected EN summary: ${fmtEn.collapsedSummaryText}`
+      );
+
+      const seedsHi = generatePeriodSeeds('weekly', 3, 'hi', now);
+      const bucketsHi = buildPeriodBucketsFromRows(seedsHi, [
+        { totalAmountInr: 1500, paymentMode: 'upi', soldAtMs: now - 1800 * 1000 },
+      ]);
+      const fmtHi = formatStructuredPeriodSummary(bucketsHi, 'weekly', 'hi');
+      assert.ok(fmtHi.collapsedSummaryText.includes('कोई बिक्री नहीं'));
+      return `en="${fmtEn.collapsedSummaryText}", hi="${fmtHi.collapsedSummaryText}"`;
+    }
+  );
+
+  await runCase(
+    'AQ-01',
+    'asyncLedgerQueue',
+    'enqueueDeferredLedgerWrite + hasPendingIdempotencyKey + flushDeferredLedgerWrites',
+    'Non-blocking background ledger queue dedups pending idempotency keys and flushes cleanly',
+    'Enqueue 2 deferred ledger tasks with idempotency keys -> verify pending -> flushDeferredLedgerWrites',
+    'Pending key detected immediately before drain; both tasks complete on flush; failedCount === 0, pendingCount === 0',
+    async () => {
+      resetDeferredQueueStatsForTests();
+      const completed: string[] = [];
+      enqueueDeferredLedgerWrite({
+        label: 'ledger_test_1',
+        idempotencyKey: 'idem_test_1',
+        run: async () => {
+          await new Promise((r) => setTimeout(r, 15));
+          completed.push('1');
+        },
+      });
+      enqueueDeferredLedgerWrite({
+        label: 'ledger_test_2',
+        idempotencyKey: 'idem_test_2',
+        run: async () => {
+          await new Promise((r) => setTimeout(r, 10));
+          completed.push('2');
+        },
+      });
+      assert.equal(Boolean(hasPendingIdempotencyKey('idem_test_1')), true);
+      assert.equal(hasPendingIdempotencyKey('idem_nonexistent'), null);
+
+      await flushDeferredLedgerWrites();
+      const stats = getDeferredQueueStats();
+      assert.equal(completed.length, 2);
+      assert.equal(stats.pendingCount, 0);
+      assert.equal(stats.completedCount, 2);
+      assert.equal(stats.failedCount, 0);
+      return `completed=${stats.completedCount}, pending=${stats.pendingCount}, failed=${stats.failedCount}`;
+    }
+  );
+
+  await runCase(
+    'JS-14',
+    'jurySandbox',
+    'runJuryFreeTextCommand (Multi-period structured sales output)',
+    'Jury free-text multi-period sales queries return periodBuckets and collapsed zero-sale ranges without conversational fluff',
+    '"last 3 weeks sales", "pichle 3 hafte ki bikri", "last 5 days sales"',
+    'Returns 3 weekly / 5 daily periodBuckets with collapsedSummaryText and analyticsKind="sales"',
+    async () => {
+      resetJurySandbox();
+      const rEn = await runJuryFreeTextCommand('last 3 weeks sales', 'en');
+      assert.equal(rEn.analyticsKind, 'sales');
+      assert.equal(rEn.periodBuckets?.length, 3);
+      assert.ok(rEn.collapsedSummaryText && rEn.collapsedSummaryText.length > 5);
+
+      const rHi = await runJuryFreeTextCommand('pichle 3 hafte ki bikri', 'hi');
+      assert.equal(rHi.analyticsKind, 'sales');
+      assert.equal(rHi.periodBuckets?.length, 3);
+
+      const rDays = await runJuryFreeTextCommand('last 5 days sales', 'en');
+      assert.equal(rDays.analyticsKind, 'sales');
+      assert.equal(rDays.periodBuckets?.length, 5);
+      return `enSummary="${rEn.collapsedSummaryText}", hiSummary="${rHi.collapsedSummaryText}", daysBuckets=${rDays.periodBuckets?.length}`;
+    }
+  );
+
+  // =========================================================================
   // 6. MODULES: toolsContract, formatters, liveAudio, firestoreStore, rbacGuard, ownerUxCopy
   // =========================================================================
   await runCase(
@@ -1229,6 +1550,86 @@ async function main() {
       });
       assert.equal(validUdhaar.success, true);
       return `norm="hi", spaced="${formatDigitSpacedNumber(25)}", sameBranchRejected=true`;
+    }
+  );
+
+  await runCase(
+    'TC-02',
+    'toolsContract + jurySandbox',
+    'Slug entity IDs + check_stock_all_locations + get_inventory_overview',
+    'Accepts Firestore/Jury slug IDs (gupta_sku_fortune), skuQuery fallback, and overview/low-stock queries without UUID VALIDATION_ERROR',
+    'Slug IDs on CheckStock/UpdateStock/TransferStock/Udhaar/Undo + dispatchJuryTool stock overview',
+    'All slug IDs pass Zod validation; stock check resolves Fortune Oil; overview lists low-stock alerts cleanly',
+    async () => {
+      assert.equal(
+        CheckStockAllLocationsInputSchema.safeParse({ skuId: 'gupta_sku_fortune' }).success,
+        true
+      );
+      assert.equal(
+        CheckStockAllLocationsInputSchema.safeParse({ skuQuery: 'Fortune Oil' }).success,
+        true
+      );
+      assert.equal(
+        UpdateStockInputSchema.safeParse({
+          skuId: 'patil_sku_milk',
+          locationId: 'Main Store',
+          deltaQty: 2,
+          unit: 'pack',
+        }).success,
+        true
+      );
+      assert.equal(
+        TransferStockInputSchema.safeParse({
+          skuId: 'gupta_sku_atta',
+          sourceLocationId: 'Godown',
+          destinationLocationId: 'Main Store',
+          qty: 3,
+          unit: 'bag',
+        }).success,
+        true
+      );
+      assert.equal(
+        LogUdhaarTransactionInputSchema.safeParse({
+          partyId: 'gupta_p_sharma_traders',
+          entryType: 'payment_received',
+          lines: [{ amountInr: 500, paymentMode: 'cash' }],
+        }).success,
+        true
+      );
+      assert.equal(
+        UndoLastActionInputSchema.safeParse({ targetTxId: 'shop_gupta_tx_seed_1' }).success,
+        true
+      );
+      assert.equal(
+        GetInventoryOverviewInputSchema.safeParse({ onlyLowStock: true, locationQuery: 'Godown' })
+          .success,
+        true
+      );
+      assert.equal(TOOL_REGISTRY.get_inventory_overview.allowedRoles.includes('staff'), true);
+
+      await resetJurySandbox();
+      const stockDirect = await executeJuryGeminiToolCall(
+        'check_stock_all_locations',
+        { skuId: 'gupta_sku_fortune' },
+        'hi'
+      );
+      assert.equal(stockDirect.ok, true);
+      const stockByQuery = await executeJuryGeminiToolCall(
+        'check_stock_all_locations',
+        { skuQuery: 'peela tel' },
+        'hi'
+      );
+      assert.equal(stockByQuery.ok, true);
+      const overview = await executeJuryGeminiToolCall(
+        'get_inventory_overview',
+        { onlyLowStock: true },
+        'hi'
+      );
+      assert.equal(overview.ok, true);
+      const lowCmd = await runJuryFreeTextCommand('Low stock items kaun se hain?', 'hi');
+      assert.equal(lowCmd.analyticsKind, 'stock');
+      assert.ok(lowCmd.assistantReply.length > 5);
+      return `slugIdsOk=true, overviewOk=true, lowStockReplyLen=${lowCmd.assistantReply.length}`;
     }
   );
 
@@ -1933,6 +2334,124 @@ async function main() {
           assert.ok(out.audioChunks > 0, `Expected non-zero audioChunks after tool call, got ${out.audioChunks}`);
           assert.ok(out.botText.trim().length > 0, 'Expected non-empty spoken transcript after tool call');
           return `frames=[${out.messageTypes.join(',')}], audioChunks=${out.audioChunks}, transcript="${out.botText.trim().slice(0, 90)}"`;
+        }
+      );
+
+      await runCase(
+        'SRV-11',
+        'geminiOrchestrator',
+        'POST /api/jury-command (Stock & Low-Stock Multi-Turn Queries)',
+        'Resolves specific SKU stock with slug IDs and answers low-stock overview queries without validation error or wrong sales routing',
+        '"Check stock of Fortune Oil" and "Low stock items kaun se hain?"',
+        'Both queries complete multi-turn tool execution cleanly and speakable reply succeeds via /api/jury-tts',
+        async () => {
+          await resetJurySandbox();
+          const runCmd = async (prompt: string) => {
+            const contents: Array<Record<string, unknown>> = [
+              { role: 'user', parts: [{ text: prompt }] },
+            ];
+            const toolsCalled: string[] = [];
+            let finalReply = '';
+            for (let step = 0; step < 5; step++) {
+              const r = await fetch(`${baseHttp}/api/jury-command`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  role: 'owner',
+                  preferredLanguage: 'hi',
+                  locations: sampleLocations,
+                  contents,
+                }),
+              });
+              assert.equal(r.status, 200);
+              const j = (await r.json()) as {
+                status: string;
+                modelContent?: Record<string, unknown>;
+                functionCalls?: Array<{ id?: string; name: string; args: Record<string, unknown> }>;
+                plan?: { steps: Array<{ name: string; args: Record<string, unknown> }>; rangeUnit?: 'daily' | 'weekly' | 'monthly' };
+                reply?: string;
+              };
+              if (j.status === 'fast_plan' && j.plan?.steps) {
+                const stepResults = await Promise.all(
+                  j.plan.steps.map(async (s) => {
+                    toolsCalled.push(s.name);
+                    const toolRes = await executeJuryGeminiToolCall(s.name, s.args || {}, 'hi');
+                    assert.equal(
+                      toolRes.ok,
+                      true,
+                      `Fast-plan tool ${s.name} failed for "${prompt}": ${JSON.stringify(toolRes)}`
+                    );
+                    return { name: s.name, args: s.args || {}, out: toolRes };
+                  })
+                );
+                finalReply = formatFastQueryResponse(
+                  stepResults,
+                  'hi',
+                  j.plan.rangeUnit || 'weekly'
+                ).reply;
+                break;
+              }
+              if (j.status === 'done' || !j.functionCalls || j.functionCalls.length === 0) {
+                finalReply = j.reply || '';
+                break;
+              }
+              contents.push(
+                j.modelContent || {
+                  role: 'model',
+                  parts: j.functionCalls.map((c) => ({
+                    functionCall: { id: c.id, name: c.name, args: c.args },
+                  })),
+                }
+              );
+              const respParts: Array<Record<string, unknown>> = [];
+              for (const c of j.functionCalls) {
+                toolsCalled.push(c.name);
+                const toolRes = await executeJuryGeminiToolCall(c.name, c.args || {}, 'hi');
+                assert.equal(
+                  toolRes.ok,
+                  true,
+                  `Tool ${c.name} failed for "${prompt}": ${JSON.stringify(toolRes)}`
+                );
+                respParts.push({
+                  functionResponse: {
+                    id: c.id,
+                    name: c.name,
+                    response: toolRes,
+                  },
+                });
+              }
+              contents.push({ role: 'user', parts: respParts });
+            }
+            return { toolsCalled, finalReply };
+          };
+
+          const single = await runCmd('Check stock of Fortune Oil');
+          assert.ok(single.finalReply.length > 5, 'Expected non-empty reply for Fortune Oil stock');
+          assert.ok(
+            single.toolsCalled.includes('check_stock_all_locations'),
+            `Expected check_stock_all_locations, got [${single.toolsCalled.join(',')}]`
+          );
+
+          const low = await runCmd('Low stock items kaun se hain?');
+          assert.ok(low.finalReply.length > 5, 'Expected non-empty reply for low stock query');
+          assert.ok(
+            low.toolsCalled.includes('get_inventory_overview'),
+            `Expected get_inventory_overview, got [${low.toolsCalled.join(',')}]`
+          );
+
+          const ttsRes = await fetch(`${baseHttp}/api/jury-tts`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: single.finalReply,
+              preferredLanguage: 'hi',
+              stream: true,
+            }),
+          });
+          assert.equal(ttsRes.status, 200);
+          const ttsBytes = Buffer.from(await ttsRes.arrayBuffer());
+          assert.ok(ttsBytes.length > 200);
+          return `singleTools=[${single.toolsCalled.join(',')}], lowTools=[${low.toolsCalled.join(',')}], ttsBytes=${ttsBytes.length}`;
         }
       );
     }

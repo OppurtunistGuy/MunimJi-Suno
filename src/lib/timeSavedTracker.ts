@@ -105,6 +105,7 @@ export function workflowFromToolName(toolName: string): WorkflowKind {
     case 'undo_last_action':
       return 'undo_reversal';
     case 'check_stock_all_locations':
+    case 'get_inventory_overview':
     case 'get_sales_summary':
     case 'get_cashflow_briefing':
     case 'resolve_sku':

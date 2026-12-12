@@ -865,8 +865,52 @@ export class LiveAudioController {
     this.schedulePcm24kNow(outCtx, base64Pcm);
   }
 
+  private static readonly ACK_LOCALE_BY_LANG: Record<string, string> = {
+    hi: 'hi-IN',
+    mr: 'mr-IN',
+    gu: 'gu-IN',
+    te: 'te-IN',
+    kn: 'kn-IN',
+    bn: 'bn-IN',
+    ta: 'ta-IN',
+    en: 'en-IN',
+  };
+
+  public cancelInstantAck(): void {
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {
+      // ignore speechSynthesis cancel errors
+    }
+  }
+
+  public playInstantAck(text: string, langCode: string): void {
+    const clean = text.trim();
+    if (!clean) return;
+    try {
+      if (
+        typeof window === 'undefined' ||
+        !('speechSynthesis' in window) ||
+        typeof SpeechSynthesisUtterance === 'undefined'
+      ) {
+        return;
+      }
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(clean);
+      utter.lang = LiveAudioController.ACK_LOCALE_BY_LANG[langCode] || 'hi-IN';
+      utter.rate = 1.08;
+      utter.volume = 0.85;
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // ignore Web Speech API errors
+    }
+  }
+
   public async playWavBase64(base64Wav: string, mimeType = 'audio/wav'): Promise<boolean> {
     if (!base64Wav) return false;
+    this.cancelInstantAck();
     this.stopPlayback();
     const outCtx = this.ensureOutputPipeline();
     try {
@@ -1011,6 +1055,7 @@ export class LiveAudioController {
     isStillCurrent?: () => boolean
   ): Promise<boolean> {
     if (!response.body) return false;
+    this.cancelInstantAck();
     this.stopPlayback();
     if (abortController) {
       this.activeStreamAbort = abortController;
@@ -1089,6 +1134,7 @@ export class LiveAudioController {
 
   // Immediate <100ms barge-in queue flush
   public stopPlayback(): void {
+    this.cancelInstantAck();
     this.pendingPcmQueue = [];
     this.bargeInConsecutiveFrames = 0;
     if (this.activeStreamAbort) {

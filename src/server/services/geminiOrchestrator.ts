@@ -18,6 +18,11 @@ import {
   type HumanVoiceName,
 } from '../../shared/voiceSafetyAndWake.ts';
 import {
+  parseCounterIntentTier0,
+  type FastQueryPlan,
+  type FastToolStep,
+} from '../../shared/fastQueryRouter.ts';
+import {
   LANGUAGE_META_BY_CODE,
   normalizeAppLang,
   type AppLang,
@@ -42,13 +47,21 @@ const FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'get_sales_summary',
     description:
-      'Owner-only deterministic sales summary with Cash vs UPI split, WoW comparison, and top 3 moving SKUs.',
+      'Owner-only deterministic sales summary with Cash vs UPI split, WoW comparison, and multi-period breakdown.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         period: {
           type: Type.STRING,
-          description: "One of 'today', 'this_week', 'this_month'.",
+          description: "One of 'today', 'this_week', 'this_month', 'custom'.",
+        },
+        rangeUnit: {
+          type: Type.STRING,
+          description: "Optional period unit for multi-period trends: 'day', 'week', or 'month'.",
+        },
+        rangeCount: {
+          type: Type.NUMBER,
+          description: 'Number of periods (1 to 12), e.g. 3 for last 3 weeks sales.',
         },
         comparePrevious: {
           type: Type.BOOLEAN,
@@ -74,13 +87,38 @@ const FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'check_stock_all_locations',
     description:
-      'Check current deterministic stock across Main Store, Godown, and Branch 2 for a resolved skuId.',
+      'Check current deterministic stock across Main Store, Godown, and Branch 2 for a specific product (pass resolved skuId, or skuQuery as fallback).',
     parameters: {
       type: Type.OBJECT,
       properties: {
-        skuId: { type: Type.STRING, description: 'UUID of resolved SKU.' },
+        skuId: { type: Type.STRING, description: 'ID of resolved SKU (slug or UUID).' },
+        skuQuery: {
+          type: Type.STRING,
+          description: 'Optional spoken product name fallback if skuId is not yet known.',
+        },
       },
-      required: ['skuId'],
+    },
+  },
+  {
+    name: 'get_inventory_overview',
+    description:
+      'Check overall store inventory across all items, list stock at a specific branch (e.g. Godown, Main Store, Branch 2), or list low-stock / critical / out-of-stock alerts.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        locationQuery: {
+          type: Type.STRING,
+          description: "Optional branch filter like 'Main Store', 'Godown', or 'Branch 2'.",
+        },
+        onlyLowStock: {
+          type: Type.BOOLEAN,
+          description: 'Set true when asking for low stock, critical, running out, or reorder items.',
+        },
+        limit: {
+          type: Type.NUMBER,
+          description: 'Max items to return (default 20).',
+        },
+      },
     },
   },
   {
@@ -100,7 +138,7 @@ const FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        skuId: { type: Type.STRING, description: 'Resolved SKU UUID.' },
+        skuId: { type: Type.STRING, description: 'Resolved SKU ID.' },
         locationId: {
           type: Type.STRING,
           description: 'Branch location ID or branch name (Main Store, Godown, or Branch 2).',
@@ -150,7 +188,7 @@ const FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        partyId: { type: Type.STRING, description: 'Optional resolved party UUID.' },
+        partyId: { type: Type.STRING, description: 'Optional resolved party ID.' },
         partyQuery: { type: Type.STRING, description: 'Party name query if partyId not known.' },
         entryType: {
           type: Type.STRING,
@@ -330,6 +368,10 @@ Your ONLY allowed topics are:
   * Highlight key item names or totals in **bold** and keep every currency amount in ₹ with standard digits (e.g. **₹18,500**).
   * Never squash multiple points into one long run-on wall of text.
 
+# STOCK QUERY ROUTING
+- For a specific product stock question (e.g. "Fortune Oil kitna hai?", "Atta stock check karo"), call \`resolve_sku\` and \`check_stock_all_locations\` with the returned \`skuId\` (never assume UUIDs—SKU IDs can be slugs like \`gupta_sku_fortune\`).
+- For broad store stock, branch stock ("Godown mein kya kya hai?"), or low-stock / out-of-stock / reorder questions ("Sabhi items ka stock batao", "Low stock items kaun se hain?"), call \`get_inventory_overview\` (use \`onlyLowStock: true\` for low/critical alerts and \`locationQuery\` for a branch filter). Never answer a stock question with sales numbers (\`get_sales_summary\`) or guess.
+
 # DATA INTEGRITY
 - Never guess numbers. Always use the app's data/tools.
 - Before any stock update, transfer, or credit/udhaar entry, read back the exact item/party, quantity, and location in ${scriptDesc} and wait for explicit confirmation.`;
@@ -348,6 +390,7 @@ function cleanTextForSpeech(raw: string): string {
     .replace(/`([^`]+)`/g, '$1')
     .replace(/^#{1,3}\s+/gm, '')
     .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/\r?\n+/g, '. ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 750);
@@ -528,6 +571,195 @@ async function runLiveTextFallbackTurn(
   });
 }
 
+function turnHasToolResponse(contents: Array<Record<string, unknown>>): boolean {
+  if (contents.length === 0) return false;
+  const last = contents[contents.length - 1];
+  const parts = Array.isArray(last?.parts) ? (last.parts as Array<Record<string, unknown>>) : [];
+  return parts.some((p) => Boolean(p?.functionResponse));
+}
+
+function trimContentsLean(contents: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  if (contents.length <= 3) return contents;
+  const trimmed = contents.slice(-3);
+  if (trimmed[0]?.role === 'model') {
+    const firstParts = Array.isArray(trimmed[0].parts)
+      ? (trimmed[0].parts as Array<Record<string, unknown>>)
+      : [];
+    if (firstParts.some((p) => Boolean(p?.functionCall))) {
+      return contents.slice(-4);
+    }
+  }
+  return trimmed;
+}
+
+async function classifyIntentWithFlashLite(
+  latestUserText: string,
+  role: UserRole,
+  activeLang: AppLang
+): Promise<FastQueryPlan | null> {
+  if (!latestUserText || latestUserText.length > 260) return null;
+  const ai = getGeminiClient();
+  const prompt = `Classify this Indian kirana shop query (${LANGUAGE_META_BY_CODE[activeLang].englishName}, role=${role}).
+Query: "${latestUserText}"
+Return JSON with:
+- intent: "get_sales_summary" | "check_stock" | "get_inventory_overview" | "get_cashflow_briefing" | "combined_sales_stock" | "mutation_or_complex"
+- confidence: number 0..1
+- rangeUnit: "day" | "week" | "month"
+- rangeCount: integer 1..12 (e.g. "last 3 weeks" -> week, 3)
+- period: "today" | "this_week" | "this_month" | "custom"
+- skuQueries: array of short product names if checking specific item stock
+- locationQuery: branch name if specified ("Main Store", "Godown", "Branch 2") or ""
+- onlyLowStock: boolean
+Use "mutation_or_complex" for adding/deducting/transferring stock, logging udhaar payments, reminders, undo, or ambiguous requests.`;
+
+  try {
+    const res = await ai.models.generateContent({
+      model: 'gemini-3.5-flash-lite',
+      contents: [{ role: 'user', parts: [{ text: prompt }] }] as any,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        responseMimeType: 'application/json',
+        maxOutputTokens: 160,
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            intent: { type: Type.STRING },
+            confidence: { type: Type.NUMBER },
+            rangeUnit: { type: Type.STRING },
+            rangeCount: { type: Type.NUMBER },
+            period: { type: Type.STRING },
+            skuQueries: { type: Type.ARRAY, items: { type: Type.STRING } },
+            locationQuery: { type: Type.STRING },
+            onlyLowStock: { type: Type.BOOLEAN },
+          },
+          required: ['intent', 'confidence'],
+        },
+      },
+    });
+    const raw = (res.text || '').trim();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      intent?: string;
+      confidence?: number;
+      rangeUnit?: string;
+      rangeCount?: number;
+      period?: string;
+      skuQueries?: string[];
+      locationQuery?: string;
+      onlyLowStock?: boolean;
+    };
+    const conf = Number(parsed.confidence ?? 0);
+    if (!parsed.intent || parsed.intent === 'mutation_or_complex' || conf < 0.72) {
+      return null;
+    }
+
+    const steps: FastToolStep[] = [];
+    const safeUnit =
+      parsed.rangeUnit === 'day' || parsed.rangeUnit === 'month' ? parsed.rangeUnit : 'week';
+    const safeCount = Math.max(1, Math.min(12, Math.round(Number(parsed.rangeCount || 1))));
+    const safePeriod =
+      parsed.period === 'today' || parsed.period === 'this_month' || parsed.period === 'custom'
+        ? parsed.period
+        : safeCount > 1
+        ? 'custom'
+        : safeUnit === 'day'
+        ? 'today'
+        : safeUnit === 'month'
+        ? 'this_month'
+        : 'this_week';
+
+    if (
+      (parsed.intent === 'get_sales_summary' || parsed.intent === 'combined_sales_stock') &&
+      role === 'owner'
+    ) {
+      steps.push({
+        name: 'get_sales_summary',
+        args: {
+          period: safePeriod,
+          rangeUnit: safeUnit,
+          rangeCount: safeCount,
+          comparePrevious: true,
+        },
+      });
+    }
+    if (parsed.intent === 'get_cashflow_briefing' && role === 'owner') {
+      steps.push({
+        name: 'get_cashflow_briefing',
+        args: { payableHorizonHours: 48, maxItemsPerSection: 5 },
+      });
+    }
+    if (parsed.intent === 'check_stock' && Array.isArray(parsed.skuQueries) && parsed.skuQueries.length > 0) {
+      for (const q of parsed.skuQueries.slice(0, 4)) {
+        const cleanQ = String(q || '').trim();
+        if (cleanQ) {
+          steps.push({ name: 'check_stock_all_locations', args: { skuQuery: cleanQ } });
+        }
+      }
+    }
+    if (
+      parsed.intent === 'get_inventory_overview' ||
+      parsed.intent === 'combined_sales_stock' ||
+      (parsed.intent === 'check_stock' && steps.length === 0)
+    ) {
+      steps.push({
+        name: 'get_inventory_overview',
+        args: {
+          onlyLowStock: Boolean(parsed.onlyLowStock),
+          locationQuery: parsed.locationQuery ? String(parsed.locationQuery) : null,
+          limit: 12,
+        },
+      });
+    }
+
+    if (steps.length === 0) return null;
+    const category: FastQueryPlan['category'] =
+      parsed.intent === 'combined_sales_stock'
+        ? 'combined'
+        : parsed.intent === 'get_sales_summary'
+        ? 'sales'
+        : parsed.intent === 'get_cashflow_briefing'
+        ? 'cashflow'
+        : 'stock';
+
+    return {
+      tierUsed: 'tier1_flash_lite',
+      category,
+      steps,
+      rangeUnit: safeUnit === 'day' ? 'daily' : safeUnit === 'month' ? 'monthly' : 'weekly',
+      rangeCount: safeCount,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function phraseCompactReplyWithFlashLite({
+  preferredLanguage,
+  userQuery,
+  computedSummary,
+}: {
+  preferredLanguage?: AppLang;
+  userQuery: string;
+  computedSummary: Record<string, unknown>;
+}): Promise<string> {
+  const activeLang = normalizeAppLang(preferredLanguage);
+  const scriptDesc = SCRIPT_NAME_BY_LANG[activeLang];
+  const ai = getGeminiClient();
+  const prompt = `Format these pre-computed shop numbers into 1–2 short spoken sentences in ${scriptDesc}. Keep exact digits/₹ unchanged. Never invent numbers.
+Question: ${userQuery}
+Computed data: ${JSON.stringify(computedSummary)}`;
+
+  const res = await ai.models.generateContent({
+    model: 'gemini-3.5-flash-lite',
+    contents: [{ role: 'user', parts: [{ text: prompt }] }] as any,
+    config: {
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      maxOutputTokens: 140,
+    },
+  });
+  return (res.text || '').trim() || DONE_FALLBACK_BY_LANG[activeLang];
+}
+
 export async function runTextCommandTurn({
   role,
   preferredLanguage,
@@ -535,22 +767,57 @@ export async function runTextCommandTurn({
 }: TextCommandTurnInput) {
   const activeLang = normalizeAppLang(preferredLanguage);
   const latestUserText = extractLatestUserText(contents);
-  const abuseCheck = detectAbusiveLanguage(latestUserText, activeLang);
-  if (abuseCheck.blocked) {
-    return {
-      status: 'abusive_blocked' as const,
-      reply: abuseCheck.warningMessage,
-      abuseEvent: {
-        matchedCategory: abuseCheck.matchedCategory || 'abusive_language',
-        maskedSnippet: abuseCheck.maskedSnippet || '***',
-      },
-    };
+  const isToolContinuation = turnHasToolResponse(contents);
+
+  if (!isToolContinuation) {
+    const abuseCheck = detectAbusiveLanguage(latestUserText, activeLang);
+    if (abuseCheck.blocked) {
+      return {
+        status: 'abusive_blocked' as const,
+        reply: abuseCheck.warningMessage,
+        abuseEvent: {
+          matchedCategory: abuseCheck.matchedCategory || 'abusive_language',
+          maskedSnippet: abuseCheck.maskedSnippet || '***',
+        },
+      };
+    }
+
+    // Step 1 Tier 0: Zero-LLM deterministic routing (<5ms)
+    const tier0 = parseCounterIntentTier0(latestUserText, role, activeLang);
+    if (tier0.matched) {
+      if (tier0.rbacDenied && tier0.rbacMessage) {
+        return {
+          status: 'done' as const,
+          tierUsed: 'tier0_deterministic' as const,
+          reply: tier0.rbacMessage,
+        };
+      }
+      if (tier0.plan) {
+        return {
+          status: 'fast_plan' as const,
+          tierUsed: 'tier0_deterministic' as const,
+          plan: tier0.plan,
+        };
+      }
+    }
+
+    // Step 1 Tier 1: Lightweight intent + date-range parser (gemini-3.5-flash-lite MINIMAL)
+    const tier1Plan = await classifyIntentWithFlashLite(latestUserText, role, activeLang);
+    if (tier1Plan) {
+      return {
+        status: 'fast_plan' as const,
+        tierUsed: 'tier1_flash_lite' as const,
+        plan: tier1Plan,
+      };
+    }
   }
 
+  // Step 1/3 Tier 2: Full reasoning fallback (gemini-4-hydrogen LOW -> gemini-3.5-flash-lite MINIMAL) with lean trimmed history
   const ai = getGeminiClient();
   const sysInstr = buildStrictSystemInstruction(activeLang, 'quiet', role);
+  const leanContents = trimContentsLean(contents);
 
-  const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+  const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
   let response: any = null;
   let lastErr: unknown = null;
 
@@ -559,7 +826,7 @@ export async function runTextCommandTurn({
     try {
       response = await ai.models.generateContent({
         model,
-        contents: contents as any,
+        contents: leanContents as any,
         config: {
           systemInstruction: sysInstr,
           thinkingConfig: {
@@ -575,7 +842,7 @@ export async function runTextCommandTurn({
       const isTransientOrQuota = /503|504|429|UNAVAILABLE|DEADLINE_EXCEEDED|RESOURCE_EXHAUSTED|high demand/i.test(msg);
       if (isTransientOrQuota && i < modelsToTry.length - 1) {
         if (!/429|RESOURCE_EXHAUSTED/i.test(msg)) {
-          await new Promise((r) => setTimeout(r, 500));
+          await new Promise((r) => setTimeout(r, 400));
         }
         continue;
       }
@@ -588,7 +855,7 @@ export async function runTextCommandTurn({
   if (!response) {
     const msg = lastErr instanceof Error ? lastErr.message : String(lastErr);
     if (/503|504|429|UNAVAILABLE|DEADLINE_EXCEEDED|RESOURCE_EXHAUSTED|high demand/i.test(msg)) {
-      return await runLiveTextFallbackTurn(sysInstr, activeLang, contents);
+      return await runLiveTextFallbackTurn(sysInstr, activeLang, leanContents);
     }
     throw lastErr instanceof Error ? lastErr : new Error('Model generation failed');
   }
@@ -599,6 +866,7 @@ export async function runTextCommandTurn({
   if (calls.length > 0) {
     return {
       status: 'tool_calls' as const,
+      tierUsed: 'tier2_hydrogen' as const,
       modelContent: candidateContent,
       functionCalls: calls.map((c: any) => ({
         id: c.id || `${c.name}-${Date.now()}`,
@@ -610,8 +878,18 @@ export async function runTextCommandTurn({
 
   return {
     status: 'done' as const,
+    tierUsed: 'tier2_hydrogen' as const,
     reply: (response.text || '').trim() || DONE_FALLBACK_BY_LANG[activeLang],
   };
+}
+
+const TTS_MODELS = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
+
+function isRetryableTtsError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /429|500|503|504|404|RESOURCE_EXHAUSTED|UNAVAILABLE|DEADLINE_EXCEEDED|NOT_FOUND|high demand|quota/i.test(
+    msg
+  );
 }
 
 export async function synthesizeMunimSpeechWav(
@@ -626,38 +904,56 @@ export async function synthesizeMunimSpeechWav(
   const resolvedVoice = normalizeHumanVoiceName(voiceName);
   const ttsAi = getGeminiTtsClient();
 
-  const response = await ttsAi.models.generateContent({
-    model: 'gemini-3.8-flash-lite-tts',
-    contents: [
-      {
-        role: 'user',
-        parts: [
+  let lastErr: unknown = null;
+  for (let i = 0; i < TTS_MODELS.length; i++) {
+    const model = TTS_MODELS[i];
+    try {
+      const response = await ttsAi.models.generateContent({
+        model,
+        contents: [
           {
-            text: cleanText,
-            speechMetadata: {
-              style: `Warm, natural human Indian shopkeeper accountant speaking with friendly everyday cadence in ${langMeta.englishName}`,
-            },
+            role: 'user',
+            parts: [
+              {
+                text: cleanText,
+                speechMetadata: {
+                  style: `Warm, natural human Indian shopkeeper accountant speaking with friendly everyday cadence in ${langMeta.englishName}`,
+                },
+              },
+            ],
           },
         ],
-      },
-    ],
-    config: {
-      responseModalities: [Modality.AUDIO],
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: { voiceName: resolvedVoice },
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: resolvedVoice },
+            },
+          },
         },
-      },
-    },
-  });
+      });
 
-  const inlinePart = response.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
-  const base64Audio = inlinePart?.inlineData?.data;
-  if (!base64Audio) return null;
-  return {
-    audioBase64: base64Audio,
-    mimeType: inlinePart?.inlineData?.mimeType || 'audio/wav',
-  };
+      const inlinePart = response.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+      const base64Audio = inlinePart?.inlineData?.data;
+      if (base64Audio) {
+        return {
+          audioBase64: base64Audio,
+          mimeType: inlinePart?.inlineData?.mimeType || 'audio/wav',
+        };
+      }
+    } catch (err) {
+      lastErr = err;
+      console.warn(`TTS unary synthesis failed on ${model}:`, err);
+      if (!isRetryableTtsError(err) && i === TTS_MODELS.length - 1) {
+        throw err;
+      }
+    }
+  }
+
+  if (lastErr && !isRetryableTtsError(lastErr)) {
+    throw lastErr;
+  }
+  return null;
 }
 
 export async function* streamMunimSpeechPcm(
@@ -672,62 +968,63 @@ export async function* streamMunimSpeechPcm(
   const resolvedVoice = normalizeHumanVoiceName(voiceName);
   const ttsAi = getGeminiTtsClient();
 
-  let yieldedAny = false;
-  try {
-    const stream = await ttsAi.models.generateContentStream({
-      model: 'gemini-3.8-flash-lite-tts',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: cleanText,
-              speechMetadata: {
-                style: `Warm, natural human Indian shopkeeper accountant speaking with friendly everyday cadence in ${langMeta.englishName}`,
+  for (const model of TTS_MODELS) {
+    let yieldedAny = false;
+    try {
+      const stream = await ttsAi.models.generateContentStream({
+        model,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: cleanText,
+                speechMetadata: {
+                  style: `Warm, natural human Indian shopkeeper accountant speaking with friendly everyday cadence in ${langMeta.englishName}`,
+                },
               },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: resolvedVoice },
             },
-          ],
-        },
-      ],
-      config: {
-        responseModalities: [Modality.AUDIO],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: resolvedVoice },
           },
         },
-      },
-    });
+      });
 
-    let strippedFirstHeader = false;
-    for await (const chunk of stream) {
-      const parts = chunk.candidates?.[0]?.content?.parts ?? [];
-      for (const part of parts) {
-        const b64 = part.inlineData?.data;
-        if (!b64) continue;
-        let raw: Buffer = Buffer.from(b64, 'base64');
-        if (!strippedFirstHeader) {
-          raw = stripWavHeaderIfPresent(raw);
-          strippedFirstHeader = true;
-        }
-        if (raw.length > 0) {
-          yieldedAny = true;
-          yield raw;
+      let strippedFirstHeader = false;
+      for await (const chunk of stream) {
+        const parts = chunk.candidates?.[0]?.content?.parts ?? [];
+        for (const part of parts) {
+          const b64 = part.inlineData?.data;
+          if (!b64) continue;
+          let raw: Buffer = Buffer.from(b64, 'base64');
+          if (!strippedFirstHeader) {
+            raw = stripWavHeaderIfPresent(raw);
+            strippedFirstHeader = true;
+          }
+          if (raw.length > 0) {
+            yieldedAny = true;
+            yield raw;
+          }
         }
       }
+      if (yieldedAny) return;
+    } catch (err) {
+      console.warn(`TTS stream failed on ${model}, trying fallback:`, err);
     }
-  } catch (err) {
-    console.warn('TTS stream chunking fallback to single-shot TTS:', err);
   }
 
-  if (!yieldedAny) {
-    const wav = await synthesizeMunimSpeechWav(cleanText, activeLang, resolvedVoice);
-    if (!wav?.audioBase64) return;
-    const pcm = stripWavHeaderIfPresent(Buffer.from(wav.audioBase64, 'base64'));
-    const sliceSize = 8192;
-    for (let offset = 0; offset < pcm.length; offset += sliceSize) {
-      yield pcm.subarray(offset, offset + sliceSize);
-    }
+  const wav = await synthesizeMunimSpeechWav(cleanText, activeLang, resolvedVoice);
+  if (!wav?.audioBase64) return;
+  const pcm = stripWavHeaderIfPresent(Buffer.from(wav.audioBase64, 'base64'));
+  const sliceSize = 8192;
+  for (let offset = 0; offset < pcm.length; offset += sliceSize) {
+    yield pcm.subarray(offset, offset + sliceSize);
   }
 }
 

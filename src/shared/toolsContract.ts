@@ -87,15 +87,24 @@ export const WRITE_DEDUP_WINDOW_SECONDS = 60;
 export const UNDO_WINDOW_SECONDS = 300;
 export const SKU_DISAMBIGUATION_THRESHOLD = 0.9;
 
+export const EntityIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid entity ID format');
+
 export const ConfirmationEnvelopeSchema = z.object({
   confirmedByUser: z.boolean().default(false),
   confirmationPromptedAt: z.string().datetime().optional().nullable(),
-  confirmationId: z.string().uuid().optional().nullable(),
+  confirmationId: EntityIdSchema.optional().nullable(),
 });
 
 export const GetSalesSummaryInputSchema = z.object({
   requestId: z.string().uuid().optional(),
   period: z.enum(['today', 'this_week', 'this_month', 'custom']).default('this_week'),
+  rangeUnit: z.enum(['day', 'week', 'month']).optional(),
+  rangeCount: z.number().int().min(1).max(12).optional(),
   comparePrevious: z.boolean().default(true),
   startDate: z.string().optional().nullable(),
   endDate: z.string().optional().nullable(),
@@ -108,14 +117,26 @@ export const ResolveSkuInputSchema = z.object({
   limit: z.number().int().min(1).max(10).default(5),
 });
 
-export const CheckStockAllLocationsInputSchema = z.object({
+export const CheckStockAllLocationsInputSchema = z
+  .object({
+    requestId: z.string().uuid().optional(),
+    skuId: z.string().trim().min(1).max(150).optional().nullable(),
+    skuQuery: z.string().trim().min(1).max(150).optional().nullable(),
+  })
+  .refine((v) => Boolean(v.skuId || v.skuQuery), {
+    message: 'Either skuId or skuQuery is required.',
+  });
+
+export const GetInventoryOverviewInputSchema = z.object({
   requestId: z.string().uuid().optional(),
-  skuId: z.string().uuid(),
+  locationQuery: z.string().trim().max(120).optional().nullable(),
+  onlyLowStock: z.boolean().default(false),
+  limit: z.number().int().min(1).max(50).default(20),
 });
 
 export const UpdateStockInputSchema = z.object({
   requestId: z.string().uuid().optional(),
-  skuId: z.string().uuid(),
+  skuId: EntityIdSchema,
   locationId: z.string().min(1).max(120),
   deltaQty: z.number().positive(),
   unit: z.string().min(1),
@@ -127,7 +148,7 @@ export const UpdateStockInputSchema = z.object({
 export const TransferStockInputSchema = z
   .object({
     requestId: z.string().uuid().optional(),
-    skuId: z.string().uuid(),
+    skuId: EntityIdSchema,
     sourceLocationId: z.string().min(1).max(120),
     destinationLocationId: z.string().min(1).max(120),
     qty: z.number().positive(),
@@ -157,7 +178,7 @@ export const SplitPaymentLineSchema = z.object({
 export const LogUdhaarTransactionInputSchema = z
   .object({
     requestId: z.string().uuid().optional(),
-    partyId: z.string().uuid().optional().nullable(),
+    partyId: EntityIdSchema.optional().nullable(),
     partyQuery: z.string().optional().nullable(),
     entryType: z.enum(['payment_received', 'new_credit_given', 'payable_paid']),
     lines: z.array(SplitPaymentLineSchema).min(1).max(5),
@@ -171,7 +192,7 @@ export const LogUdhaarTransactionInputSchema = z
 export const ScheduleReminderInputSchema = z
   .object({
     requestId: z.string().uuid().optional(),
-    partyId: z.string().uuid().optional().nullable(),
+    partyId: EntityIdSchema.optional().nullable(),
     partyQuery: z.string().optional().nullable(),
     channel: z.literal('whatsapp').default('whatsapp'),
     scheduledFor: z.string().datetime().optional().nullable(),
@@ -184,7 +205,7 @@ export const ScheduleReminderInputSchema = z
 
 export const UndoLastActionInputSchema = z.object({
   requestId: z.string().uuid().optional(),
-  targetTxId: z.string().uuid().optional().nullable(),
+  targetTxId: EntityIdSchema.optional().nullable(),
 });
 
 export interface ToolSpec {
@@ -220,6 +241,14 @@ export const TOOL_REGISTRY = {
     allowedRoles: ['owner', 'staff'],
     requiresConfirmation: false,
     inputSchema: CheckStockAllLocationsInputSchema,
+  },
+  get_inventory_overview: {
+    name: 'get_inventory_overview',
+    executionMode: 'NON_BLOCKING',
+    schedulingPolicy: 'WHEN_IDLE',
+    allowedRoles: ['owner', 'staff'],
+    requiresConfirmation: false,
+    inputSchema: GetInventoryOverviewInputSchema,
   },
   update_stock: {
     name: 'update_stock',
@@ -331,6 +360,18 @@ export interface PartyDTO {
   isOverdue?: boolean;
 }
 
+export interface SalesPeriodBucketDTO {
+  periodKey: string;
+  label: string;
+  startDate: string;
+  endDate: string;
+  totalSalesInr: number;
+  cashInr: number;
+  upiInr: number;
+  creditInr: number;
+  transactionCount: number;
+}
+
 export interface SalesSummaryDTO {
   periodLabel: string;
   startDate: string;
@@ -353,6 +394,8 @@ export interface SalesSummaryDTO {
     unitLabel: string;
     revenueInr: number;
   }>;
+  periods?: SalesPeriodBucketDTO[];
+  collapsedSummaryText?: string;
 }
 
 export interface CashflowBriefingDTO {

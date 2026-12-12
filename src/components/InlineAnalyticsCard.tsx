@@ -2,7 +2,11 @@ import React from 'react';
 import { ArrowRight, BarChart3, IndianRupee, PackageCheck } from 'lucide-react';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts';
 import { UI_COPY, type AppLang } from '../lib/i18n';
-import type { AnalyticsReportDTO, CashflowBriefingDTO } from '../shared/toolsContract';
+import type {
+  AnalyticsReportDTO,
+  CashflowBriefingDTO,
+  SalesPeriodBucketDTO,
+} from '../shared/toolsContract';
 
 export type InlineAnalyticsKind = 'sales' | 'cashflow' | 'stock';
 
@@ -10,6 +14,8 @@ export interface InlineAnalyticsPayload {
   kind: InlineAnalyticsKind;
   analytics: AnalyticsReportDTO;
   cashflow?: CashflowBriefingDTO | null;
+  periodBuckets?: SalesPeriodBucketDTO[];
+  collapsedSummaryText?: string;
 }
 
 interface InlineAnalyticsCardProps {
@@ -25,11 +31,20 @@ export const InlineAnalyticsCard: React.FC<InlineAnalyticsCardProps> = ({
 }) => {
   const copy = UI_COPY[lang].counter;
   const weekLabels = UI_COPY[lang].analytics.weekLabels;
-  const { kind, analytics, cashflow } = payload;
-  const localizedWeeklyTrend = analytics.weeklyTrend.map((pt, idx) => ({
-    ...pt,
-    weekLabel: weekLabels[idx] || pt.weekLabel,
-  }));
+  const { kind, analytics, cashflow, periodBuckets, collapsedSummaryText } = payload;
+  const hasMultiPeriods = Array.isArray(periodBuckets) && periodBuckets.length > 1;
+  const chartData = hasMultiPeriods
+    ? periodBuckets
+        .slice()
+        .reverse()
+        .map((b) => ({
+          weekLabel: b.label,
+          totalSalesInr: b.totalSalesInr,
+        }))
+    : analytics.weeklyTrend.map((pt, idx) => ({
+        ...pt,
+        weekLabel: weekLabels[idx] || pt.weekLabel,
+      }));
 
   return (
     <div className="mt-2.5 rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] p-3">
@@ -42,9 +57,39 @@ export const InlineAnalyticsCard: React.FC<InlineAnalyticsCardProps> = ({
             </span>
           </div>
 
+          {hasMultiPeriods && (
+            <div className="mt-2 space-y-1.5">
+              {collapsedSummaryText && (
+                <p className="rounded-lg border border-orange-200 bg-orange-50/75 px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 tabular-nums">
+                  {collapsedSummaryText}
+                </p>
+              )}
+              <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                {periodBuckets.map((b) => {
+                  const isZero = b.totalSalesInr <= 0 && b.transactionCount === 0;
+                  return (
+                    <div
+                      key={b.periodKey}
+                      className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-[11px] tabular-nums ${
+                        isZero
+                          ? 'border-slate-200 bg-slate-50/70 text-slate-400'
+                          : 'border-[#E5E7EB] bg-white text-slate-800'
+                      }`}
+                    >
+                      <span className="font-semibold">{b.label}</span>
+                      <span className="font-mono font-bold">
+                        {isZero ? '—' : `₹${Math.round(b.totalSalesInr).toLocaleString('en-IN')}`}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="mt-2 h-[108px] w-full min-w-0">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={localizedWeeklyTrend} margin={{ top: 6, right: 4, left: 4, bottom: 0 }}>
+              <BarChart data={chartData} margin={{ top: 6, right: 4, left: 4, bottom: 0 }}>
                 <XAxis
                   dataKey="weekLabel"
                   tick={{ fontSize: 10, fill: '#64748B' }}

@@ -681,33 +681,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </section>
           )}
 
-          {/* Operator Admin Panel Link (PIN Protected, hidden in Jury Mode) */}
-          {!isJuryMode && (
-            <section className="rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] p-4">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-slate-900">{sCopy.adminTitle}</h3>
-                  <p className="mt-0.5 text-xs text-slate-600">{sCopy.adminDesc}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    if (isSuperUser && onOpenAdminDirect) {
-                      onOpenAdminDirect();
-                    } else {
-                      onOpenAdminPin();
-                    }
-                  }}
-                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3.5 text-xs font-semibold text-slate-800 transition-transform active:scale-[0.98] hover:border-[#F97316] hover:text-[#F97316]"
-                >
-                  <ShieldEllipsis className="h-4 w-4 text-[#F97316]" />
-                  <span>{sCopy.adminBtn}</span>
-                </button>
-              </div>
-            </section>
-          )}
-
           {/* Legal Terms & Proprietary IP Protection */}
           <section className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E7EB] bg-white px-4 py-3">
             <div className="min-w-0">

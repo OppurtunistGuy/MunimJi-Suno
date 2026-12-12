@@ -133,6 +133,12 @@ import {
 } from './lib/timeSavedTracker';
 import { WakeWordEngine } from './lib/wakeWordEngine';
 import {
+  formatFastQueryResponse,
+  INSTANT_ACK_BY_LANG,
+  parseCounterIntentTier0,
+  type FastQueryPlan,
+} from './shared/fastQueryRouter';
+import {
   ERROR_CODES,
   isSuperUserEmail,
   type AbuseAuditEventDTO,
@@ -142,6 +148,7 @@ import {
   type IvrGuardrailStatus,
   type IvrLogDTO,
   type PendingConfirmationDTO,
+  type SalesPeriodBucketDTO,
   type ShopBootstrapDTO,
   type ShopInviteDTO,
   type ToolName,
@@ -167,7 +174,7 @@ function inferAnalyticsKindFromTool(
   if (toolName === 'get_cashflow_briefing') {
     return current === 'sales' ? 'sales' : 'cashflow';
   }
-  if (toolName === 'check_stock_all_locations') {
+  if (toolName === 'check_stock_all_locations' || toolName === 'get_inventory_overview') {
     return current || 'stock';
   }
   return current;
@@ -350,6 +357,10 @@ export default function App() {
   serverKeysRef.current = serverKeys;
   const pendingTimersRef = useRef<Map<string, () => number>>(new Map());
   const liveToolTimerRef = useRef<(() => number) | null>(null);
+  const openAdminAfterAuthRef = useRef<boolean>(
+    typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('mode') === 'admin'
+  );
   const handleSendTextCommandRef = useRef<((text: string) => Promise<void>) | null>(null);
   const speakMunimTextRef = useRef<
     ((text: string, opts?: { force?: boolean; voiceNameOverride?: HumanVoiceName }) => Promise<void>) | null
@@ -1060,6 +1071,9 @@ export default function App() {
         setLanguagePickerOpen(false);
         setLanguagePickerFirstLaunch(false);
         setAdminInvites([]);
+      } else if (nextUser && openAdminAfterAuthRef.current && !juryModeRef.current) {
+        openAdminAfterAuthRef.current = false;
+        setAdminPinModalOpen(true);
       }
     });
     return () => unsub();
@@ -1928,9 +1942,15 @@ export default function App() {
         ? stopOrWake.trailingCommand.trim()
         : trimmed;
 
-    // Instant barge-in cancellation for rapid back-to-back questions
+    // Instant barge-in cancellation for rapid back-to-back questions + immediate multilingual ack
     interruptOngoingTurn();
-    ensureAudioController().unlockOutputSynchronously();
+    const audioCtrl = ensureAudioController();
+    audioCtrl.unlockOutputSynchronously();
+    if (voiceReplyEnabledRef.current) {
+      audioCtrl.playCueChime('wake');
+      audioCtrl.playInstantAck(INSTANT_ACK_BY_LANG[langRef.current], langRef.current);
+    }
+
     const mySeq = ++commandSeqRef.current;
     const abortCtrl = new AbortController();
     commandAbortRef.current = abortCtrl;
@@ -1938,7 +1958,92 @@ export default function App() {
     const stopTimer = startActionTimer();
     appendTranscript('user', cleanCommandText);
 
+    const runStepTool = async (
+      toolName: string,
+      toolArgs: Record<string, unknown>,
+      currRole: UserRole,
+      currShopId: string,
+      queuedEvents: Array<{ type: string; payload: unknown }>
+    ): Promise<Record<string, unknown>> => {
+      if (juryModeRef.current && !user) {
+        return executeJuryGeminiToolCall(
+          toolName,
+          toolArgs,
+          langRef.current,
+          (ev) => queuedEvents.push(ev)
+        );
+      }
+      return executeGeminiToolCallOnClient(
+        {
+          shopId: currShopId,
+          uid: user!.uid,
+          role: currRole,
+          lang: langRef.current,
+          source: 'voice',
+        },
+        toolName,
+        toolArgs,
+        (ev) => queuedEvents.push(ev)
+      );
+    };
+
     try {
+      const currBefore = bootstrapRef.current;
+      const currRoleInit: UserRole = currBefore?.user.activeRole || 'owner';
+      const currShopIdInit = currBefore?.shop.id || 'shop_gupta';
+
+      // Step 1 Tier 0: Zero-LLM deterministic intent + date-range parser (<5ms)
+      const tier0 = parseCounterIntentTier0(cleanCommandText, currRoleInit, langRef.current);
+      if (tier0.matched) {
+        if (tier0.rbacDenied && tier0.rbacMessage) {
+          audioCtrl.cancelInstantAck();
+          appendTranscript('assistant', tier0.rbacMessage);
+          void speakMunimText(tier0.rbacMessage);
+          return;
+        }
+        if (tier0.plan) {
+          const queuedEvents: Array<{ type: string; payload: unknown }> = [];
+          const stepResults = await Promise.all(
+            tier0.plan.steps.map(async (s) => ({
+              name: s.name,
+              args: s.args,
+              out: await runStepTool(s.name, s.args, currRoleInit, currShopIdInit, queuedEvents),
+            }))
+          );
+          if (mySeq !== commandSeqRef.current || abortCtrl.signal.aborted) return;
+          if (queuedEvents.length > 0) {
+            await applyServerEvents(queuedEvents);
+            if (mySeq !== commandSeqRef.current) return;
+          }
+          const formatted = formatFastQueryResponse(
+            stepResults,
+            langRef.current,
+            tier0.plan.rangeUnit || 'weekly'
+          );
+          const cardSource =
+            juryModeRef.current && !user ? getJuryBootstrap(langRef.current) : bootstrapRef.current;
+          const analyticsCard: InlineAnalyticsPayload | undefined =
+            formatted.analyticsKind && cardSource?.analyticsReport
+              ? {
+                  kind: formatted.analyticsKind,
+                  analytics: cardSource.analyticsReport,
+                  cashflow: cardSource.cashflowBriefing,
+                  periodBuckets: formatted.periodBuckets,
+                  collapsedSummaryText: formatted.collapsedSummaryText,
+                }
+              : undefined;
+          const ev = trackTimedWorkflow('stock_lookup', stopTimer(), cleanCommandText, 'text');
+          showToast(
+            OWNER_UX_COPY[langRef.current].savedFasterToast(ev.savedSec),
+            analyticsCard ? 'success' : 'info'
+          );
+          audioCtrl.cancelInstantAck();
+          appendTranscript('assistant', formatted.reply, undefined, analyticsCard);
+          void speakMunimText(formatted.reply);
+          return;
+        }
+      }
+
       if (juryModeRef.current && !serverKeysRef.current.geminiConfigured) {
         const res = await runJuryFreeTextCommand(cleanCommandText, langRef.current);
         if (mySeq !== commandSeqRef.current) return;
@@ -1950,8 +2055,11 @@ export default function App() {
               kind: res.analyticsKind,
               analytics: updated.analyticsReport,
               cashflow: updated.cashflowBriefing,
+              periodBuckets: res.periodBuckets,
+              collapsedSummaryText: res.collapsedSummaryText,
             }
           : undefined;
+        audioCtrl.cancelInstantAck();
         if (res.stagedConfirmation) {
           pendingTimersRef.current.set(res.stagedConfirmation.id, stopTimer);
           setDuplicateWarning(null);
@@ -1970,6 +2078,7 @@ export default function App() {
       }
 
       if (!serverKeysRef.current.geminiConfigured) {
+        audioCtrl.cancelInstantAck();
         const msg =
           'GEMINI_API_KEY key not set. Add GEMINI_API_KEY to enable live AI.';
         appendTranscript('system', msg);
@@ -1979,7 +2088,7 @@ export default function App() {
 
       const history = transcripts
         .filter((t) => t.role === 'user' || t.role === 'assistant')
-        .slice(-6)
+        .slice(-4)
         .map((t) => ({
           role: t.role === 'user' ? ('user' as const) : ('model' as const),
           parts: [{ text: t.text }],
@@ -1993,6 +2102,9 @@ export default function App() {
       let finalReply = '';
       let lastStagedReadback = '';
       let inlineKind: InlineAnalyticsKind | null = null;
+      let inlinePeriodBuckets: SalesPeriodBucketDTO[] | undefined;
+      let inlineCollapsedSummary: string | undefined;
+
       for (let step = 0; step < 6; step++) {
         if (mySeq !== commandSeqRef.current || abortCtrl.signal.aborted) return;
         const curr = bootstrapRef.current;
@@ -2035,6 +2147,36 @@ export default function App() {
           break;
         }
 
+        if (res.status === 'fast_plan' && res.plan?.steps) {
+          const fastPlan = res.plan as FastQueryPlan;
+          const queuedEvents: Array<{ type: string; payload: unknown }> = [];
+          const stepResults = await Promise.all(
+            fastPlan.steps.map(async (s) => {
+              inlineKind = inferAnalyticsKindFromTool(s.name, inlineKind);
+              return {
+                name: s.name,
+                args: s.args,
+                out: await runStepTool(s.name, s.args, currRole, currShopId, queuedEvents),
+              };
+            })
+          );
+          if (mySeq !== commandSeqRef.current || abortCtrl.signal.aborted) return;
+          if (queuedEvents.length > 0) {
+            await applyServerEvents(queuedEvents);
+            if (mySeq !== commandSeqRef.current) return;
+          }
+          const formatted = formatFastQueryResponse(
+            stepResults,
+            langRef.current,
+            fastPlan.rangeUnit || 'weekly'
+          );
+          inlineKind = formatted.analyticsKind || inlineKind;
+          inlinePeriodBuckets = formatted.periodBuckets;
+          inlineCollapsedSummary = formatted.collapsedSummaryText;
+          finalReply = formatted.reply;
+          break;
+        }
+
         const calls = Array.isArray(res.functionCalls)
           ? (res.functionCalls as Array<{ id: string; name: string; args: Record<string, unknown> }>)
           : [];
@@ -2053,39 +2195,37 @@ export default function App() {
         }
 
         const queuedEvents: Array<{ type: string; payload: unknown }> = [];
-        const responseParts: Array<Record<string, unknown>> = [];
-
-        for (const call of calls) {
-          inlineKind = inferAnalyticsKindFromTool(call.name, inlineKind);
-          const toolOut =
-            juryModeRef.current && !user
-              ? await executeJuryGeminiToolCall(
-                  call.name,
-                  call.args || {},
-                  langRef.current,
-                  (ev) => queuedEvents.push(ev)
-                )
-              : await executeGeminiToolCallOnClient(
-                  {
-                    shopId: currShopId,
-                    uid: user!.uid,
-                    role: currRole,
-                    lang: langRef.current,
-                    source: 'voice',
-                  },
-                  call.name,
-                  call.args || {},
-                  (ev) => queuedEvents.push(ev)
-                );
-          if (mySeq !== commandSeqRef.current) return;
-          responseParts.push({
-            functionResponse: {
-              id: call.id,
-              name: call.name,
-              response: toolOut,
-            },
-          });
-        }
+        const responseParts = await Promise.all(
+          calls.map(async (call) => {
+            inlineKind = inferAnalyticsKindFromTool(call.name, inlineKind);
+            const toolOut = await runStepTool(
+              call.name,
+              call.args || {},
+              currRole,
+              currShopId,
+              queuedEvents
+            );
+            const resultObj =
+              toolOut.result && typeof toolOut.result === 'object'
+                ? (toolOut.result as Record<string, unknown>)
+                : null;
+            if (call.name === 'get_sales_summary' && resultObj && Array.isArray(resultObj.periods)) {
+              inlinePeriodBuckets = resultObj.periods as SalesPeriodBucketDTO[];
+              inlineCollapsedSummary =
+                typeof resultObj.collapsedSummaryText === 'string'
+                  ? resultObj.collapsedSummaryText
+                  : undefined;
+            }
+            return {
+              functionResponse: {
+                id: call.id,
+                name: call.name,
+                response: toolOut,
+              },
+            };
+          })
+        );
+        if (mySeq !== commandSeqRef.current || abortCtrl.signal.aborted) return;
 
         if (queuedEvents.length > 0) {
           for (const ev of queuedEvents) {
@@ -2103,15 +2243,19 @@ export default function App() {
       }
 
       if (mySeq !== commandSeqRef.current || abortCtrl.signal.aborted) return;
+      audioCtrl.cancelInstantAck();
 
       if (finalReply) {
-        const currAfter = bootstrapRef.current;
+        const currAfter =
+          juryModeRef.current && !user ? getJuryBootstrap(langRef.current) : bootstrapRef.current;
         const analyticsCard: InlineAnalyticsPayload | undefined =
           inlineKind && currAfter?.analyticsReport
             ? {
                 kind: inlineKind,
                 analytics: currAfter.analyticsReport,
                 cashflow: currAfter.cashflowBriefing,
+                periodBuckets: inlinePeriodBuckets,
+                collapsedSummaryText: inlineCollapsedSummary,
               }
             : undefined;
         if (!pendingConfirmation && !analyticsCard) {
@@ -2133,6 +2277,7 @@ export default function App() {
       ) {
         return;
       }
+      audioCtrl.cancelInstantAck();
       if (juryModeRef.current && !user) {
         try {
           const fallback = await runJuryFreeTextCommand(cleanCommandText, langRef.current);
@@ -2144,6 +2289,8 @@ export default function App() {
                 kind: fallback.analyticsKind,
                 analytics: updated.analyticsReport,
                 cashflow: updated.cashflowBriefing,
+                periodBuckets: fallback.periodBuckets,
+                collapsedSummaryText: fallback.collapsedSummaryText,
               }
             : undefined;
           if (fallback.stagedConfirmation) {
@@ -2766,10 +2913,25 @@ export default function App() {
       const { googleAccessToken } = await signInWithGoogle();
       setHasDriveToken(Boolean(googleAccessToken));
     } catch (err) {
+      openAdminAfterAuthRef.current = false;
       showToast(err instanceof Error ? err.message : 'Google Sign-In failed', 'error');
     } finally {
       setSigningIn(false);
     }
+  };
+
+  const handleAdminEntryLogin = async () => {
+    if (!termsAcceptedAt) {
+      setTermsErrorHint(true);
+      showToast('Please accept the Terms of Use & Proprietary IP Policy to continue.', 'error');
+      return;
+    }
+    if (!isFirebaseConfigured) {
+      showToast('Admin key login requires Firebase configuration.', 'error');
+      return;
+    }
+    openAdminAfterAuthRef.current = true;
+    await handleGoogleSignIn();
   };
 
   const handleRefreshGoogleToken = async () => {
@@ -2990,11 +3152,22 @@ export default function App() {
                 </svg>
                 <span>
                   {!isFirebaseConfigured
-                    ? 'Google Sign-In (Firebase key not set)'
+                    ? 'Store Owner Login (Firebase key not set)'
                     : signingIn
                     ? copy.app.signingIn
                     : copy.app.signInGoogle}
                 </span>
+              </button>
+
+              {/* Separate Key-Based Admin Login Link */}
+              <button
+                type="button"
+                disabled={signingIn || !isFirebaseConfigured}
+                onClick={handleAdminEntryLogin}
+                className="mt-2.5 flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-[#FAF9F6] px-4 text-xs font-bold text-slate-700 transition-colors hover:border-[#0F172A] hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <ShieldEllipsis className="h-4 w-4 text-[#F97316]" />
+                <span>Admin Console (Key-Based Login)</span>
               </button>
 
               {/* Binding IP & Terms Consent Gate */}

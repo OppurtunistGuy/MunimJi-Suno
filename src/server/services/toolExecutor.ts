@@ -31,6 +31,10 @@ import {
   type VoiceLogRowDTO,
 } from '../../shared/toolsContract.ts';
 import {
+  resolveBranchPure,
+  resolveSkuCandidates,
+} from '../../shared/counterResilience.ts';
+import {
   GuardrailError,
   checkRecentDuplicateWrite,
   computeWriteIdempotencyKey,
@@ -177,13 +181,70 @@ export async function resolveSkuTool(
   };
 }
 
-export async function checkStockAllLocationsTool(ctx: ExecutionContext, args: { skuId: string }) {
+export async function checkStockAllLocationsTool(
+  ctx: ExecutionContext,
+  args: { skuId?: string | null; skuQuery?: string | null }
+) {
   enforceRbac(ctx.role, 'check_stock_all_locations');
-  const [sku] = await db
-    .select()
-    .from(skus)
-    .where(and(eq(skus.shopId, ctx.shopId), eq(skus.id, args.skuId)))
-    .limit(1);
+  const rawId = typeof args.skuId === 'string' ? args.skuId.trim() : '';
+  const rawQuery = typeof args.skuQuery === 'string' ? args.skuQuery.trim() : '';
+
+  let sku = rawId
+    ? (
+        await db
+          .select()
+          .from(skus)
+          .where(and(eq(skus.shopId, ctx.shopId), eq(skus.id, rawId)))
+          .limit(1)
+      )[0]
+    : undefined;
+
+  if (!sku) {
+    const queryText = rawQuery || rawId;
+    if (!queryText) {
+      throw new GuardrailError({
+        code: ERROR_CODES.UNKNOWN_ENTITY_ID,
+        message: 'Missing skuId or skuQuery',
+        voiceHintHinglish: 'Yeh item catalog mein nahi mila.',
+      });
+    }
+    const allSkus = await db.select().from(skus).where(eq(skus.shopId, ctx.shopId));
+    const resolution = resolveSkuCandidates(
+      allSkus.map((s) => ({
+        id: s.id,
+        canonicalName: s.canonicalName,
+        aliases: s.aliases || [],
+        baseUnit: s.baseUnit,
+        unitMultipliers: s.unitMultipliers || {},
+      })),
+      queryText,
+      null,
+      5
+    );
+    const chosen =
+      resolution.selectedSku ||
+      (resolution.candidates.length > 0 &&
+      resolution.candidates[0].confidence >= 0.45 &&
+      (resolution.candidates.length === 1 ||
+        resolution.candidates[0].confidence - resolution.candidates[1].confidence >= 0.25)
+        ? resolution.candidates[0]
+        : null);
+    if (!chosen) {
+      if (resolution.candidates.length > 0 && resolution.candidates[0].confidence >= 0.45) {
+        return {
+          requiresDisambiguation: true,
+          query: queryText,
+          candidates: resolution.candidates.slice(0, 3),
+        };
+      }
+      throw new GuardrailError({
+        code: ERROR_CODES.UNKNOWN_ENTITY_ID,
+        message: `Unknown sku=${queryText}`,
+        voiceHintHinglish: 'Yeh item catalog mein nahi mila.',
+      });
+    }
+    sku = allSkus.find((s) => s.id === chosen.skuId);
+  }
 
   if (!sku) {
     throw new GuardrailError({
@@ -227,6 +288,104 @@ export async function checkStockAllLocationsTool(ctx: ExecutionContext, args: { 
     totalBaseQty,
     baseUnit: sku.baseUnit,
     locations: locationItems,
+  };
+}
+
+export async function getInventoryOverviewTool(
+  ctx: ExecutionContext,
+  args: { locationQuery?: string | null; onlyLowStock?: boolean; limit?: number }
+) {
+  enforceRbac(ctx.role, 'get_inventory_overview');
+  const [shopLocs, allSkus, allBalances] = await Promise.all([
+    db.select().from(locations).where(eq(locations.shopId, ctx.shopId)),
+    db.select().from(skus).where(eq(skus.shopId, ctx.shopId)),
+    db.select().from(stockBalances).where(eq(stockBalances.shopId, ctx.shopId)),
+  ]);
+
+  const sortedLocs = [...shopLocs].sort(
+    (a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name)
+  );
+  const matchedLoc = args.locationQuery?.trim()
+    ? resolveBranchPure(
+        sortedLocs.map((l) => ({ id: l.id, name: l.name, isDefault: Boolean(l.isDefault) })),
+        args.locationQuery
+      )
+    : null;
+  const targetLocs = matchedLoc ? sortedLocs.filter((l) => l.id === matchedLoc.id) : sortedLocs;
+
+  const balLookup = new Map<string, number>();
+  for (const b of allBalances) {
+    balLookup.set(`${b.skuId}::${b.locationId}`, Number(b.baseQty));
+  }
+
+  let inStockCells = 0;
+  let lowCells = 0;
+  let criticalCells = 0;
+
+  const rows = allSkus.map((sku) => {
+    const threshold = Number(sku.lowStockThreshold ?? 10);
+    let filteredTotalQty = 0;
+    let overallTotalQty = 0;
+    let worstStatus: 'in_stock' | 'low' | 'critical' = 'in_stock';
+
+    for (const loc of sortedLocs) {
+      overallTotalQty += balLookup.get(`${sku.id}::${loc.id}`) ?? 0;
+    }
+
+    const locItems = targetLocs.map((loc) => {
+      const qty = balLookup.get(`${sku.id}::${loc.id}`) ?? 0;
+      filteredTotalQty += qty;
+      const status = computeStockStatus(qty, threshold);
+      if (status === 'critical') criticalCells += 1;
+      else if (status === 'low') lowCells += 1;
+      else inStockCells += 1;
+      if (status === 'critical') worstStatus = 'critical';
+      else if (status === 'low' && worstStatus === 'in_stock') worstStatus = 'low';
+      return {
+        locationId: loc.id,
+        locationName: loc.name,
+        baseQty: qty,
+        status,
+      };
+    });
+
+    return {
+      skuId: sku.id,
+      canonicalName: sku.canonicalName,
+      baseUnit: sku.baseUnit,
+      lowStockThreshold: threshold,
+      totalBaseQty: filteredTotalQty,
+      overallTotalBaseQty: overallTotalQty,
+      overallStatus: worstStatus,
+      hasLowStockAlert: locItems.some((l) => l.status !== 'in_stock'),
+      locations: locItems,
+    };
+  });
+
+  const filteredRows = args.onlyLowStock
+    ? rows
+        .filter((r) => r.hasLowStockAlert)
+        .sort(
+          (a, b) =>
+            a.totalBaseQty / Math.max(1, a.lowStockThreshold) -
+            b.totalBaseQty / Math.max(1, b.lowStockThreshold)
+        )
+    : rows;
+
+  const maxItems = Math.max(1, Math.min(50, Number(args.limit ?? 20)));
+  return {
+    totalSkusCount: allSkus.length,
+    matchedCount: filteredRows.length,
+    onlyLowStock: Boolean(args.onlyLowStock),
+    filteredLocation: matchedLoc
+      ? { locationId: matchedLoc.id, locationName: matchedLoc.name }
+      : null,
+    summaryCounts: {
+      inStock: inStockCells,
+      low: lowCells,
+      critical: criticalCells,
+    },
+    items: filteredRows.slice(0, maxItems),
   };
 }
 
@@ -1138,6 +1297,8 @@ export async function dispatchTool(ctx: ExecutionContext, toolName: string, rawA
       return resolveSkuTool(ctx, data);
     case 'check_stock_all_locations':
       return checkStockAllLocationsTool(ctx, data);
+    case 'get_inventory_overview':
+      return getInventoryOverviewTool(ctx, data);
     case 'update_stock':
       return updateStockTool(ctx, data);
     case 'transfer_stock':

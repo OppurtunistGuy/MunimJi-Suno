@@ -408,6 +408,39 @@
         "createdAtMs",
         "createdAt"
       ]
+    },
+    "SalesRollup": {
+      "title": "SalesRollup",
+      "description": "Pre-aggregated incremental daily, weekly, and monthly sales rollup scoped by shop_id for sub-second lookups.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "periodType": { "type": "string", "enum": ["daily", "weekly", "monthly"] },
+        "periodKey": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "startMs": { "type": "number" },
+        "endMs": { "type": "number" },
+        "totalSalesInr": { "type": "number" },
+        "cashInr": { "type": "number" },
+        "upiInr": { "type": "number" },
+        "creditInr": { "type": "number" },
+        "transactionCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "shop_id",
+        "periodType",
+        "periodKey",
+        "startMs",
+        "endMs",
+        "totalSalesInr",
+        "cashInr",
+        "upiInr",
+        "creditInr",
+        "transactionCount",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -442,6 +475,10 @@
     "/shops/{accountUid}/stores/{shopId}/sales_ledger/{saleId}": {
       "schema": { "$ref": "#/entities/SalesLedgerEntry" },
       "description": "Deterministic sales ledger rows scoped by shop_id."
+    },
+    "/shops/{accountUid}/stores/{shopId}/sales_rollups/{rollupId}": {
+      "schema": { "$ref": "#/entities/SalesRollup" },
+      "description": "Pre-aggregated daily/weekly/monthly sales totals scoped by shop_id."
     },
     "/shops/{accountUid}/stores/{shopId}/cashflow_ledger/{entryId}": {
       "schema": { "$ref": "#/entities/CashflowLedgerEntry" },
