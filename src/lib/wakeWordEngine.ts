@@ -31,6 +31,7 @@ interface BrowserSpeechRecognitionInstance {
   maxAlternatives: number;
   onresult: ((ev: BrowserSpeechRecognitionEvent) => void) | null;
   onerror: ((ev: { error?: string }) => void) | null;
+  onstart: (() => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
@@ -69,6 +70,10 @@ export interface WakeEngineOptions {
   onAbuseDetected?: (res: AbuseCheckResult) => void;
   onDirectTranscript?: (text: string) => void;
   onPermissionDenied?: (message: string) => void;
+  /** Called when the browser speech engine is really listening. */
+  onListening?: () => void;
+  /** Called for speech errors other than permission. fatal=true means the engine gave up. */
+  onSpeechError?: (code: string, fatal: boolean) => void;
 }
 
 export class WakeWordEngine {
@@ -79,6 +84,7 @@ export class WakeWordEngine {
   private lastTriggeredAt = 0;
   private stopResolvers: Array<() => void> = [];
   private options: WakeEngineOptions | null = null;
+  private errorStreak = 0;
 
   public static isSupported(): boolean {
     return Boolean(getSpeechRecCtor());
@@ -110,6 +116,7 @@ export class WakeWordEngine {
     this.sessionSeq += 1;
     const mySeq = this.sessionSeq;
     this.active = true;
+    this.errorStreak = 0;
     this.clearRestartTimer();
 
     this.spawnRecognizer(Ctor, mySeq);
@@ -136,6 +143,7 @@ export class WakeWordEngine {
       try {
         this.recognition.onresult = null;
         this.recognition.onerror = null;
+        this.recognition.onstart = null;
         this.recognition.onend = null;
         this.recognition.abort();
       } catch {
@@ -150,8 +158,14 @@ export class WakeWordEngine {
     rec.interimResults = true;
     rec.maxAlternatives = 1;
 
+    rec.onstart = () => {
+      if (!this.active || mySeq !== this.sessionSeq) return;
+      this.options?.onListening?.();
+    };
+
     rec.onresult = (ev) => {
       if (!this.active || mySeq !== this.sessionSeq || !this.options) return;
+      this.errorStreak = 0;
       const opts = this.options;
       let latestInterim = '';
       let latestFinal = '';
@@ -232,7 +246,19 @@ export class WakeWordEngine {
         this.options?.onPermissionDenied?.(
           'Microphone permission is required for Speak Now / "Ok Munim Ji" wake word.'
         );
+        return;
       }
+      // no-speech and aborted are normal pauses, not failures
+      if (code === 'no-speech' || code === 'aborted' || !code) return;
+      this.errorStreak += 1;
+      const fatal = this.errorStreak >= 3 || code === 'language-not-supported';
+      if (fatal) {
+        this.active = false;
+        this.recognition = null;
+        this.clearRestartTimer();
+        this.resolveStopWaiters();
+      }
+      this.options?.onSpeechError?.(code, fatal);
     };
 
     rec.onend = () => {

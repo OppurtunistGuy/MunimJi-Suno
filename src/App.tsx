@@ -1405,7 +1405,24 @@ export default function App() {
             },
             onPermissionDenied: (msg) => {
               setIsMicActive(false);
+              setIsLiveConnected(false);
               showToast(msg, 'error');
+            },
+            onListening: () => {
+              setIsLiveConnected(true);
+            },
+            onSpeechError: (code, fatal) => {
+              if (!fatal) return;
+              setIsMicActive(false);
+              setIsLiveConnected(false);
+              showToast(
+                code === 'network'
+                  ? 'Browser voice could not reach its speech service. Check your internet or try Chrome, or type a command below.'
+                  : code === 'language-not-supported'
+                  ? 'This browser does not support voice for the selected language. Try another language or type a command below.'
+                  : `Browser voice stopped (${code}). Type a command below or try again.`,
+                'error'
+              );
             },
           });
           if (startedOk) {
