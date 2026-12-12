@@ -111,24 +111,6 @@ import {
   resetDeferredQueueStatsForTests,
 } from '../src/lib/asyncLedgerQueue.ts';
 import {
-  formatFastQueryResponse,
-  INSTANT_ACK_BY_LANG,
-  parseCounterIntentTier0,
-} from '../src/shared/fastQueryRouter.ts';
-import {
-  buildPeriodBucketsFromRows,
-  buildRollupKeysForTimestamp,
-  formatStructuredPeriodSummary,
-  generatePeriodSeeds,
-} from '../src/shared/periodSummary.ts';
-import {
-  enqueueDeferredLedgerWrite,
-  flushDeferredLedgerWrites,
-  getDeferredQueueStats,
-  hasPendingIdempotencyKey,
-  resetDeferredQueueStatsForTests,
-} from '../src/lib/asyncLedgerQueue.ts';
-import {
   formatClockTime,
   formatDisplayPhone,
   formatFriendlyDate,
