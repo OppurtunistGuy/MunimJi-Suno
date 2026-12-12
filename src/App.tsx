@@ -1809,6 +1809,12 @@ export default function App() {
       !excelModalOpen;
 
     if (!shouldArmWake) {
+      // While a mic session is active, startLiveVoice owns the speech engine
+      // (direct-command fallback). Do not stop it from here.
+      if (isMicActive) {
+        setIsWakeArmed(false);
+        return;
+      }
       if (wakeEngineRef.current?.isRunning()) {
         void wakeEngineRef.current.stop();
       }
