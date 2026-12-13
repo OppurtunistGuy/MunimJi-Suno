@@ -441,6 +441,215 @@
         "transactionCount",
         "updatedAt"
       ]
+    },
+    "DelegationInvite": {
+      "title": "DelegationInvite",
+      "description": "Scoped invite code lookup record allowing a delegate Google user to claim temporary store access.",
+      "type": "object",
+      "properties": {
+        "inviteCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "grantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "delegateName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "scopeNote": { "type": "string", "maxLength": 200 },
+        "durationHours": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending_claim", "claimed", "revoked", "expired"] },
+        "claimedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "inviteCode",
+        "grantId",
+        "ownerUid",
+        "ownerName",
+        "shopId",
+        "shopName",
+        "delegateName",
+        "scopeNote",
+        "durationHours",
+        "status",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DelegateMembership": {
+      "title": "DelegateMembership",
+      "description": "Active time-bound store delegation pointer keyed by delegate Firebase UID.",
+      "type": "object",
+      "properties": {
+        "delegateUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "grantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "inviteCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "delegateName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "delegateEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "status": { "type": "string", "enum": ["active", "revoked", "expired"] },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "delegateUid",
+        "ownerUid",
+        "shopId",
+        "shopName",
+        "grantId",
+        "inviteCode",
+        "delegateName",
+        "delegateEmail",
+        "status",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreDelegate": {
+      "title": "StoreDelegate",
+      "description": "Per-store active delegate authorization record checked by Firestore rules for scoped reads and proposals.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "delegateUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "grantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "inviteCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "delegateName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "delegateEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "status": { "type": "string", "enum": ["active", "revoked", "expired"] },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "shop_id",
+        "delegateUid",
+        "grantId",
+        "inviteCode",
+        "delegateName",
+        "delegateEmail",
+        "status",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DelegationGrant": {
+      "title": "DelegationGrant",
+      "description": "Owner-issued time-bound delegation grant for a specific shop and trusted person.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "inviteCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "delegateName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "scopeNote": { "type": "string", "maxLength": 200 },
+        "durationHours": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending_claim", "active", "revoked", "expired"] },
+        "delegateUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "delegateEmail": { "type": "string", "maxLength": 200 },
+        "claimedAtMs": { "type": "number" },
+        "revokedAtMs": { "type": "number" },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "ownerName",
+        "shop_id",
+        "shopName",
+        "inviteCode",
+        "delegateName",
+        "scopeNote",
+        "durationHours",
+        "status",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DelegationProposal": {
+      "title": "DelegationProposal",
+      "description": "Pending or reviewed delegate proposal for stock update or sale entry awaiting owner approval.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "grantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "delegateUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "delegateName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "delegateEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "actionKind": { "type": "string", "enum": ["stock_update", "sale_entry"] },
+        "summaryText": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "skuId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "skuName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "locationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "locationName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "spokenQty": { "type": "number" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "baseDeltaQty": { "type": "number" },
+        "saleAmountInr": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["cash", "upi", "credit"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAtMs": { "type": "number" },
+        "reviewedAtMs": { "type": "number" },
+        "reviewedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appliedTxId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rejectionReason": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "shop_id",
+        "grantId",
+        "delegateUid",
+        "delegateName",
+        "delegateEmail",
+        "actionKind",
+        "summaryText",
+        "skuId",
+        "skuName",
+        "locationId",
+        "locationName",
+        "spokenQty",
+        "unit",
+        "baseDeltaQty",
+        "status",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DelegateReportSummary": {
+      "title": "DelegateReportSummary",
+      "description": "Numeric-stripped report projection of trending and slow-moving product names safe for delegate reads.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shop_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "topFastMovingNames": { "type": "array", "items": { "type": "string" } },
+        "slowStockItems": { "type": "array", "items": { "type": "object" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "shop_id",
+        "topFastMovingNames",
+        "slowStockItems",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -507,6 +716,30 @@
     "/shops/{accountUid}/abuse_audit_logs/{auditId}": {
       "schema": { "$ref": "#/entities/AbuseAuditLog" },
       "description": "Immutable safety audit logs of blocked abusive inputs scoped by accountUid and tenantShopId."
+    },
+    "/delegation_invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/DelegationInvite" },
+      "description": "Scoped invite codes redeemed by delegates via Google sign-in."
+    },
+    "/delegate_memberships/{delegateUid}": {
+      "schema": { "$ref": "#/entities/DelegateMembership" },
+      "description": "Active time-bound store pointer keyed by delegate UID."
+    },
+    "/shops/{accountUid}/stores/{shopId}/delegates/{delegateUid}": {
+      "schema": { "$ref": "#/entities/StoreDelegate" },
+      "description": "Active store delegate authorization record evaluated by Firestore rules."
+    },
+    "/shops/{accountUid}/stores/{shopId}/delegation_grants/{grantId}": {
+      "schema": { "$ref": "#/entities/DelegationGrant" },
+      "description": "Owner-issued time-bound delegation grants."
+    },
+    "/shops/{accountUid}/stores/{shopId}/delegation_proposals/{proposalId}": {
+      "schema": { "$ref": "#/entities/DelegationProposal" },
+      "description": "Delegate-submitted stock and sale proposals pending owner approval or logged in owner change history."
+    },
+    "/shops/{accountUid}/stores/{shopId}/delegate_report_summary/{summaryId}": {
+      "schema": { "$ref": "#/entities/DelegateReportSummary" },
+      "description": "Numeric-free top/slow product names readable by active delegates."
     }
   }
 }

@@ -159,6 +159,30 @@ const FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'propose_sale_entry',
+    description:
+      'Stage a retail sale entry (deducting stock and recording sale amount + payment mode). Always call first with confirmedByUser=false. For delegates, confirmation submits to the Owner Approval Queue without mutating balances immediately.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        skuId: { type: Type.STRING, description: 'Resolved SKU ID.' },
+        locationId: {
+          type: Type.STRING,
+          description: 'Branch location ID or branch name (Main Store, Godown, or Branch 2).',
+        },
+        qty: { type: Type.NUMBER, description: 'Positive quantity sold in spoken unit.' },
+        unit: {
+          type: Type.STRING,
+          description: 'Spoken unit such as carton, peti, bag, pouch, pack.',
+        },
+        saleAmountInr: { type: Type.NUMBER, description: 'Total sale value in INR.' },
+        paymentMode: { type: Type.STRING, description: "'cash', 'upi', or 'credit'." },
+        confirmedByUser: { type: Type.BOOLEAN, description: 'Must be false on initial proposal.' },
+      },
+      required: ['skuId', 'locationId', 'qty', 'unit'],
+    },
+  },
+  {
     name: 'transfer_stock',
     description:
       'Owner-only atomic transfer between two branches. Always call first with confirmedByUser=false to stage read-back.',
@@ -318,7 +342,9 @@ function buildStrictSystemInstruction(
   const outOfScopeSample = OUT_OF_SCOPE_REFUSAL_BY_LANG[lang];
   const foreignRefusal = FOREIGN_LANG_REFUSAL_BY_LANG[lang];
   const roleRule =
-    role === 'staff'
+    role === 'delegate'
+      ? `\n# CURRENT USER ROLE: TEMPORARY DELEGATE (SCOPED & APPROVAL-GATED)\n- The active user is a TEMPORARY DELEGATE authorized by the owner for a finite time period.\n- Permanently Hidden (NEVER delegatable): NEVER reveal Udhaar/Hisab balances, receivables, payables, cashflow briefings, or numeric sales/₹ figures. Politely refuse \`get_cashflow_briefing\`, \`get_sales_summary\`, \`log_udhaar_transaction\`, \`schedule_reminder\`, and \`transfer_stock\` in ${scriptDesc} (never say an Owner PIN unlocks it).\n- Role-Based Reports: For Top 5 / trending / fast-moving / slow-stock reports, share PRODUCT NAMES & qualitative statuses ONLY — NEVER reveal numbers, unit counts, percentages, or ₹ figures.\n- Approval Queue: Stock updates (\`update_stock\`) and sale entries (\`propose_sale_entry\`) require read-back confirmation and go into the Owner Approval Queue as "Pending Owner Approval" without directly mutating official totals.\n`
+      : role === 'staff'
       ? `\n# CURRENT USER ROLE: STAFF (RESTRICTED)\n- The active user is SHOP STAFF, NOT the Owner.\n- Staff MAY check SKUs, check stock levels, update stock (add/deduct), and undo their own recent stock write.\n- Staff MUST NOT access sales totals/revenue (\`get_sales_summary\`), cashflow/udhaar ledgers (\`get_cashflow_briefing\`, \`log_udhaar_transaction\`, \`schedule_reminder\`), or inter-branch transfers (\`transfer_stock\`). Politely refuse in ${scriptDesc} saying Owner PIN (1234) is required.\n`
       : '';
 
@@ -1298,7 +1324,12 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
         try {
           const msg = JSON.parse(raw.toString());
           if (msg.type === 'init') {
-            const role: UserRole = msg.role === 'staff' ? 'staff' : 'owner';
+            const role: UserRole =
+              msg.role === 'delegate'
+                ? 'delegate'
+                : msg.role === 'staff'
+                ? 'staff'
+                : 'owner';
             const locations: LocationDTO[] = Array.isArray(msg.locations) ? msg.locations : [];
             const preferredLanguage = normalizeAppLang(msg.preferredLanguage);
             const noiseProfile: 'quiet' | 'noisy' = msg.noiseProfile === 'noisy' ? 'noisy' : 'quiet';

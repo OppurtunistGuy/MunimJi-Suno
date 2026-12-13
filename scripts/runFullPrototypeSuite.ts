@@ -111,6 +111,24 @@ import {
   resetDeferredQueueStatsForTests,
 } from '../src/lib/asyncLedgerQueue.ts';
 import {
+  createJuryDelegationGrant,
+  expireActiveJuryDelegationNow,
+  redeemJuryDelegationInvite,
+  reviewJuryDelegationProposal,
+  simulateJuryOverdueProposal2h,
+  switchJuryBackToOwner,
+} from '../src/lib/jurySandbox.ts';
+import { isDelegationCompiled, isDelegationEnabled } from '../src/shared/delegationFlag.ts';
+import {
+  DELEGATION_DURATION_PRESETS,
+  filterDelegationProposals,
+  formatRemainingGrantTime,
+  isGrantExpired,
+  isProposalOverdue2Hours,
+  redactAnalyticsForDelegate,
+  TWO_HOURS_MS,
+} from '../src/shared/delegationPolicy.ts';
+import {
   formatClockTime,
   formatDisplayPhone,
   formatFriendlyDate,
@@ -2107,6 +2125,359 @@ async function main() {
         }
         assert.equal(res.status, 503);
         return `httpStatus=503 (KEY_NOT_SET)`;
+      }
+    );
+
+    await runCase(
+      'DLG-01',
+      'delegationPolicy',
+      'Flag gate, expiry, 2h overdue & history filtering',
+      'Enforces UAT vs Production flag gating, finite grant expiry, 2-hour overdue threshold, and multi-filter history queries',
+      'Flag overrides (false/true), grant expiry edge, proposal 119m vs 121m, and delegate/date/status filters',
+      'envFlagOverride="false" disables feature; expired grants detected; >=2h pending triggers overdue; filters match strictly',
+      () => {
+        assert.equal(typeof isDelegationCompiled(), 'boolean');
+        assert.equal(isDelegationEnabled({ envFlagOverride: 'false' }), false);
+        assert.equal(isDelegationEnabled({ envFlagOverride: 'true' }), true);
+        assert.ok(DELEGATION_DURATION_PRESETS.every((p) => p.hours > 0 && p.hours <= 720));
+
+        const now = Date.now();
+        assert.equal(isGrantExpired({ status: 'active', expiresAtMs: now + 60_000 }, now), false);
+        assert.equal(isGrantExpired({ status: 'active', expiresAtMs: now - 1 }, now), true);
+        assert.equal(isGrantExpired({ status: 'revoked', expiresAtMs: now + 60_000 }, now), true);
+        assert.equal(formatRemainingGrantTime(now - 500, now), 'Expired');
+        assert.ok(formatRemainingGrantTime(now + 90 * 60_000, now).includes('1h'));
+
+        assert.equal(
+          isProposalOverdue2Hours({ status: 'pending', createdAtMs: now - (TWO_HOURS_MS - 60_000) }, now),
+          false
+        );
+        assert.equal(
+          isProposalOverdue2Hours({ status: 'pending', createdAtMs: now - (TWO_HOURS_MS + 60_000) }, now),
+          true
+        );
+        assert.equal(
+          isProposalOverdue2Hours({ status: 'approved', createdAtMs: now - (TWO_HOURS_MS + 60_000) }, now),
+          false
+        );
+
+        const dayStr = new Date(now).toISOString().slice(0, 10);
+        const sampleProposals = [
+          {
+            id: 'p1',
+            ownerUid: 'o1',
+            shopId: 'shop_gupta',
+            grantId: 'g1',
+            delegateUid: 'del_a',
+            delegateName: 'Ramesh',
+            delegateEmail: 'ramesh@munimji.demo',
+            actionKind: 'stock_update' as const,
+            summaryText: '+5 Fortune Oil',
+            skuId: 'sku_1',
+            skuName: 'Fortune Oil',
+            locationId: 'loc_1',
+            locationName: 'Main Store',
+            spokenQty: 5,
+            unit: 'pouch',
+            baseDeltaQty: 5,
+            saleAmountInr: null,
+            paymentMode: null,
+            status: 'pending' as const,
+            createdAtMs: now,
+            createdAt: new Date(now).toISOString(),
+            reviewedAtMs: null,
+            reviewedAt: null,
+            reviewedByUid: null,
+            appliedTxId: null,
+            rejectionReason: null,
+          },
+          {
+            id: 'p2',
+            ownerUid: 'o1',
+            shopId: 'shop_gupta',
+            grantId: 'g2',
+            delegateUid: 'del_b',
+            delegateName: 'Suresh',
+            delegateEmail: 'suresh@munimji.demo',
+            actionKind: 'sale_entry' as const,
+            summaryText: 'Sale 2 Aashirvaad',
+            skuId: 'sku_2',
+            skuName: 'Aashirvaad Atta',
+            locationId: 'loc_1',
+            locationName: 'Main Store',
+            spokenQty: 2,
+            unit: 'pack',
+            baseDeltaQty: -2,
+            saleAmountInr: 500,
+            paymentMode: 'cash' as const,
+            status: 'approved' as const,
+            createdAtMs: now - 3 * 86400 * 1000,
+            createdAt: new Date(now - 3 * 86400 * 1000).toISOString(),
+            reviewedAtMs: now - 3 * 86400 * 1000,
+            reviewedAt: new Date(now - 3 * 86400 * 1000).toISOString(),
+            reviewedByUid: 'o1',
+            appliedTxId: 'tx_2',
+            rejectionReason: null,
+          },
+        ];
+        const filtered = filterDelegationProposals(sampleProposals, {
+          delegateUid: 'del_a',
+          status: 'pending',
+          fromDate: dayStr,
+          toDate: dayStr,
+        });
+        assert.equal(filtered.length, 1);
+        assert.equal(filtered[0].id, 'p1');
+        return `filteredCount=${filtered.length}, presets=${DELEGATION_DURATION_PRESETS.length}`;
+      }
+    );
+
+    await runCase(
+      'DLG-02',
+      'delegationPolicy + fastQueryRouter',
+      'Delegate analytics numeric redaction & Tier 0 RBAC',
+      'Strips all numeric figures from analytics for delegates and blocks Udhaar/Hisab & ₹ sales at Tier 0 without exposing Owner PIN',
+      'redactAnalyticsForDelegate + parseCounterIntentTier0(role="delegate") across Udhaar, Sales, Top 5, and Stock',
+      'Numbers nulled/zeroed with names preserved; Udhaar/₹ sales denied without PIN prompt; Top 5 passes through; Stock permitted',
+      () => {
+        const redacted = redactAnalyticsForDelegate({
+          weeklyTrend: [{ weekLabel: 'This Week', totalSalesInr: 4200, upiInr: 2000, cashInr: 2200, creditInr: 0 }],
+          paymentModeSplit: { upiInr: 2000, cashInr: 2200, creditInr: 800, totalInr: 5000 },
+          topFastMoving: [
+            {
+              skuId: 'sku_1',
+              canonicalName: 'Fortune Sunlite Oil 1L',
+              unitsSold: 24,
+              unitLabel: 'pouch',
+              revenueInr: 3600,
+            },
+          ],
+          slowOrDeadStock: [
+            {
+              skuId: 'sku_2',
+              canonicalName: 'Tata Salt 1kg',
+              totalBaseQty: 3,
+              baseUnit: 'pack',
+              reason: 'low_stock',
+            },
+          ],
+          branchInventoryValues: [
+            { locationId: 'loc_1', locationName: 'Main Store', totalValueInr: 45000, totalUnits: 300, skuCount: 5 },
+          ],
+          stockHealthCounts: { inStock: 5, low: 1, critical: 1, totalCells: 7 },
+        });
+        assert.equal(redacted.isDelegateRedacted, true);
+        assert.equal(redacted.weeklyTrend.length, 0);
+        assert.equal(redacted.paymentModeSplit.totalInr, 0);
+        assert.equal(redacted.branchInventoryValues.length, 0);
+        assert.equal(redacted.stockHealthCounts.totalCells, 0);
+        assert.equal(redacted.topFastMoving[0].canonicalName, 'Fortune Sunlite Oil 1L');
+        assert.equal(redacted.topFastMoving[0].unitsSold, null);
+        assert.equal(redacted.topFastMoving[0].revenueInr, null);
+        assert.equal(redacted.slowOrDeadStock[0].canonicalName, 'Tata Salt 1kg');
+        assert.equal(redacted.slowOrDeadStock[0].totalBaseQty, null);
+
+        const udhaarBlocked = parseCounterIntentTier0('Baki udhaar aur hisab batao', 'delegate', 'hi');
+        assert.equal(udhaarBlocked.matched, true);
+        assert.equal(udhaarBlocked.rbacDenied, true);
+        assert.ok(!(udhaarBlocked.rbacMessage || '').includes('PIN'));
+
+        const salesBlocked = parseCounterIntentTier0('Aaj ki total sales kitni hui?', 'delegate', 'en');
+        assert.equal(salesBlocked.matched, true);
+        assert.equal(salesBlocked.rbacDenied, true);
+        assert.ok(!(salesBlocked.rbacMessage || '').toLowerCase().includes('pin'));
+
+        const topReport = parseCounterIntentTier0('Top 5 selling items dikhao', 'delegate', 'hi');
+        assert.equal(topReport.matched, false);
+
+        const stockAllowed = parseCounterIntentTier0('Fortune oil stock check karo', 'delegate', 'hi');
+        assert.equal(stockAllowed.matched, true);
+        assert.ok(!stockAllowed.rbacDenied);
+        return `redactedTop=${redacted.topFastMoving[0].canonicalName}, udhaarBlocked=true, stockAllowed=true`;
+      }
+    );
+
+    await runCase(
+      'DLG-03',
+      'jurySandbox',
+      'Finite grant, invite claim, Hisab hide & RBAC blocks',
+      'Issues a finite scoped invite, claims delegate session, hides Hisab/Udhaar & financial reports, and blocks restricted tools',
+      'createJuryDelegationGrant(4h) -> redeemJuryDelegationInvite -> getJuryBootstrap + restricted dispatches',
+      'activeRole="delegate"; parties/cashflow stripped; analytics redacted; get_cashflow_briefing & log_udhaar_transaction throw FORBIDDEN_RBAC',
+      async () => {
+        await resetJurySandbox();
+        const grant = await createJuryDelegationGrant({
+          delegateName: 'Ramesh QA',
+          durationHours: 4,
+          scopeNote: 'Branch counter cover',
+        });
+        assert.ok(grant.inviteCode.startsWith('DLG-'));
+        assert.ok(grant.expiresAtMs > Date.now() + 3.5 * 3600 * 1000);
+
+        const session = await redeemJuryDelegationInvite(grant.inviteCode, 'ramesh.qa@munimji.demo');
+        assert.equal(session.status, 'active');
+
+        const boot = await getJuryBootstrap();
+        assert.equal(boot.user.activeRole, 'delegate');
+        assert.equal(boot.delegationSession?.grantId, grant.id);
+        assert.equal(boot.analyticsReport.isDelegateRedacted, true);
+        assert.equal(boot.analyticsReport.paymentModeSplit.totalInr, 0);
+        assert.equal(boot.parties.length, 0);
+        assert.ok(
+          boot.cashflowBriefing === null || boot.cashflowBriefing.overdueReceivables.length === 0
+        );
+
+        await assert.rejects(
+          () => dispatchJuryTool('get_cashflow_briefing', {}, 'en'),
+          (err: unknown) => err instanceof ClientGuardrailError && err.toolError.code === ERROR_CODES.FORBIDDEN_RBAC
+        );
+        await assert.rejects(
+          () =>
+            dispatchJuryTool(
+              'log_udhaar_transaction',
+              {
+                partyQuery: 'Sharma',
+                entryType: 'payment_received',
+                lines: [{ amountInr: 100, paymentMode: 'cash' }],
+              },
+              'en'
+            ),
+          (err: unknown) => err instanceof ClientGuardrailError && err.toolError.code === ERROR_CODES.FORBIDDEN_RBAC
+        );
+        await assert.rejects(
+          () =>
+            dispatchJuryTool(
+              'transfer_stock',
+              {
+                skuId: 'gupta_sku_fortune',
+                sourceLocationId: 'Godown',
+                destinationLocationId: 'Main Store',
+                qty: 2,
+                unit: 'pouch',
+              },
+              'en'
+            ),
+          (err: unknown) => err instanceof ClientGuardrailError && err.toolError.code === ERROR_CODES.FORBIDDEN_RBAC
+        );
+        return `invite=${grant.inviteCode}, delegate=${boot.delegationSession?.delegateName}, hisabHidden=true`;
+      }
+    );
+
+    await runCase(
+      'DLG-04',
+      'jurySandbox',
+      'Pending proposal queue & single-tap owner approval',
+      'Routes delegate stock & sale actions into pending proposals without mutating totals until owner approves/rejects',
+      'Delegate update_stock (+3) & propose_sale_entry (-2) -> verify stock unchanged -> owner approve/reject',
+      'Both proposals return pendingApproval=true without mutating stock/sales; approved stock updates ledger; rejected sale does not',
+      async () => {
+        await switchJuryBackToOwner();
+        const beforeBoot = await getJuryBootstrap();
+        const mainLocId = beforeBoot.locations[0].id;
+        const mainOilBefore =
+          beforeBoot.skus.find((s) => s.id === 'gupta_sku_fortune')?.locations.find(
+            (b) => b.locationId === mainLocId
+          )?.baseQty ?? 0;
+        const salesBefore = beforeBoot.salesSummary?.totalSalesInr ?? 0;
+
+        const grant = await createJuryDelegationGrant({
+          delegateName: 'Meena Staff',
+          durationHours: 8,
+        });
+        await redeemJuryDelegationInvite(grant.inviteCode, 'meena@munimji.demo');
+
+        const stagedStock = await executeJuryGeminiToolCall(
+          'update_stock',
+          {
+            skuId: 'gupta_sku_fortune',
+            locationId: mainLocId,
+            actionType: 'add',
+            deltaQty: 3,
+            unit: 'pouch',
+          },
+          'en'
+        );
+        assert.equal(stagedStock.status, 'PENDING_CONFIRMATION');
+        const stockConfirm = await confirmJuryAction(String(stagedStock.confirmationId), false, 'en');
+        assert.equal(stockConfirm.result.pendingApproval, true);
+        const stockPropId = String(stockConfirm.result.proposalId);
+
+        const stagedSale = await executeJuryGeminiToolCall(
+          'propose_sale_entry',
+          {
+            skuId: 'gupta_sku_fortune',
+            locationId: mainLocId,
+            qty: 2,
+            unit: 'pouch',
+            paymentMode: 'upi',
+            saleAmountInr: 300,
+          },
+          'en'
+        );
+        assert.equal(stagedSale.status, 'PENDING_CONFIRMATION');
+        const saleConfirm = await confirmJuryAction(String(stagedSale.confirmationId), false, 'en');
+        assert.equal(saleConfirm.result.pendingApproval, true);
+        const salePropId = String(saleConfirm.result.proposalId);
+
+        await switchJuryBackToOwner();
+        const midBoot = await getJuryBootstrap();
+        const mainOilMid =
+          midBoot.skus.find((s) => s.id === 'gupta_sku_fortune')?.locations.find(
+            (b) => b.locationId === mainLocId
+          )?.baseQty ?? 0;
+        assert.equal(mainOilMid, mainOilBefore, 'Pending proposal must not mutate stock before approval');
+
+        const appr = await reviewJuryDelegationProposal(stockPropId, 'approved');
+        assert.equal(appr.status, 'approved');
+        assert.ok(appr.appliedTxId);
+
+        const rej = await reviewJuryDelegationProposal(salePropId, 'rejected', 'Wrong UPI amount');
+        assert.equal(rej.status, 'rejected');
+
+        const afterBoot = await getJuryBootstrap();
+        const mainOilAfter =
+          afterBoot.skus.find((s) => s.id === 'gupta_sku_fortune')?.locations.find(
+            (b) => b.locationId === mainLocId
+          )?.baseQty ?? 0;
+        const salesAfter = afterBoot.salesSummary?.totalSalesInr ?? 0;
+        assert.equal(mainOilAfter, mainOilBefore + 3);
+        assert.equal(salesAfter, salesBefore);
+        assert.ok((afterBoot.delegationProposals || []).some((p) => p.id === stockPropId && p.status === 'approved'));
+        assert.ok((afterBoot.delegationProposals || []).some((p) => p.id === salePropId && p.status === 'rejected'));
+        return `before=${mainOilBefore}, after=${mainOilAfter}, approvedTx=${appr.appliedTxId}`;
+      }
+    );
+
+    await runCase(
+      'DLG-05',
+      'jurySandbox',
+      '2h overdue reminder & grant auto-expiry',
+      'Detects unactioned proposals past 2 hours and marks expired delegate grants automatically without manual revocation',
+      'simulateJuryOverdueProposal2h -> expireActiveJuryDelegationNow -> getJuryBootstrap',
+      'Overdue proposal satisfies isProposalOverdue2Hours=true; expired grant switches status="expired"',
+      async () => {
+        const grant = await createJuryDelegationGrant({
+          delegateName: 'Vikram Temp',
+          durationHours: 4,
+        });
+        await redeemJuryDelegationInvite(grant.inviteCode, 'vikram@munimji.demo');
+        const overdue = await simulateJuryOverdueProposal2h();
+        assert.equal(isProposalOverdue2Hours(overdue), true);
+
+        await expireActiveJuryDelegationNow();
+        const expiredBoot = await getJuryBootstrap();
+        assert.equal(expiredBoot.delegationSession?.status, 'expired');
+        assert.equal(
+          isGrantExpired({
+            status: expiredBoot.delegationSession!.status,
+            expiresAtMs: expiredBoot.delegationSession!.expiresAtMs,
+          }),
+          true
+        );
+
+        await switchJuryBackToOwner();
+        await resetJurySandbox();
+        return `overdueProp=${overdue.id}, grantStatus=${expiredBoot.delegationSession?.status}`;
       }
     );
 

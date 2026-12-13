@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   BarChart3,
+  Bell,
+  Clock,
   Database,
   Globe,
   History,
@@ -15,6 +17,7 @@ import {
   ShieldCheck,
   ShieldEllipsis,
   Store,
+  UserCheck,
   WifiOff,
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -53,6 +56,7 @@ import {
   cancelClientAction,
   ClientGuardrailError,
   confirmClientAction,
+  createDelegationGrantInFirestore,
   createShopInvite,
   dispatchClientTool,
   enforceRbac,
@@ -65,9 +69,13 @@ import {
   markLedgerSyncedInFirestore,
   recordAbuseAuditInFirestore,
   recordLiveIvrSession,
+  redeemDelegationInviteInFirestore,
+  reviewDelegationProposalInFirestore,
+  revokeDelegationGrantInFirestore,
   saveSheetConnectionInFirestore,
   seedAndLoadAdminState,
   stageClientConfirmation,
+  subscribeOwnerDelegationProposals,
   switchActiveShop,
   switchRoleInFirestore,
   toggleAdminShopStatus,
@@ -91,6 +99,7 @@ import {
   buildJuryReadback,
   cancelJuryAction,
   confirmJuryAction,
+  createJuryDelegationGrant,
   createJuryShopInvite,
   dispatchJuryTool,
   executeJuryGeminiToolCall,
@@ -101,10 +110,15 @@ import {
   loadJuryAdminState,
   recordJuryAbuseAudit,
   recordJuryLiveIvrSession,
+  redeemJuryDelegationInvite,
   resetJurySandbox,
+  reviewJuryDelegationProposal,
+  revokeJuryDelegationGrant,
   runJuryFreeTextCommand,
   runJurySamplePreset,
+  simulateJuryOverdueProposal2h,
   stageJuryConfirmation,
+  switchJuryBackToOwner,
   switchJuryRole,
   switchJuryShop,
   toggleJuryAdminStatus,
@@ -115,6 +129,7 @@ import {
   updateJuryVoiceSettings,
   type JuryPresetId,
 } from './lib/jurySandbox';
+import { syncApprovalAlertsForOwner } from './lib/delegationNotifications';
 import { LiveAudioController } from './lib/liveAudio';
 import { OWNER_UX_COPY } from './lib/ownerUxCopy';
 import {
@@ -132,6 +147,8 @@ import {
   type WorkflowKind,
 } from './lib/timeSavedTracker';
 import { WakeWordEngine } from './lib/wakeWordEngine';
+import { isDelegationCompiled, isDelegationEnabled } from './shared/delegationFlag';
+import { formatRemainingGrantTime, isGrantExpired } from './shared/delegationPolicy';
 import {
   formatFastQueryResponse,
   INSTANT_ACK_BY_LANG,
@@ -145,6 +162,8 @@ import {
   type AdminPlanTier,
   type AdminShopDTO,
   type AdminShopStatus,
+  type DelegationGrantDTO,
+  type DelegationProposalDTO,
   type IvrGuardrailStatus,
   type IvrLogDTO,
   type PendingConfirmationDTO,
@@ -163,6 +182,58 @@ import {
   mergeTranscriptChunk,
   type HumanVoiceName,
 } from './shared/voiceSafetyAndWake';
+
+declare const __ENABLE_DELEGATION__: boolean | undefined;
+
+const DELEGATION_COMPILED_STATIC =
+  typeof __ENABLE_DELEGATION__ === 'undefined' ? true : __ENABLE_DELEGATION__;
+
+const DELEGATION_FEATURE_ACTIVE = DELEGATION_COMPILED_STATIC && isDelegationEnabled();
+
+const LazyFloatingApprovalCard =
+  typeof __ENABLE_DELEGATION__ === 'undefined' || __ENABLE_DELEGATION__
+    ? lazy(() =>
+        import('./components/FloatingApprovalCard').then((m) => ({
+          default: m.FloatingApprovalCard,
+        }))
+      )
+    : null;
+
+const LazyDelegationManagerModal =
+  typeof __ENABLE_DELEGATION__ === 'undefined' || __ENABLE_DELEGATION__
+    ? lazy(() =>
+        import('./components/DelegationManagerModal').then((m) => ({
+          default: m.DelegationManagerModal,
+        }))
+      )
+    : null;
+
+const LazyDelegationHistoryView =
+  typeof __ENABLE_DELEGATION__ === 'undefined' || __ENABLE_DELEGATION__
+    ? lazy(() =>
+        import('./components/DelegationHistoryView').then((m) => ({
+          default: m.DelegationHistoryView,
+        }))
+      )
+    : null;
+
+const LazyDelegatePendingRequestsPanel =
+  typeof __ENABLE_DELEGATION__ === 'undefined' || __ENABLE_DELEGATION__
+    ? lazy(() =>
+        import('./components/DelegationHistoryView').then((m) => ({
+          default: m.DelegatePendingRequestsPanel,
+        }))
+      )
+    : null;
+
+const LazyDelegateInviteModal =
+  typeof __ENABLE_DELEGATION__ === 'undefined' || __ENABLE_DELEGATION__
+    ? lazy(() =>
+        import('./components/DelegateInviteModal').then((m) => ({
+          default: m.DelegateInviteModal,
+        }))
+      )
+    : null;
 
 type TabKey = 'counter' | 'stock' | 'cashflow' | 'analytics' | 'logs';
 
@@ -308,6 +379,14 @@ export default function App() {
   const [syncBusy, setSyncBusy] = useState(false);
   const [sampleDataBusy, setSampleDataBusy] = useState(false);
   const [abuseAuditLogs, setAbuseAuditLogs] = useState<AbuseAuditEventDTO[]>([]);
+  const [delegationManagerOpen, setDelegationManagerOpen] = useState(false);
+  const [delegateInviteOpen, setDelegateInviteOpen] = useState(false);
+  const [approvalCardDismissed, setApprovalCardDismissed] = useState(false);
+  const [focusedProposalId, setFocusedProposalId] = useState<string | null>(null);
+  const [proposalReviewBusyId, setProposalReviewBusyId] = useState<string | null>(null);
+  const [liveDelegationProposals, setLiveDelegationProposals] = useState<DelegationProposalDTO[]>([]);
+  const [delegationNowMs, setDelegationNowMs] = useState(() => Date.now());
+  const redeemingDelegateRef = useRef(false);
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('munimji_voice_reply_v1');
@@ -322,6 +401,25 @@ export default function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const isSuperUser = Boolean(!juryMode && user && isSuperUserEmail(user.email, user.emailVerified));
+
+  const buildClientExecCtx = useCallback(
+    (source: ClientExecContext['source'] = 'ui'): ClientExecContext => {
+      const curr = bootstrapRef.current;
+      const sess = curr?.delegationSession;
+      return {
+        shopId: curr?.shop.id || 'shop_gupta',
+        uid: user!.uid,
+        role: curr?.user.activeRole || 'owner',
+        accountOwnerUid: sess?.ownerUid,
+        grantId: sess?.grantId,
+        delegateName: sess?.delegateName,
+        delegateEmail: sess?.delegateEmail || user?.email || undefined,
+        lang: langRef.current,
+        source,
+      };
+    },
+    [user]
+  );
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<LiveAudioController | null>(null);
@@ -1080,10 +1178,67 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (user || juryMode) {
+    if ((user || juryMode) && !redeemingDelegateRef.current) {
       void refreshBootstrap();
     }
   }, [user, juryMode, refreshBootstrap]);
+
+  useEffect(() => {
+    if (bootstrap?.user.activeRole === 'delegate' && activeTab === 'cashflow') {
+      setActiveTab('counter');
+    }
+  }, [bootstrap?.user.activeRole, activeTab]);
+
+  useEffect(() => {
+    if (
+      !DELEGATION_FEATURE_ACTIVE ||
+      juryMode ||
+      !user ||
+      !bootstrap ||
+      bootstrap.user.activeRole !== 'owner'
+    ) {
+      setLiveDelegationProposals([]);
+      return;
+    }
+    const unsub = subscribeOwnerDelegationProposals(
+      user.uid,
+      bootstrap.shop.id,
+      (list) => {
+        setLiveDelegationProposals(list);
+        if (list.some((p) => p.status === 'pending')) {
+          syncApprovalAlertsForOwner(list, (pid) => {
+            setFocusedProposalId(pid);
+            setApprovalCardDismissed(false);
+          });
+        }
+      },
+      () => {
+        // Fallback to bootstrap proposals if live listener fails
+      }
+    );
+    return () => unsub();
+  }, [bootstrap, juryMode, user]);
+
+  useEffect(() => {
+    if (!DELEGATION_FEATURE_ACTIVE) return;
+    const id = window.setInterval(() => {
+      setDelegationNowMs(Date.now());
+      const curr = bootstrapRef.current;
+      if (curr?.user.activeRole === 'owner') {
+        const list =
+          !juryModeRef.current && user
+            ? liveDelegationProposals
+            : curr.delegationProposals || [];
+        if (list.some((p) => p.status === 'pending')) {
+          syncApprovalAlertsForOwner(list, (pid) => {
+            setFocusedProposalId(pid);
+            setApprovalCardDismissed(false);
+          });
+        }
+      }
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, [liveDelegationProposals, user]);
 
   useEffect(() => {
     const scope = currentScopeKey();
@@ -1259,6 +1414,9 @@ export default function App() {
           };
           const res = p.result;
           if (res) {
+            const isProposalPending = DELEGATION_FEATURE_ACTIVE && res.pendingApproval === true;
+            const proposalSummary =
+              typeof res.summaryText === 'string' ? res.summaryText : undefined;
             const receipt = typeof res.receiptPreview === 'string' ? res.receiptPreview : undefined;
             const msgText = typeof res.messageText === 'string' ? res.messageText : undefined;
             const txId =
@@ -1267,39 +1425,69 @@ export default function App() {
                 : typeof res.txOutId === 'string'
                 ? res.txOutId
                 : undefined;
-            const elapsedMs = liveToolTimerRef.current ? liveToolTimerRef.current() : 900;
-            liveToolTimerRef.current = null;
-            const savedEv = trackTimedWorkflow(
-              workflowFromToolName(p.toolName || 'update_stock'),
-              elapsedMs,
-              p.toolName || 'Voice ledger action',
-              'voice'
-            );
-            const savedHint = OWNER_UX_COPY[langRef.current].savedFasterToast(savedEv.savedSec);
-            const summaryMsg = `${receipt || msgText || UI_COPY[langRef.current].app.ledgerSaved} · ${savedHint}`;
-            showToast(summaryMsg, 'success');
-            if (p.toolName && p.toolName !== 'undo_last_action') {
-              setTranscripts((prev) => {
-                const pendingIdx = [...prev]
-                  .reverse()
-                  .findIndex((item) => item.actionCard?.status === 'pending');
-                if (pendingIdx >= 0) {
-                  const actualIdx = prev.length - 1 - pendingIdx;
-                  const next = [...prev];
-                  const oldCard = next[actualIdx].actionCard!;
-                  next[actualIdx] = {
-                    ...next[actualIdx],
-                    actionCard: {
-                      ...oldCard,
-                      status: 'confirmed',
-                      txId: txId || oldCard.txId,
-                      whatsappText: receipt || msgText || oldCard.whatsappText,
-                    },
-                  };
-                  return next;
-                }
-                return prev;
-              });
+            if (isProposalPending) {
+              const pendingMsg = `Submitted for Owner Approval${
+                proposalSummary ? `: ${proposalSummary}` : ''
+              }`;
+              showToast(pendingMsg, 'info');
+              if (p.toolName && p.toolName !== 'undo_last_action') {
+                setTranscripts((prev) => {
+                  const pendingIdx = [...prev]
+                    .reverse()
+                    .findIndex((item) => item.actionCard?.status === 'pending');
+                  if (pendingIdx >= 0) {
+                    const actualIdx = prev.length - 1 - pendingIdx;
+                    const next = [...prev];
+                    const oldCard = next[actualIdx].actionCard!;
+                    next[actualIdx] = {
+                      ...next[actualIdx],
+                      actionCard: {
+                        ...oldCard,
+                        status: 'pending',
+                        title: 'Pending Owner Approval',
+                        detail: proposalSummary || oldCard.detail,
+                      },
+                    };
+                    return next;
+                  }
+                  return prev;
+                });
+              }
+            } else {
+              const elapsedMs = liveToolTimerRef.current ? liveToolTimerRef.current() : 900;
+              liveToolTimerRef.current = null;
+              const savedEv = trackTimedWorkflow(
+                workflowFromToolName(p.toolName || 'update_stock'),
+                elapsedMs,
+                p.toolName || 'Voice ledger action',
+                'voice'
+              );
+              const savedHint = OWNER_UX_COPY[langRef.current].savedFasterToast(savedEv.savedSec);
+              const summaryMsg = `${receipt || msgText || UI_COPY[langRef.current].app.ledgerSaved} · ${savedHint}`;
+              showToast(summaryMsg, 'success');
+              if (p.toolName && p.toolName !== 'undo_last_action') {
+                setTranscripts((prev) => {
+                  const pendingIdx = [...prev]
+                    .reverse()
+                    .findIndex((item) => item.actionCard?.status === 'pending');
+                  if (pendingIdx >= 0) {
+                    const actualIdx = prev.length - 1 - pendingIdx;
+                    const next = [...prev];
+                    const oldCard = next[actualIdx].actionCard!;
+                    next[actualIdx] = {
+                      ...next[actualIdx],
+                      actionCard: {
+                        ...oldCard,
+                        status: 'confirmed',
+                        txId: txId || oldCard.txId,
+                        whatsappText: receipt || msgText || oldCard.whatsappText,
+                      },
+                    };
+                    return next;
+                  }
+                  return prev;
+                });
+              }
             }
           }
         }
@@ -1673,13 +1861,7 @@ export default function App() {
                       (ev) => queuedEvents.push(ev)
                     )
                   : await executeGeminiToolCallOnClient(
-                      {
-                        shopId: currShopId,
-                        uid: user!.uid,
-                        role: currRole,
-                        lang: langRef.current,
-                        source: 'voice',
-                      },
+                      buildClientExecCtx('voice'),
                       toolNameStr,
                       (msg.args as Record<string, unknown>) || {},
                       (ev) => queuedEvents.push(ev)
@@ -1997,13 +2179,7 @@ export default function App() {
         );
       }
       return executeGeminiToolCallOnClient(
-        {
-          shopId: currShopId,
-          uid: user!.uid,
-          role: currRole,
-          lang: langRef.current,
-          source: 'voice',
-        },
+        buildClientExecCtx('voice'),
         toolName,
         toolArgs,
         (ev) => queuedEvents.push(ev)
@@ -2435,13 +2611,7 @@ export default function App() {
         void speakMunimText(staged.spokenReadback || staged.summaryHinglish);
         return;
       }
-      const execCtx: ClientExecContext = {
-        shopId: currShopId,
-        uid: user!.uid,
-        role: currRole,
-        lang: currLang,
-        source: 'ui',
-      };
+      const execCtx = buildClientExecCtx('ui');
       enforceRbac(execCtx.role, toolName, currLang);
       const { normalizedArgs, summaryHinglish, spokenReadback } = await buildClientReadback(
         execCtx,
@@ -2475,25 +2645,19 @@ export default function App() {
     setConfirmationBusy(true);
     const localTimer = pendingTimersRef.current.get(id) || startActionTimer();
     try {
-      const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
-      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       const currLang = langRef.current;
       const toolKind = pendingConfirmation?.toolName || 'update_stock';
       const label = pendingConfirmation?.summaryHinglish || toolKind;
       const out = juryModeRef.current
         ? await confirmJuryAction(id, forceDuplicate, currLang)
         : await confirmClientAction(
-            {
-              shopId: currShopId,
-              uid: user!.uid,
-              role: currRole,
-              lang: currLang,
-              source: 'ui',
-            },
+            buildClientExecCtx('ui'),
             id,
             forceDuplicate
           );
       const res = (out.result || {}) as Record<string, unknown>;
+      const isProposalPending = DELEGATION_FEATURE_ACTIVE && res.pendingApproval === true;
+      const proposalSummary = typeof res.summaryText === 'string' ? res.summaryText : undefined;
       const txId =
         typeof res.txId === 'string'
           ? res.txId
@@ -2508,26 +2672,43 @@ export default function App() {
           : undefined;
 
       pendingTimersRef.current.delete(id);
-      const savedEv = trackTimedWorkflow(
-        workflowFromToolName(toolKind),
-        localTimer(),
-        label,
-        'ui'
-      );
-      const savedHint = OWNER_UX_COPY[currLang].savedFasterToast(savedEv.savedSec);
-
       setPendingConfirmation(null);
       setDuplicateWarning(null);
-      updateActionCardByConfirmation(
-        id,
-        {
-          status: 'confirmed',
-          txId,
-          ...(receiptText ? { whatsappText: receiptText } : {}),
-        },
-        receiptText || UI_COPY[currLang].app.ledgerSaved
-      );
-      showToast(`${receiptText || UI_COPY[currLang].app.ledgerSaved} · ${savedHint}`, 'success');
+
+      if (isProposalPending) {
+        const pendingMsg = `Submitted for Owner Approval${
+          proposalSummary ? `: ${proposalSummary}` : ''
+        }`;
+        updateActionCardByConfirmation(
+          id,
+          {
+            status: 'pending',
+            title: 'Pending Owner Approval',
+            detail: proposalSummary || label,
+          },
+          pendingMsg
+        );
+        showToast(pendingMsg, 'info');
+      } else {
+        const savedEv = trackTimedWorkflow(
+          workflowFromToolName(toolKind),
+          localTimer(),
+          label,
+          'ui'
+        );
+        const savedHint = OWNER_UX_COPY[currLang].savedFasterToast(savedEv.savedSec);
+
+        updateActionCardByConfirmation(
+          id,
+          {
+            status: 'confirmed',
+            txId,
+            ...(receiptText ? { whatsappText: receiptText } : {}),
+          },
+          receiptText || UI_COPY[currLang].app.ledgerSaved
+        );
+        showToast(`${receiptText || UI_COPY[currLang].app.ledgerSaved} · ${savedHint}`, 'success');
+      }
       await refreshBootstrap();
     } catch (err) {
       if (err instanceof ClientGuardrailError) {
@@ -2556,12 +2737,7 @@ export default function App() {
       if (juryModeRef.current) {
         await cancelJuryAction(id);
       } else {
-        const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
-        const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
-        await cancelClientAction(
-          { shopId: currShopId, uid: user!.uid, role: currRole, lang: langRef.current, source: 'ui' },
-          id
-        );
+        await cancelClientAction(buildClientExecCtx('ui'), id);
       }
       setPendingConfirmation(null);
       setDuplicateWarning(null);
@@ -2610,14 +2786,12 @@ export default function App() {
     if (!user && !juryModeRef.current) return;
     const stopTimer = startActionTimer();
     try {
-      const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
-      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       const currLang = langRef.current;
       if (juryModeRef.current) {
         await dispatchJuryTool('undo_last_action', { targetTxId: txId }, currLang);
       } else {
         await dispatchClientTool(
-          { shopId: currShopId, uid: user!.uid, role: currRole, lang: currLang, source: 'undo' },
+          buildClientExecCtx('undo'),
           'undo_last_action',
           { targetTxId: txId }
         );
@@ -2674,14 +2848,12 @@ export default function App() {
   const handleSimulateWhatsappUndo = async () => {
     if (!user && !juryModeRef.current) return;
     try {
-      const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
-      const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       const currLang = langRef.current;
       if (juryModeRef.current) {
         await dispatchJuryTool('undo_last_action', { targetTxId: null }, currLang);
       } else {
         await dispatchClientTool(
-          { shopId: currShopId, uid: user!.uid, role: currRole, lang: currLang, source: 'whatsapp' },
+          buildClientExecCtx('whatsapp'),
           'undo_last_action',
           { targetTxId: null }
         );
@@ -3193,6 +3365,28 @@ export default function App() {
                 <span>Admin Console (Key-Based Login)</span>
               </button>
 
+              {DELEGATION_FEATURE_ACTIVE && (
+                <button
+                  type="button"
+                  disabled={signingIn || !isFirebaseConfigured}
+                  onClick={() => {
+                    if (!termsAcceptedAt) {
+                      setTermsErrorHint(true);
+                      showToast(
+                        'Please accept the Terms of Use & Proprietary IP Policy to continue.',
+                        'error'
+                      );
+                      return;
+                    }
+                    setDelegateInviteOpen(true);
+                  }}
+                  className="mt-2.5 flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-orange-200 bg-orange-50/60 px-4 text-xs font-bold text-[#F97316] transition-colors hover:bg-orange-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <UserCheck className="h-4 w-4" />
+                  <span>Temporary Delegate Sign-In (Invite Code)</span>
+                </button>
+              )}
+
               {/* Binding IP & Terms Consent Gate */}
               <div
                 className={`mt-4 rounded-xl border p-3 text-left transition-colors ${
@@ -3249,6 +3443,39 @@ export default function App() {
           onClose={() => setLegalTermsOpen(false)}
           onAccept={acceptTermsPolicy}
         />
+        {DELEGATION_FEATURE_ACTIVE && LazyDelegateInviteModal && (
+          <Suspense fallback={null}>
+            <LazyDelegateInviteModal
+              open={delegateInviteOpen}
+              isJuryMode={false}
+              signedInEmail={null}
+              onClose={() => setDelegateInviteOpen(false)}
+              onRedeem={async (inviteCode) => {
+                if (!termsAcceptedAt) {
+                  setTermsErrorHint(true);
+                  throw new Error('Please accept the Terms & IP Policy before entering.');
+                }
+                redeemingDelegateRef.current = true;
+                try {
+                  const { user: signedInUser, googleAccessToken } = await signInWithGoogle();
+                  setHasDriveToken(Boolean(googleAccessToken));
+                  const sess = await redeemDelegationInviteInFirestore(signedInUser, inviteCode);
+                  setTranscripts([]);
+                  setPendingConfirmation(null);
+                  setDuplicateWarning(null);
+                  setActiveTab('counter');
+                  showToast(
+                    `Scoped delegate access active for ${sess.shopName}.`,
+                    'success'
+                  );
+                } finally {
+                  redeemingDelegateRef.current = false;
+                }
+                await refreshBootstrap();
+              }}
+            />
+          </Suspense>
+        )}
       </div>
     );
   }
@@ -3391,6 +3618,172 @@ export default function App() {
     );
   }
 
+  const handleCreateDelegationGrant = async (input: {
+    delegateName: string;
+    scopeNote: string;
+    durationHours: number;
+  }): Promise<DelegationGrantDTO> => {
+    if (!DELEGATION_FEATURE_ACTIVE) {
+      throw new Error('Delegation feature is disabled.');
+    }
+    const currShop = bootstrapRef.current;
+    if (!currShop) throw new Error('Shop data not loaded.');
+    const created = juryMode
+      ? await createJuryDelegationGrant(input)
+      : await createDelegationGrantInFirestore(user!.uid, {
+          ownerName: user?.displayName || user?.email || 'Shop Owner',
+          shopId: currShop.shop.id,
+          shopName: currShop.shop.name,
+          delegateName: input.delegateName,
+          scopeNote: input.scopeNote,
+          durationHours: input.durationHours,
+        });
+    await refreshBootstrap();
+    showToast(`Delegate code ${created.inviteCode} created (${created.durationHours}h).`, 'success');
+    return created;
+  };
+
+  const handleRevokeDelegationGrant = async (grant: DelegationGrantDTO) => {
+    if (!DELEGATION_FEATURE_ACTIVE) return;
+    if (juryMode) {
+      await revokeJuryDelegationGrant(grant.id);
+    } else if (user && bootstrapRef.current) {
+      await revokeDelegationGrantInFirestore(user.uid, bootstrapRef.current.shop.id, grant);
+    }
+    await refreshBootstrap();
+    showToast(`Revoked temporary access for ${grant.delegateName}.`, 'info');
+  };
+
+  const handleRedeemDelegateInvite = async (inviteCode: string) => {
+    if (!DELEGATION_FEATURE_ACTIVE) {
+      throw new Error('Delegation feature is disabled.');
+    }
+    if (isMicActive) {
+      await stopLiveVoice();
+    }
+    if (juryMode) {
+      const sess = await redeemJuryDelegationInvite(inviteCode);
+      setTranscripts([]);
+      setPendingConfirmation(null);
+      setDuplicateWarning(null);
+      setShopLoginOpen(false);
+      setActiveTab('counter');
+      await refreshBootstrap();
+      showToast(`Delegate Sandbox active (${sess.delegateName}).`, 'success');
+      return;
+    }
+    redeemingDelegateRef.current = true;
+    try {
+      let targetUser = user;
+      if (!targetUser) {
+        const res = await signInWithGoogle();
+        targetUser = res.user;
+        setHasDriveToken(Boolean(res.googleAccessToken));
+      }
+      const sess = await redeemDelegationInviteInFirestore(targetUser, inviteCode);
+      setTranscripts([]);
+      setPendingConfirmation(null);
+      setDuplicateWarning(null);
+      setShopLoginOpen(false);
+      setActiveTab('counter');
+      showToast(`Scoped delegate access active for ${sess.shopName}.`, 'success');
+    } finally {
+      redeemingDelegateRef.current = false;
+    }
+    await refreshBootstrap();
+  };
+
+  const handleApproveProposal = async (proposalId: string) => {
+    if (!DELEGATION_FEATURE_ACTIVE) return;
+    setProposalReviewBusyId(proposalId);
+    try {
+      if (juryMode) {
+        await reviewJuryDelegationProposal(proposalId, 'approved');
+      } else if (user && bootstrapRef.current) {
+        await reviewDelegationProposalInFirestore(
+          user.uid,
+          bootstrapRef.current.shop.id,
+          proposalId,
+          'approved'
+        );
+      }
+      showToast('Approved & applied to official shop ledger.', 'success');
+      await refreshBootstrap();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Approval failed', 'error');
+    } finally {
+      setProposalReviewBusyId(null);
+    }
+  };
+
+  const handleRejectProposal = async (proposalId: string, reason?: string) => {
+    if (!DELEGATION_FEATURE_ACTIVE) return;
+    setProposalReviewBusyId(proposalId);
+    try {
+      if (juryMode) {
+        await reviewJuryDelegationProposal(proposalId, 'rejected', reason);
+      } else if (user && bootstrapRef.current) {
+        await reviewDelegationProposalInFirestore(
+          user.uid,
+          bootstrapRef.current.shop.id,
+          proposalId,
+          'rejected',
+          reason
+        );
+      }
+      showToast('Proposal rejected.', 'info');
+      await refreshBootstrap();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Rejection failed', 'error');
+    } finally {
+      setProposalReviewBusyId(null);
+    }
+  };
+
+  const handleSimulateJuryDelegateSession = async (grant?: DelegationGrantDTO) => {
+    if (!DELEGATION_FEATURE_ACTIVE || !juryMode) return;
+    const targetGrant =
+      grant && !isGrantExpired(grant)
+        ? grant
+        : await createJuryDelegationGrant({
+            delegateName: 'Ramesh (Branch Manager)',
+            scopeNote: 'UAT counter & stock delegation preview',
+            durationHours: 8,
+          });
+    await handleRedeemDelegateInvite(targetGrant.inviteCode);
+  };
+
+  const handleSimulateJuryOverdue2h = async () => {
+    if (!DELEGATION_FEATURE_ACTIVE || !juryMode) return;
+    const overdueProp = await simulateJuryOverdueProposal2h();
+    await refreshBootstrap();
+    const updated = getJuryBootstrap(langRef.current).delegationProposals || [];
+    syncApprovalAlertsForOwner(updated, (pid) => {
+      setFocusedProposalId(pid);
+      setApprovalCardDismissed(false);
+    });
+    setFocusedProposalId(overdueProp.id);
+    setApprovalCardDismissed(false);
+    showToast('Simulated 2h+ unactioned delegate proposal alert.', 'info');
+  };
+
+  const handleExitDelegateToOwner = async () => {
+    if (!juryMode) {
+      void signOutUser();
+      return;
+    }
+    if (isMicActive) {
+      await stopLiveVoice();
+    }
+    await switchJuryBackToOwner();
+    setTranscripts([]);
+    setPendingConfirmation(null);
+    setDuplicateWarning(null);
+    setActiveTab('counter');
+    await refreshBootstrap();
+    showToast('Returned to Owner view.', 'success');
+  };
+
   if (shopLoginOpen && bootstrap) {
     return (
       <ShopLoginGate
@@ -3402,20 +3795,49 @@ export default function App() {
         onSwitchShop={handleSwitchShop}
         onBackToShop={() => setShopLoginOpen(false)}
         onSignOut={handleSignOutOrExit}
+        delegationEnabled={DELEGATION_FEATURE_ACTIVE}
+        onOpenDelegateInvite={() => {
+          setShopLoginOpen(false);
+          setDelegateInviteOpen(true);
+        }}
       />
     );
   }
 
-  const navItems: Array<{ key: TabKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  const activeRole = bootstrap?.user.activeRole || 'owner';
+  const activeLangMeta = LANGUAGE_META_BY_CODE[lang];
+
+  const allNavItems: Array<{ key: TabKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { key: 'counter', label: copy.nav.counter, icon: Mic },
     { key: 'stock', label: copy.nav.stock, icon: Package },
     { key: 'cashflow', label: copy.nav.cashflow, icon: IndianRupee },
     { key: 'analytics', label: copy.nav.analytics, icon: BarChart3 },
     { key: 'logs', label: copy.nav.logs, icon: History },
   ];
+  const navItems =
+    activeRole === 'delegate'
+      ? allNavItems.filter((item) => item.key !== 'cashflow')
+      : allNavItems;
 
-  const activeRole = bootstrap?.user.activeRole || 'owner';
-  const activeLangMeta = LANGUAGE_META_BY_CODE[lang];
+  const effectiveProposals: DelegationProposalDTO[] = DELEGATION_FEATURE_ACTIVE
+    ? !juryMode && user && activeRole === 'owner'
+      ? liveDelegationProposals
+      : bootstrap?.delegationProposals || []
+    : [];
+  const pendingProposals = effectiveProposals.filter((p) => p.status === 'pending');
+  const delegateExpired = Boolean(
+    DELEGATION_FEATURE_ACTIVE &&
+      activeRole === 'delegate' &&
+      bootstrap?.delegationSession &&
+      isGrantExpired(bootstrap.delegationSession, delegationNowMs)
+  );
+  const delegateCountdownLabel =
+    DELEGATION_FEATURE_ACTIVE &&
+    activeRole === 'delegate' &&
+    bootstrap?.delegationSession &&
+    !delegateExpired
+      ? formatRemainingGrantTime(bootstrap.delegationSession.expiresAtMs, delegationNowMs)
+      : null;
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-[#FAF9F6] text-slate-900">
@@ -3479,21 +3901,44 @@ export default function App() {
 
         <div className="space-y-2 border-t border-slate-200 pt-4">
           <PWAInstallButton />
-          <button
-            type="button"
-            onClick={() => setPinModalOpen(true)}
-            className="flex min-h-[40px] w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              {activeRole === 'owner' ? (
-                <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
-              ) : (
-                <Lock className="h-4 w-4 text-[#F97316]" />
+          {activeRole === 'delegate' ? (
+            <div className="space-y-1.5">
+              <div className="flex min-h-[40px] w-full items-center justify-between rounded-xl border border-orange-200 bg-orange-50/70 px-3 text-xs font-semibold text-slate-800">
+                <span className="inline-flex items-center gap-1.5 text-[#F97316]">
+                  <UserCheck className="h-4 w-4" />
+                  <span>Delegate</span>
+                </span>
+                <span className="font-mono text-[11px] text-slate-600">
+                  {delegateCountdownLabel || 'Scoped'}
+                </span>
+              </div>
+              {juryMode && (
+                <button
+                  type="button"
+                  onClick={() => void handleExitDelegateToOwner()}
+                  className="flex min-h-[36px] w-full items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  Return to Owner View
+                </button>
               )}
-              {activeRole === 'owner' ? copy.header.ownerMode : copy.header.staffMode}
-            </span>
-            <span className="text-slate-500">{copy.header.switchRole}</span>
-          </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setPinModalOpen(true)}
+              className="flex min-h-[40px] w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                {activeRole === 'owner' ? (
+                  <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
+                ) : (
+                  <Lock className="h-4 w-4 text-[#F97316]" />
+                )}
+                {activeRole === 'owner' ? copy.header.ownerMode : copy.header.staffMode}
+              </span>
+              <span className="text-slate-500">{copy.header.switchRole}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -3523,6 +3968,17 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
+          {DELEGATION_FEATURE_ACTIVE && activeRole === 'owner' && pendingProposals.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setApprovalCardDismissed(false)}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-orange-300 bg-orange-50 px-3 text-xs font-bold text-[#F97316] hover:bg-orange-100 whitespace-nowrap shrink-0"
+            >
+              <Bell className="h-3.5 w-3.5" />
+              <span>{pendingProposals.length} Pending</span>
+            </button>
+          )}
+
           {/* Native-Script Language Picker Button */}
           <button
             type="button"
@@ -3537,18 +3993,31 @@ export default function App() {
             <span>{activeLangMeta.nativeName}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setPinModalOpen(true)}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap shrink-0"
-          >
-            {activeRole === 'owner' ? (
-              <ShieldCheck className="h-3.5 w-3.5 text-[#16A34A]" />
-            ) : (
-              <Lock className="h-3.5 w-3.5 text-[#F97316]" />
-            )}
-            <span>{activeRole === 'owner' ? copy.header.ownerShort : copy.header.staffShort}</span>
-          </button>
+          {activeRole === 'delegate' ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (juryMode) void handleExitDelegateToOwner();
+              }}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 px-3 text-xs font-semibold text-[#F97316] whitespace-nowrap shrink-0"
+            >
+              <UserCheck className="h-3.5 w-3.5" />
+              <span>Delegate · {delegateCountdownLabel || 'Scoped'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setPinModalOpen(true)}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap shrink-0"
+            >
+              {activeRole === 'owner' ? (
+                <ShieldCheck className="h-3.5 w-3.5 text-[#16A34A]" />
+              ) : (
+                <Lock className="h-3.5 w-3.5 text-[#F97316]" />
+              )}
+              <span>{activeRole === 'owner' ? copy.header.ownerShort : copy.header.staffShort}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -3569,6 +4038,18 @@ export default function App() {
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {DELEGATION_FEATURE_ACTIVE && activeRole === 'owner' && pendingProposals.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setApprovalCardDismissed(false)}
+              aria-label={`${pendingProposals.length} pending delegate approvals`}
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-orange-300 bg-orange-50 px-2 text-xs font-bold text-[#F97316] whitespace-nowrap shrink-0"
+            >
+              <Bell className="h-3.5 w-3.5" />
+              <span>{pendingProposals.length}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -3582,18 +4063,31 @@ export default function App() {
             <span>{activeLangMeta.nativeName}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setPinModalOpen(true)}
-            className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0"
-          >
-            {activeRole === 'owner' ? (
-              <ShieldCheck className="h-3.5 w-3.5 text-[#16A34A]" />
-            ) : (
-              <Lock className="h-3.5 w-3.5 text-[#F97316]" />
-            )}
-            <span>{activeRole === 'owner' ? copy.header.ownerShort : copy.header.staffShort}</span>
-          </button>
+          {activeRole === 'delegate' ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (juryMode) void handleExitDelegateToOwner();
+              }}
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-orange-200 bg-orange-50 px-2.5 text-xs font-semibold text-[#F97316] whitespace-nowrap shrink-0"
+            >
+              <UserCheck className="h-3.5 w-3.5" />
+              <span>{delegateCountdownLabel || 'Delegate'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setPinModalOpen(true)}
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0"
+            >
+              {activeRole === 'owner' ? (
+                <ShieldCheck className="h-3.5 w-3.5 text-[#16A34A]" />
+              ) : (
+                <Lock className="h-3.5 w-3.5 text-[#F97316]" />
+              )}
+              <span>{activeRole === 'owner' ? copy.header.ownerShort : copy.header.staffShort}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -3693,6 +4187,23 @@ export default function App() {
           <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
             {copy.app.syncingLedger}
           </div>
+        ) : delegateExpired ? (
+          <div className="mx-auto max-w-md rounded-2xl border border-red-200 bg-white p-8 text-center shadow-sm">
+            <Clock className="mx-auto h-10 w-10 text-[#DC2626]" />
+            <h2 className="mt-3 text-lg font-extrabold text-slate-900">
+              Temporary Delegate Access Expired
+            </h2>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+              Your scheduled access window for {bootstrap.shop.name} has ended automatically. Ask the store owner for a new time-bound invite code if further access is needed.
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleExitDelegateToOwner()}
+              className="mt-5 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#F97316] px-5 text-xs font-bold text-white hover:bg-orange-600"
+            >
+              {juryMode ? 'Return to Owner View' : copy.header.signOut}
+            </button>
+          </div>
         ) : (
           <>
             {activeTab === 'counter' && (
@@ -3729,6 +4240,12 @@ export default function App() {
                 onUnlockAudioOutput={() => void handleUnlockAudioOutput()}
                 onReplayMessageVoice={handleReplayMessageVoice}
                 onRunJuryPreset={handleRunJuryPreset}
+                delegateCountdownLabel={delegateCountdownLabel}
+                onOpenDelegateRequests={
+                  DELEGATION_FEATURE_ACTIVE && activeRole === 'delegate'
+                    ? () => setActiveTab('logs')
+                    : undefined
+                }
               />
             )}
 
@@ -3738,10 +4255,20 @@ export default function App() {
                 lang={lang}
                 onStageConfirmation={handleStageConfirmation}
                 onOpenPinModal={() => setPinModalOpen(true)}
+                delegateNoticeText={
+                  DELEGATION_FEATURE_ACTIVE && activeRole === 'delegate'
+                    ? 'Delegate scope: stock updates submit to the Owner Approval Queue before changing live balances.'
+                    : undefined
+                }
+                onOpenPendingRequests={
+                  DELEGATION_FEATURE_ACTIVE && activeRole === 'delegate'
+                    ? () => setActiveTab('logs')
+                    : undefined
+                }
               />
             )}
 
-            {activeTab === 'cashflow' && (
+            {activeTab === 'cashflow' && activeRole !== 'delegate' && (
               <CashflowView
                 data={bootstrap}
                 lang={lang}
@@ -3769,6 +4296,27 @@ export default function App() {
                 abuseAuditLogs={abuseAuditLogs}
                 onUndoTx={handleUndoTx}
                 onSimulateWhatsappUndo={handleSimulateWhatsappUndo}
+                delegationPanelSlot={
+                  DELEGATION_FEATURE_ACTIVE ? (
+                    <Suspense fallback={null}>
+                      {activeRole === 'owner' && LazyDelegationHistoryView ? (
+                        <LazyDelegationHistoryView
+                          proposals={effectiveProposals}
+                          lang={lang}
+                          busyProposalId={proposalReviewBusyId}
+                          onApprove={handleApproveProposal}
+                          onReject={handleRejectProposal}
+                          onOpenManager={() => setDelegationManagerOpen(true)}
+                        />
+                      ) : activeRole === 'delegate' && LazyDelegatePendingRequestsPanel ? (
+                        <LazyDelegatePendingRequestsPanel
+                          proposals={effectiveProposals}
+                          lang={lang}
+                        />
+                      ) : null}
+                    </Suspense>
+                  ) : undefined
+                }
               />
             )}
           </>
@@ -3777,7 +4325,9 @@ export default function App() {
 
       {/* Mobile Bottom Thumb Tab Bar (<lg, 60px height) */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-30 grid h-[60px] grid-cols-5 border-t border-[#E5E7EB] bg-white lg:hidden"
+        className={`fixed inset-x-0 bottom-0 z-30 grid h-[60px] ${
+          navItems.length === 4 ? 'grid-cols-4' : 'grid-cols-5'
+        } border-t border-[#E5E7EB] bg-white lg:hidden`}
         aria-label="Primary navigation"
       >
         {navItems.map((item) => {
@@ -3811,13 +4361,15 @@ export default function App() {
       />
 
       {/* Owner/Staff PIN Switch Modal */}
-      <PinModal
-        open={pinModalOpen}
-        currentRole={activeRole}
-        lang={lang}
-        onClose={() => setPinModalOpen(false)}
-        onSwitchRole={handleSwitchRole}
-      />
+      {activeRole !== 'delegate' && (
+        <PinModal
+          open={pinModalOpen}
+          currentRole={activeRole}
+          lang={lang}
+          onClose={() => setPinModalOpen(false)}
+          onSwitchRole={handleSwitchRole}
+        />
+      )}
 
       {/* Excel (.xlsx / .csv) Upload & Live Import Modal */}
       <ExcelUploadModal
@@ -3865,6 +4417,8 @@ export default function App() {
         onOpenAdminDirect={() => void handleOpenAdminDirect()}
         onSaveVoiceSettings={handleSaveVoiceSettings}
         onTestHumanVoice={handleTestHumanVoice}
+        delegationEnabled={DELEGATION_FEATURE_ACTIVE}
+        onOpenDelegationManager={() => setDelegationManagerOpen(true)}
       />
 
       {/* Native-Script Language Picker Modal */}
@@ -3894,6 +4448,54 @@ export default function App() {
           onClose={() => setAdminPinModalOpen(false)}
           onVerifyPin={handleVerifyAdminPin}
         />
+      )}
+
+      {/* UAT-Only Delegation Modals & One-Tap Floating Approval Card */}
+      {DELEGATION_FEATURE_ACTIVE && (
+        <Suspense fallback={null}>
+          {activeRole === 'owner' &&
+            !approvalCardDismissed &&
+            pendingProposals.length > 0 &&
+            LazyFloatingApprovalCard && (
+              <LazyFloatingApprovalCard
+                proposals={effectiveProposals}
+                busyId={proposalReviewBusyId}
+                focusedProposalId={focusedProposalId}
+                onApprove={handleApproveProposal}
+                onReject={handleRejectProposal}
+                onOpenHistory={() => {
+                  setApprovalCardDismissed(true);
+                  setActiveTab('logs');
+                }}
+                onDismiss={() => setApprovalCardDismissed(true)}
+              />
+            )}
+
+          {activeRole === 'owner' && LazyDelegationManagerModal && (
+            <LazyDelegationManagerModal
+              open={delegationManagerOpen}
+              shopName={bootstrap?.shop.name || 'Kirana Store'}
+              grants={bootstrap?.delegationGrants || []}
+              isJuryMode={juryMode}
+              onClose={() => setDelegationManagerOpen(false)}
+              onCreateGrant={handleCreateDelegationGrant}
+              onRevokeGrant={handleRevokeDelegationGrant}
+              onOpenHistory={() => setActiveTab('logs')}
+              onSimulateDelegateSession={juryMode ? handleSimulateJuryDelegateSession : undefined}
+              onSimulateOverdue2h={juryMode ? handleSimulateJuryOverdue2h : undefined}
+            />
+          )}
+
+          {LazyDelegateInviteModal && (
+            <LazyDelegateInviteModal
+              open={delegateInviteOpen}
+              isJuryMode={juryMode}
+              signedInEmail={user?.email || null}
+              onClose={() => setDelegateInviteOpen(false)}
+              onRedeem={handleRedeemDelegateInvite}
+            />
+          )}
+        </Suspense>
       )}
     </div>
   );

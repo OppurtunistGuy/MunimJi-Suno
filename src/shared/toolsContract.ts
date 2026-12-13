@@ -3,7 +3,7 @@ import type { HumanVoiceName } from './voiceSafetyAndWake';
 
 export type { HumanVoiceName };
 
-export const USER_ROLES = ['owner', 'staff'] as const;
+export const USER_ROLES = ['owner', 'staff', 'delegate'] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 
 export const APP_LANGS = ['hi', 'mr', 'gu', 'te', 'kn', 'bn', 'ta', 'en'] as const;
@@ -208,6 +208,18 @@ export const UndoLastActionInputSchema = z.object({
   targetTxId: EntityIdSchema.optional().nullable(),
 });
 
+export const ProposeSaleEntryInputSchema = z.object({
+  requestId: z.string().uuid().optional(),
+  skuId: EntityIdSchema,
+  locationId: z.string().min(1).max(120),
+  qty: z.number().positive(),
+  unit: z.string().min(1),
+  saleAmountInr: z.number().nonnegative().optional().nullable(),
+  paymentMode: z.enum(['cash', 'upi', 'credit']).default('cash'),
+  confirmation: ConfirmationEnvelopeSchema.default({ confirmedByUser: false }),
+  forceDuplicate: z.boolean().default(false),
+});
+
 export interface ToolSpec {
   name: string;
   executionMode: ExecutionMode;
@@ -230,7 +242,7 @@ export const TOOL_REGISTRY = {
     name: 'resolve_sku',
     executionMode: 'BLOCKING',
     schedulingPolicy: 'BLOCKING',
-    allowedRoles: ['owner', 'staff'],
+    allowedRoles: ['owner', 'staff', 'delegate'],
     requiresConfirmation: false,
     inputSchema: ResolveSkuInputSchema,
   },
@@ -238,7 +250,7 @@ export const TOOL_REGISTRY = {
     name: 'check_stock_all_locations',
     executionMode: 'NON_BLOCKING',
     schedulingPolicy: 'WHEN_IDLE',
-    allowedRoles: ['owner', 'staff'],
+    allowedRoles: ['owner', 'staff', 'delegate'],
     requiresConfirmation: false,
     inputSchema: CheckStockAllLocationsInputSchema,
   },
@@ -246,7 +258,7 @@ export const TOOL_REGISTRY = {
     name: 'get_inventory_overview',
     executionMode: 'NON_BLOCKING',
     schedulingPolicy: 'WHEN_IDLE',
-    allowedRoles: ['owner', 'staff'],
+    allowedRoles: ['owner', 'staff', 'delegate'],
     requiresConfirmation: false,
     inputSchema: GetInventoryOverviewInputSchema,
   },
@@ -254,9 +266,17 @@ export const TOOL_REGISTRY = {
     name: 'update_stock',
     executionMode: 'BLOCKING',
     schedulingPolicy: 'BLOCKING',
-    allowedRoles: ['owner', 'staff'],
+    allowedRoles: ['owner', 'staff', 'delegate'],
     requiresConfirmation: true,
     inputSchema: UpdateStockInputSchema,
+  },
+  propose_sale_entry: {
+    name: 'propose_sale_entry',
+    executionMode: 'BLOCKING',
+    schedulingPolicy: 'BLOCKING',
+    allowedRoles: ['owner', 'delegate'],
+    requiresConfirmation: true,
+    inputSchema: ProposeSaleEntryInputSchema,
   },
   transfer_stock: {
     name: 'transfer_stock',
@@ -502,6 +522,7 @@ export interface WeeklySalesPointDTO {
 }
 
 export interface AnalyticsReportDTO {
+  isDelegateRedacted?: boolean;
   weeklyTrend: WeeklySalesPointDTO[];
   paymentModeSplit: {
     upiInr: number;
@@ -512,14 +533,14 @@ export interface AnalyticsReportDTO {
   topFastMoving: Array<{
     skuId: string;
     canonicalName: string;
-    unitsSold: number;
+    unitsSold: number | null;
     unitLabel: string;
-    revenueInr: number;
+    revenueInr: number | null;
   }>;
   slowOrDeadStock: Array<{
     skuId: string;
     canonicalName: string;
-    totalBaseQty: number;
+    totalBaseQty: number | null;
     baseUnit: string;
     reason: 'zero_sales' | 'low_stock' | 'critical_stock';
   }>;
@@ -585,6 +606,70 @@ export interface AbuseAuditEventDTO {
   createdAt: string;
 }
 
+export type DelegationGrantStatus = 'pending_claim' | 'active' | 'revoked' | 'expired';
+export type DelegationProposalStatus = 'pending' | 'approved' | 'rejected';
+export type DelegationActionKind = 'stock_update' | 'sale_entry';
+
+export interface DelegationGrantDTO {
+  id: string;
+  inviteCode: string;
+  ownerUid: string;
+  ownerName: string;
+  shopId: string;
+  shopName: string;
+  delegateName: string;
+  scopeNote: string;
+  delegateUid: string | null;
+  delegateEmail: string | null;
+  durationHours: number;
+  status: DelegationGrantStatus;
+  expiresAtMs: number;
+  claimedAtMs: number | null;
+  revokedAtMs: number | null;
+  createdAt: string;
+}
+
+export interface DelegationProposalDTO {
+  id: string;
+  ownerUid: string;
+  shopId: string;
+  grantId: string;
+  delegateUid: string;
+  delegateName: string;
+  delegateEmail: string;
+  actionKind: DelegationActionKind;
+  summaryText: string;
+  skuId: string;
+  skuName: string;
+  locationId: string;
+  locationName: string;
+  spokenQty: number;
+  unit: string;
+  baseDeltaQty: number;
+  saleAmountInr: number | null;
+  paymentMode: 'cash' | 'upi' | 'credit' | null;
+  status: DelegationProposalStatus;
+  createdAtMs: number;
+  createdAt: string;
+  reviewedAtMs: number | null;
+  reviewedAt: string | null;
+  reviewedByUid: string | null;
+  appliedTxId: string | null;
+  rejectionReason: string | null;
+}
+
+export interface ActiveDelegationSessionDTO {
+  grantId: string;
+  inviteCode: string;
+  ownerUid: string;
+  shopId: string;
+  shopName: string;
+  delegateName: string;
+  delegateEmail: string;
+  expiresAtMs: number;
+  status: DelegationGrantStatus;
+}
+
 export interface ShopBootstrapDTO {
   shop: {
     id: string;
@@ -620,4 +705,7 @@ export interface ShopBootstrapDTO {
   receiptLogs: ReceiptLogDTO[];
   pendingConfirmation: PendingConfirmationDTO | null;
   unsyncedCount: number;
+  delegationSession?: ActiveDelegationSessionDTO | null;
+  delegationGrants?: DelegationGrantDTO[];
+  delegationProposals?: DelegationProposalDTO[];
 }

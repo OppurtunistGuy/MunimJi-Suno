@@ -17,6 +17,8 @@ interface StockViewProps {
   lang: AppLang;
   onStageConfirmation: (toolName: string, args: Record<string, unknown>) => Promise<void>;
   onOpenPinModal: () => void;
+  delegateNoticeText?: string;
+  onOpenPendingRequests?: () => void;
 }
 
 function StatusLabel({
@@ -62,7 +64,10 @@ export const StockView: React.FC<StockViewProps> = ({
   lang,
   onStageConfirmation,
   onOpenPinModal,
+  delegateNoticeText,
+  onOpenPendingRequests,
 }) => {
+  const isDelegate = data.user.activeRole === 'delegate';
   const copy = UI_COPY[lang].stock;
   const uxCopy = OWNER_UX_COPY[lang];
   const [search, setSearch] = useState('');
@@ -181,7 +186,7 @@ export const StockView: React.FC<StockViewProps> = ({
               {copy.lowAlerts}
             </button>
           </div>
-          {data.skus.length > 0 && data.locations.length >= 2 && (
+          {!isDelegate && data.skus.length > 0 && data.locations.length >= 2 && (
             <button
               type="button"
               onClick={() => openTransfer(filteredSkus[0] || data.skus[0])}
@@ -193,6 +198,24 @@ export const StockView: React.FC<StockViewProps> = ({
           )}
         </div>
       </div>
+
+      {isDelegate && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-orange-200 bg-orange-50/70 px-4 py-3 text-xs text-slate-800">
+          <p className="font-semibold">
+            {delegateNoticeText ||
+              'Delegate Scope: Stock updates are submitted to the Owner Approval Queue and only update inventory after approval.'}
+          </p>
+          {onOpenPendingRequests && (
+            <button
+              type="button"
+              onClick={onOpenPendingRequests}
+              className="min-h-[36px] rounded-xl border border-[#F97316] bg-white px-3 text-xs font-bold text-[#F97316] hover:bg-orange-50 shrink-0"
+            >
+              My Pending Requests
+            </button>
+          )}
+        </div>
+      )}
 
       {filteredSkus.length === 0 ? (
         <div className="rounded-2xl border border-[#E5E7EB] bg-white p-10 text-center text-sm text-slate-500">
@@ -207,7 +230,7 @@ export const StockView: React.FC<StockViewProps> = ({
                   <h3 className="truncate text-base font-bold text-slate-900">{sku.canonicalName}</h3>
                   <p className="mt-0.5 truncate text-xs text-slate-500">
                     {sku.aliases.slice(0, 2).join(', ')} · {sku.baseUnit}
-                    {typeof sku.unitPriceInr === 'number' && sku.unitPriceInr > 0
+                    {!isDelegate && typeof sku.unitPriceInr === 'number' && sku.unitPriceInr > 0
                       ? ` · ${copy.priceLabel}: ₹${sku.unitPriceInr.toLocaleString('en-IN')}`
                       : ''}
                   </p>
@@ -240,23 +263,27 @@ export const StockView: React.FC<StockViewProps> = ({
                 ))}
               </div>
 
-              <div className="mt-4 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3">
+              <div className={`mt-4 grid gap-2 border-t border-slate-100 pt-3 ${isDelegate ? 'grid-cols-1' : 'grid-cols-2'}`}>
                 <button
                   type="button"
                   onClick={() => openAdjust(sku)}
                   className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-xs font-semibold text-slate-800 transition-transform active:scale-[0.98] hover:bg-slate-50"
                 >
                   <Plus className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
-                  <span className="truncate">{copy.adjustBtn}</span>
+                  <span className="truncate">
+                    {isDelegate ? 'Propose Stock Update' : copy.adjustBtn}
+                  </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => openTransfer(sku)}
-                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-xs font-semibold text-slate-800 transition-transform active:scale-[0.98] hover:bg-slate-50"
-                >
-                  <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
-                  <span className="truncate">{copy.transferBtn}</span>
-                </button>
+                {!isDelegate && (
+                  <button
+                    type="button"
+                    onClick={() => openTransfer(sku)}
+                    className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-xs font-semibold text-slate-800 transition-transform active:scale-[0.98] hover:bg-slate-50"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
+                    <span className="truncate">{copy.transferBtn}</span>
+                  </button>
+                )}
               </div>
             </article>
           ))}
@@ -271,9 +298,13 @@ export const StockView: React.FC<StockViewProps> = ({
             className="w-full max-w-md rounded-2xl border border-[#E5E7EB] bg-white p-6 shadow-xl"
           >
             <h3 className="text-base font-bold text-slate-900">
-              {copy.adjustBtn} · {adjustTarget.canonicalName}
+              {isDelegate ? 'Propose Stock Change' : copy.adjustBtn} · {adjustTarget.canonicalName}
             </h3>
-            <p className="mt-1 text-xs text-slate-500">{copy.stageSubtitle}</p>
+            <p className="mt-1 text-xs text-slate-500">
+              {isDelegate
+                ? 'This proposal goes to the owner approval queue before updating official stock.'
+                : copy.stageSubtitle}
+            </p>
             <div className="mt-4 space-y-3">
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -358,7 +389,7 @@ export const StockView: React.FC<StockViewProps> = ({
                 type="submit"
                 className="min-h-[44px] flex-1 rounded-xl bg-[#F97316] px-2 text-sm font-semibold text-white hover:bg-orange-600"
               >
-                {copy.stageReadbackBtn}
+                {isDelegate ? 'Submit for Owner Approval' : copy.stageReadbackBtn}
               </button>
             </div>
           </form>

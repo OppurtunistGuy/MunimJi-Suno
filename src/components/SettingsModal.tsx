@@ -74,6 +74,8 @@ interface SettingsModalProps {
     voiceName: HumanVoiceName;
   }) => Promise<void>;
   onTestHumanVoice?: (voiceName: HumanVoiceName) => Promise<void>;
+  delegationEnabled?: boolean;
+  onOpenDelegationManager?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -108,7 +110,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenAdminDirect,
   onSaveVoiceSettings,
   onTestHumanVoice,
+  delegationEnabled = false,
+  onOpenDelegationManager,
 }) => {
+  const isDelegate = activeRole === 'delegate';
   const copy = UI_COPY[lang];
   const sCopy = copy.settings;
   const uxCopy = OWNER_UX_COPY[lang];
@@ -224,7 +229,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Wake Word, Multilingual Stop Phrases & Human Voice */}
-          {onSaveVoiceSettings && (
+          {!isDelegate && onSaveVoiceSettings && (
             <section className="rounded-xl border border-[#E5E7EB] bg-white p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -329,7 +334,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </section>
           )}
 
-          {/* Excel Import Section */}
+          {/* Excel Import Section (hidden for delegates) */}
+          {!isDelegate && (
           <section className="rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] p-4">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -350,8 +356,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <span>{sCopy.uploadExcelBtn}</span>
             </button>
           </section>
+          )}
 
-          {/* Google Sheets Section */}
+          {/* Google Sheets Section (hidden for delegates) */}
+          {!isDelegate && (
           <section className="rounded-xl border border-[#E5E7EB] bg-white p-4">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -485,41 +493,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </p>
             )}
           </section>
+          )}
+
+          {/* Owner-only Temporary Delegation & Approvals (UAT-gated) */}
+          {delegationEnabled && activeRole === 'owner' && onOpenDelegationManager && (
+            <section className="rounded-xl border border-orange-200 bg-orange-50/70 p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Temporary Delegation &amp; Approvals</h3>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                    Grant time-bound staff access codes, enable push approval alerts, and review delegate proposals.
+                  </p>
+                </div>
+                <ShieldCheck className="h-5 w-5 shrink-0 text-[#F97316]" />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenDelegationManager();
+                }}
+                className="mt-3 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F172A] px-4 text-xs font-bold text-white transition-transform active:scale-[0.98] hover:bg-slate-800"
+              >
+                <ShieldCheck className="h-4 w-4 text-[#F97316]" />
+                <span>Manage Temporary Delegates</span>
+              </button>
+            </section>
+          )}
 
           {/* Role, Shop Switcher, Install & Sign Out */}
           <section className="rounded-xl border border-[#E5E7EB] bg-white p-4">
             <h3 className="text-sm font-bold text-slate-900">{sCopy.accountTitle}</h3>
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenShopLogin();
-                }}
-                className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-[#F97316] bg-orange-50/50 px-3 text-xs font-semibold text-[#F97316] transition-transform active:scale-[0.98] hover:bg-orange-50"
-              >
-                <Store className="h-4 w-4" />
-                <span>{sCopy.switchShopBtn}</span>
-              </button>
+              {!isDelegate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenShopLogin();
+                  }}
+                  className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-[#F97316] bg-orange-50/50 px-3 text-xs font-semibold text-[#F97316] transition-transform active:scale-[0.98] hover:bg-orange-50"
+                >
+                  <Store className="h-4 w-4" />
+                  <span>{sCopy.switchShopBtn}</span>
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenPinModal();
-                }}
-                className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-[#FAF9F6]"
-              >
-                {activeRole === 'owner' ? (
-                  <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
-                ) : (
-                  <Lock className="h-4 w-4 text-[#F97316]" />
-                )}
-                <span>
-                  {activeRole === 'owner' ? copy.header.ownerMode : copy.header.staffMode} (
-                  {copy.header.switchRole})
-                </span>
-              </button>
+              {!isDelegate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenPinModal();
+                  }}
+                  className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-[#FAF9F6]"
+                >
+                  {activeRole === 'owner' ? (
+                    <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
+                  ) : (
+                    <Lock className="h-4 w-4 text-[#F97316]" />
+                  )}
+                  <span>
+                    {activeRole === 'owner' ? copy.header.ownerMode : copy.header.staffMode} (
+                    {copy.header.switchRole})
+                  </span>
+                </button>
+              )}
 
               <PWAInstallButton />
 

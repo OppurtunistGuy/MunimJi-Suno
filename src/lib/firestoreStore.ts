@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  onSnapshot,
   query,
   runTransaction,
   serverTimestamp,
@@ -12,7 +13,15 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type Unsubscribe,
 } from 'firebase/firestore';
+import { isDelegationEnabled } from '../shared/delegationFlag';
+import {
+  generateDelegationInviteCode,
+  isGrantExpired,
+  normalizeDelegationInviteCode,
+  redactAnalyticsForDelegate,
+} from '../shared/delegationPolicy';
 import {
   DEFAULT_HUMAN_VOICE,
   DEFAULT_WAKE_WORD,
@@ -30,12 +39,18 @@ import {
   isValidAppLang,
   normalizeAppLang,
   type AbuseAuditEventDTO,
+  type ActiveDelegationSessionDTO,
   type AdminPlanTier,
   type AdminShopDTO,
   type AdminShopStatus,
   type AnalyticsReportDTO,
   type AppLang,
   type CashflowBriefingDTO,
+  type DelegationActionKind,
+  type DelegationGrantDTO,
+  type DelegationGrantStatus,
+  type DelegationProposalDTO,
+  type DelegationProposalStatus,
   type ErrorCode,
   type InviteStatus,
   type IvrGuardrailStatus,
@@ -93,8 +108,16 @@ export interface ClientExecContext {
   shopId: string;
   uid: string;
   role: UserRole;
+  accountOwnerUid?: string;
+  grantId?: string;
+  delegateName?: string;
+  delegateEmail?: string;
   lang?: AppLang;
   source?: 'voice' | 'ui' | 'undo' | 'whatsapp';
+}
+
+function accountRootUid(ctx: ClientExecContext): string {
+  return ctx.accountOwnerUid || ctx.uid;
 }
 
 async function sha256Hex(raw: string): Promise<string> {
@@ -782,7 +805,6 @@ async function seedSingleStore(accountUid: string, bp: SeedStoreBlueprint): Prom
     });
   });
   addSeedRollupsToBatch(batch, accountUid, bp.shopId, seedSales);
-  addSeedRollupsToBatch(batch, accountUid, bp.shopId, seedSales);
 
   const sParle = bp.skus[2] || s0;
   batch.set(storeSubdocRef(accountUid, bp.shopId, 'inventory_ledger', `${bp.shopId}_tx_seed_1`), {
@@ -1046,9 +1068,6 @@ async function repairOrLoadBlueprintStore(
       ops += 1;
     }
   });
-  if (saleIdsExisting.size === 0) {
-    ops += addSeedRollupsToBatch(batch, accountUid, bp.shopId, seedSales);
-  }
   if (saleIdsExisting.size === 0) {
     ops += addSeedRollupsToBatch(batch, accountUid, bp.shopId, seedSales);
   }
@@ -2004,7 +2023,416 @@ export async function triggerRoutinePreviewInFirestore(ctx: ClientExecContext, s
   return message;
 }
 
+export async function resolveActiveDelegateMembership(delegateUid: string): Promise<ActiveDelegationSessionDTO | null> {
+  if (!isDelegationEnabled() || !delegateUid) return null;
+  const memRef = doc(firestore, 'delegate_memberships', delegateUid);
+  let snap;
+  try {
+    snap = await getDoc(memRef);
+  } catch {
+    return null;
+  }
+  if (!snap || !snap.exists()) return null;
+  const d = snap.data() as {
+    grantId: string;
+    inviteCode: string;
+    ownerUid: string;
+    shopId: string;
+    shopName: string;
+    delegateName: string;
+    delegateEmail: string;
+    expiresAtMs: number;
+    status: DelegationGrantStatus;
+  };
+  const expired = isGrantExpired({ status: d.status, expiresAtMs: Number(d.expiresAtMs) });
+  return {
+    grantId: d.grantId,
+    inviteCode: d.inviteCode,
+    ownerUid: d.ownerUid,
+    shopId: d.shopId,
+    shopName: d.shopName,
+    delegateName: d.delegateName,
+    delegateEmail: d.delegateEmail,
+    expiresAtMs: Number(d.expiresAtMs),
+    status: d.status === 'revoked' ? 'revoked' : expired ? 'expired' : 'active',
+  };
+}
+
+function toDelegationGrantDTO(
+  id: string,
+  d: {
+    inviteCode: string;
+    ownerUid: string;
+    ownerName: string;
+    shop_id: string;
+    shopName: string;
+    delegateName: string;
+    scopeNote: string;
+    delegateUid?: string;
+    delegateEmail?: string;
+    durationHours: number;
+    status: DelegationGrantStatus;
+    expiresAtMs: number;
+    claimedAtMs?: number;
+    revokedAtMs?: number;
+    createdAt: unknown;
+  }
+): DelegationGrantDTO {
+  const expired =
+    (d.status === 'active' || d.status === 'pending_claim') && Date.now() >= Number(d.expiresAtMs);
+  return {
+    id,
+    inviteCode: d.inviteCode,
+    ownerUid: d.ownerUid,
+    ownerName: d.ownerName,
+    shopId: d.shop_id,
+    shopName: d.shopName,
+    delegateName: d.delegateName,
+    scopeNote: d.scopeNote || '',
+    delegateUid: d.delegateUid || null,
+    delegateEmail: d.delegateEmail || null,
+    durationHours: Number(d.durationHours),
+    status: d.status === 'revoked' ? 'revoked' : expired ? 'expired' : d.status,
+    expiresAtMs: Number(d.expiresAtMs),
+    claimedAtMs: typeof d.claimedAtMs === 'number' ? d.claimedAtMs : null,
+    revokedAtMs: typeof d.revokedAtMs === 'number' ? d.revokedAtMs : null,
+    createdAt: tsToIso(d.createdAt),
+  };
+}
+
+function toDelegationProposalDTO(
+  id: string,
+  d: {
+    ownerUid: string;
+    shop_id: string;
+    grantId: string;
+    delegateUid: string;
+    delegateName: string;
+    delegateEmail: string;
+    actionKind: DelegationActionKind;
+    summaryText: string;
+    skuId: string;
+    skuName: string;
+    locationId: string;
+    locationName: string;
+    spokenQty: number;
+    unit: string;
+    baseDeltaQty: number;
+    saleAmountInr?: number;
+    paymentMode?: 'cash' | 'upi' | 'credit';
+    status: DelegationProposalStatus;
+    createdAtMs: number;
+    reviewedAtMs?: number;
+    reviewedByUid?: string;
+    appliedTxId?: string;
+    rejectionReason?: string;
+    createdAt: unknown;
+  }
+): DelegationProposalDTO {
+  return {
+    id,
+    ownerUid: d.ownerUid,
+    shopId: d.shop_id,
+    grantId: d.grantId,
+    delegateUid: d.delegateUid,
+    delegateName: d.delegateName,
+    delegateEmail: d.delegateEmail,
+    actionKind: d.actionKind,
+    summaryText: d.summaryText,
+    skuId: d.skuId,
+    skuName: d.skuName,
+    locationId: d.locationId,
+    locationName: d.locationName,
+    spokenQty: Number(d.spokenQty),
+    unit: d.unit,
+    baseDeltaQty: Number(d.baseDeltaQty),
+    saleAmountInr: typeof d.saleAmountInr === 'number' ? d.saleAmountInr : null,
+    paymentMode: d.paymentMode || null,
+    status: d.status,
+    createdAtMs: Number(d.createdAtMs),
+    createdAt: tsToIso(d.createdAt),
+    reviewedAtMs: typeof d.reviewedAtMs === 'number' ? d.reviewedAtMs : null,
+    reviewedAt: typeof d.reviewedAtMs === 'number' ? new Date(d.reviewedAtMs).toISOString() : null,
+    reviewedByUid: d.reviewedByUid || null,
+    appliedTxId: d.appliedTxId || null,
+    rejectionReason: d.rejectionReason || null,
+  };
+}
+
+export async function syncDelegateReportSummary(
+  ownerUid: string,
+  shopId: string,
+  report: AnalyticsReportDTO
+): Promise<void> {
+  if (!isDelegationEnabled()) return;
+  const summaryRef = storeSubdocRef(ownerUid, shopId, 'delegate_report_summary', 'latest');
+  const payload = {
+    ownerUid,
+    shop_id: shopId,
+    topFastMovingNames: report.topFastMoving.slice(0, 10).map((t) => t.canonicalName.slice(0, 150)),
+    slowStockItems: report.slowOrDeadStock.slice(0, 20).map((s) => ({
+      skuId: s.skuId,
+      canonicalName: s.canonicalName.slice(0, 150),
+      reason: s.reason,
+    })),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await setDoc(summaryRef, payload);
+  } catch (err) {
+    console.warn('syncDelegateReportSummary warning:', err);
+  }
+}
+
+async function loadDelegateBootstrap(
+  user: User,
+  session: ActiveDelegationSessionDTO,
+  preferredLangHint?: AppLang
+): Promise<ShopBootstrapDTO> {
+  const { ownerUid, shopId } = session;
+  const isActive = session.status === 'active';
+
+  if (!isActive) {
+    const emptyAnalytics: AnalyticsReportDTO = redactAnalyticsForDelegate({
+      weeklyTrend: [],
+      paymentModeSplit: { upiInr: 0, cashInr: 0, creditInr: 0, totalInr: 0 },
+      topFastMoving: [],
+      slowOrDeadStock: [],
+      branchInventoryValues: [],
+      stockHealthCounts: { inStock: 0, low: 0, critical: 0, totalCells: 0 },
+    });
+    return {
+      shop: {
+        id: shopId,
+        name: session.shopName,
+        city: 'India',
+        ownerPhone: '',
+        sheetId: null,
+        sheetTitle: null,
+        morningBriefingTime: '09:30',
+        eveningBriefingTime: '21:00',
+        morningRoutineEnabled: false,
+        eveningRoutineEnabled: false,
+        adminStatus: 'active',
+        preferredLanguage: preferredLangHint || 'hi',
+        wakeWord: DEFAULT_WAKE_WORD,
+        stopKeywords: [],
+        voiceName: DEFAULT_HUMAN_VOICE,
+      },
+      user: {
+        uid: user.uid,
+        email: user.email || session.delegateEmail,
+        name: session.delegateName || user.displayName || 'Delegate',
+        activeRole: 'delegate',
+      },
+      availableShops: [
+        {
+          shopId,
+          name: session.shopName,
+          city: 'India',
+          planTier: 'starter',
+          status: 'active',
+          isSeeded: true,
+        },
+      ],
+      locations: [],
+      skus: [],
+      parties: [],
+      salesSummary: null,
+      cashflowBriefing: null,
+      analyticsReport: emptyAnalytics,
+      voiceLogs: [],
+      receiptLogs: [],
+      pendingConfirmation: null,
+      unsyncedCount: 0,
+      delegationSession: session,
+      delegationGrants: [],
+      delegationProposals: [],
+    };
+  }
+
+  const [storeSnap, locs, allSkus, allBalances, summarySnap, ownProposalsSnap] = await Promise.all([
+    getDoc(storeDocRef(ownerUid, shopId)).catch((err) =>
+      handleFirestoreError(err, OperationType.GET, `shops/${ownerUid}/stores/${shopId}`)
+    ),
+    listStoreSubcollection<{ name: string; isDefault: boolean }>(ownerUid, shopId, 'locations'),
+    listStoreSubcollection<{
+      canonicalName: string;
+      aliases: string[];
+      baseUnit: string;
+      unitMultipliers: Record<string, number>;
+      lowStockThreshold: number;
+      unitPriceInr?: number;
+    }>(ownerUid, shopId, 'skus'),
+    listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
+      ownerUid,
+      shopId,
+      'stock_balances'
+    ),
+    getDoc(storeSubdocRef(ownerUid, shopId, 'delegate_report_summary', 'latest')).catch(() => null),
+    getDocs(
+      query(
+        collection(firestore, 'shops', ownerUid, 'stores', shopId, 'delegation_proposals'),
+        where('ownerUid', '==', ownerUid),
+        where('shop_id', '==', shopId),
+        where('delegateUid', '==', user.uid)
+      )
+    ).catch(() => null),
+  ]);
+
+  const storeData = storeSnap.exists() ? (storeSnap.data() as Record<string, unknown>) : {};
+  const savedStoreLang = isValidAppLang(storeData.preferredLanguage) ? storeData.preferredLanguage : null;
+  const sortedLocs = [...locs].sort(
+    (a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name)
+  );
+  const balLookup = new Map(allBalances.map((b) => [`${b.skuId}:${b.locationId}`, Number(b.baseQty)]));
+
+  const skuDtos: StockSkuDTO[] = allSkus
+    .sort((a, b) => a.canonicalName.localeCompare(b.canonicalName))
+    .map((sku) => {
+      const threshold = Number(sku.lowStockThreshold);
+      let totalBaseQty = 0;
+      const cells = sortedLocs.map((loc) => {
+        const qty = balLookup.get(`${sku.id}:${loc.id}`) ?? 0;
+        totalBaseQty += qty;
+        return {
+          locationId: loc.id,
+          locationName: loc.name,
+          baseQty: qty,
+          status: computeStockStatus(qty, threshold),
+        };
+      });
+      return {
+        id: sku.id,
+        canonicalName: sku.canonicalName,
+        aliases: sku.aliases || [],
+        baseUnit: sku.baseUnit,
+        unitMultipliers: sku.unitMultipliers || {},
+        lowStockThreshold: threshold,
+        unitPriceInr: null,
+        totalBaseQty,
+        locations: cells,
+      };
+    });
+
+  let topFastMovingNames: string[] = [];
+  let slowStockItems: Array<{ skuId: string; canonicalName: string; reason: 'zero_sales' | 'low_stock' | 'critical_stock' }> = [];
+  if (summarySnap && summarySnap.exists()) {
+    const sumData = summarySnap.data() as {
+      topFastMovingNames?: string[];
+      slowStockItems?: Array<{ skuId: string; canonicalName: string; reason: 'zero_sales' | 'low_stock' | 'critical_stock' }>;
+    };
+    topFastMovingNames = Array.isArray(sumData.topFastMovingNames) ? sumData.topFastMovingNames : [];
+    slowStockItems = Array.isArray(sumData.slowStockItems) ? sumData.slowStockItems : [];
+  } else {
+    slowStockItems = skuDtos
+      .filter((s) => s.locations.some((l) => l.status === 'critical' || l.status === 'low'))
+      .slice(0, 6)
+      .map((s) => ({
+        skuId: s.id,
+        canonicalName: s.canonicalName,
+        reason: s.locations.some((l) => l.status === 'critical') ? 'critical_stock' : 'low_stock',
+      }));
+  }
+
+  const analyticsReport: AnalyticsReportDTO = redactAnalyticsForDelegate({
+    weeklyTrend: [],
+    paymentModeSplit: { upiInr: 0, cashInr: 0, creditInr: 0, totalInr: 0 },
+    topFastMoving: topFastMovingNames.map((name, idx) => ({
+      skuId: `top_${idx}`,
+      canonicalName: name,
+      unitsSold: null,
+      unitLabel: '',
+      revenueInr: null,
+    })),
+    slowOrDeadStock: slowStockItems.map((s) => ({
+      skuId: s.skuId,
+      canonicalName: s.canonicalName,
+      totalBaseQty: null,
+      baseUnit: '',
+      reason: s.reason,
+    })),
+    branchInventoryValues: [],
+    stockHealthCounts: { inStock: 0, low: 0, critical: 0, totalCells: 0 },
+  });
+
+  const ownProposals: DelegationProposalDTO[] = ownProposalsSnap
+    ? ownProposalsSnap.docs
+        .map((d) => toDelegationProposalDTO(d.id, d.data() as Parameters<typeof toDelegationProposalDTO>[1]))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs)
+    : [];
+
+  return {
+    shop: {
+      id: shopId,
+      name: String(storeData.name || session.shopName),
+      city: storeData.city ? String(storeData.city) : 'India',
+      ownerPhone: '',
+      sheetId: null,
+      sheetTitle: null,
+      morningBriefingTime: '09:30',
+      eveningBriefingTime: '21:00',
+      morningRoutineEnabled: false,
+      eveningRoutineEnabled: false,
+      adminStatus: 'active',
+      preferredLanguage: savedStoreLang || preferredLangHint || 'hi',
+      wakeWord:
+        typeof storeData.wakeWord === 'string' && storeData.wakeWord.trim().length >= 2
+          ? storeData.wakeWord.trim()
+          : DEFAULT_WAKE_WORD,
+      stopKeywords: Array.isArray(storeData.stopKeywords)
+        ? storeData.stopKeywords.filter((s): s is string => typeof s === 'string').slice(0, 10)
+        : [],
+      voiceName: (HUMAN_VOICE_NAMES as readonly string[]).includes(String(storeData.voiceName))
+        ? (storeData.voiceName as HumanVoiceName)
+        : DEFAULT_HUMAN_VOICE,
+    },
+    user: {
+      uid: user.uid,
+      email: user.email || session.delegateEmail,
+      name: session.delegateName || user.displayName || 'Delegate',
+      activeRole: 'delegate',
+    },
+    availableShops: [
+      {
+        shopId,
+        name: String(storeData.name || session.shopName),
+        city: storeData.city ? String(storeData.city) : 'India',
+        planTier: 'starter',
+        status: 'active',
+        isSeeded: true,
+      },
+    ],
+    locations: sortedLocs.map((l) => ({ id: l.id, name: l.name, isDefault: Boolean(l.isDefault) })),
+    skus: skuDtos,
+    parties: [],
+    salesSummary: null,
+    cashflowBriefing: null,
+    analyticsReport,
+    voiceLogs: [],
+    receiptLogs: [],
+    pendingConfirmation: null,
+    unsyncedCount: 0,
+    delegationSession: session,
+    delegationGrants: [],
+    delegationProposals: ownProposals,
+  };
+}
+
 export async function loadShopBootstrap(user: User, preferredLangHint?: AppLang): Promise<ShopBootstrapDTO> {
+  if (isDelegationEnabled()) {
+    const delegateSession = await resolveActiveDelegateMembership(user.uid);
+    if (delegateSession) {
+      if (delegateSession.status === 'active') {
+        return loadDelegateBootstrap(user, delegateSession, preferredLangHint);
+      }
+      const ownAccountSnap = await getDoc(doc(firestore, 'shops', user.uid)).catch(() => null);
+      if (!ownAccountSnap || !ownAccountSnap.exists()) {
+        return loadDelegateBootstrap(user, delegateSession, preferredLangHint);
+      }
+    }
+  }
+
   const activeShopId = await ensureMultiShopSeeded(user);
   const accountRef = doc(firestore, 'shops', user.uid);
   const activeStoreRef = storeDocRef(user.uid, activeShopId);
@@ -2047,6 +2475,8 @@ export async function loadShopBootstrap(user: User, preferredLangHint?: AppLang)
     allRawLogs,
     allRawReceipts,
     allRawPending,
+    rawDelegationGrants,
+    rawDelegationProposals,
   ] = await Promise.all([
     listStoreSubcollection<{ name: string; isDefault: boolean }>(user.uid, activeShopId, 'locations'),
     listStoreSubcollection<{
@@ -2115,6 +2545,20 @@ export async function loadShopBootstrap(user: User, preferredLangHint?: AppLang)
       expiresAtMs: number;
       createdAt: unknown;
     }>(user.uid, activeShopId, 'pending_confirmations'),
+    isDelegationEnabled()
+      ? listStoreSubcollection<Parameters<typeof toDelegationGrantDTO>[1]>(
+          user.uid,
+          activeShopId,
+          'delegation_grants'
+        ).catch(() => [])
+      : Promise.resolve([]),
+    isDelegationEnabled()
+      ? listStoreSubcollection<Parameters<typeof toDelegationProposalDTO>[1]>(
+          user.uid,
+          activeShopId,
+          'delegation_proposals'
+        ).catch(() => [])
+      : Promise.resolve([]),
   ]);
 
   const adminLookup = new Map(adminShopsList.map((a) => [a.id, a]));
@@ -2183,6 +2627,9 @@ export async function loadShopBootstrap(user: User, preferredLangHint?: AppLang)
     });
 
   const analyticsReport = computeShopAnalyticsReport(locs, allSkus, allBalances, allSales);
+  if (isDelegationEnabled() && activeRole === 'owner') {
+    void syncDelegateReportSummary(user.uid, activeShopId, analyticsReport);
+  }
 
   const revertedSet = new Set(allRawLogs.map((l) => l.revertedTxId).filter(Boolean));
   const nowMs = Date.now();
@@ -2222,6 +2669,13 @@ export async function loadShopBootstrap(user: User, preferredLangHint?: AppLang)
       getCashflowBriefingTool(ctx, { payableHorizonHours: 48 }),
     ]);
   }
+
+  const delegationGrants = rawDelegationGrants
+    .map((g) => toDelegationGrantDTO(g.id, g))
+    .sort((a, b) => b.expiresAtMs - a.expiresAtMs);
+  const delegationProposals = rawDelegationProposals
+    .map((p) => toDelegationProposalDTO(p.id, p))
+    .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
   return {
     shop: {
@@ -2284,7 +2738,8 @@ export async function loadShopBootstrap(user: User, preferredLangHint?: AppLang)
     })(),
     salesSummary,
     cashflowBriefing,
-    analyticsReport,
+    analyticsReport:
+      activeRole === 'staff' ? redactAnalyticsForDelegate(analyticsReport) : analyticsReport,
     voiceLogs,
     receiptLogs: rawReceipts.map((r) => ({
       id: r.id,
@@ -2307,6 +2762,9 @@ export async function loadShopBootstrap(user: User, preferredLangHint?: AppLang)
         }
       : null,
     unsyncedCount,
+    delegationSession: null,
+    delegationGrants,
+    delegationProposals,
   };
 }
 
@@ -2315,14 +2773,27 @@ async function resolveSkuTool(
   args: { spokenQuery: string; spokenUnit?: string | null; limit?: number }
 ) {
   enforceRbac(ctx.role, 'resolve_sku', normalizeAppLang(ctx.lang));
+  const ownerUid = accountRootUid(ctx);
   const allSkus = await listStoreSubcollection<{
     canonicalName: string;
     aliases: string[];
     baseUnit: string;
     unitMultipliers: Record<string, number>;
     unitPriceInr?: number;
-  }>(ctx.uid, ctx.shopId, 'skus');
-  return resolveSkuCandidates(allSkus, args.spokenQuery, args.spokenUnit, args.limit ?? 5);
+  }>(ownerUid, ctx.shopId, 'skus');
+  const result = resolveSkuCandidates(allSkus, args.spokenQuery, args.spokenUnit, args.limit ?? 5);
+  if (ctx.role === 'delegate') {
+    const scrub = <T extends { unitPriceInr?: number | null }>(item: T): T => ({
+      ...item,
+      unitPriceInr: undefined,
+    });
+    return {
+      ...result,
+      selectedSku: result.selectedSku ? scrub(result.selectedSku) : null,
+      candidates: result.candidates.map(scrub),
+    };
+  }
+  return result;
 }
 
 async function checkStockAllLocationsTool(
@@ -2331,6 +2802,7 @@ async function checkStockAllLocationsTool(
 ) {
   const lang = normalizeAppLang(ctx.lang);
   const lc = LEDGER_COPY[lang];
+  const ownerUid = accountRootUid(ctx);
   enforceRbac(ctx.role, 'check_stock_all_locations', lang);
 
   const rawId = typeof args.skuId === 'string' ? args.skuId.trim() : '';
@@ -2342,12 +2814,12 @@ async function checkStockAllLocationsTool(
   if (rawId && /^[a-zA-Z0-9_-]+$/.test(rawId)) {
     let skuSnap;
     try {
-      skuSnap = await getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', rawId));
+      skuSnap = await getDoc(storeSubdocRef(ownerUid, ctx.shopId, 'skus', rawId));
     } catch (err) {
       handleFirestoreError(
         err,
         OperationType.GET,
-        `shops/${ctx.uid}/stores/${ctx.shopId}/skus/${rawId}`
+        `shops/${ownerUid}/stores/${ctx.shopId}/skus/${rawId}`
       );
     }
     if (skuSnap?.exists()) {
@@ -2375,10 +2847,10 @@ async function checkStockAllLocationsTool(
         unitMultipliers: Record<string, number>;
         lowStockThreshold?: number;
         unitPriceInr?: number;
-      }>(ctx.uid, ctx.shopId, 'skus'),
-      listStoreSubcollection<{ name: string; isDefault: boolean }>(ctx.uid, ctx.shopId, 'locations'),
+      }>(ownerUid, ctx.shopId, 'skus'),
+      listStoreSubcollection<{ name: string; isDefault: boolean }>(ownerUid, ctx.shopId, 'locations'),
       listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
-        ctx.uid,
+        ownerUid,
         ctx.shopId,
         'stock_balances'
       ),
@@ -2427,12 +2899,12 @@ async function checkStockAllLocationsTool(
       ? [prefetchedLocs, prefetchedBalances]
       : await Promise.all([
           listStoreSubcollection<{ name: string; isDefault: boolean }>(
-            ctx.uid,
+            ownerUid,
             ctx.shopId,
             'locations'
           ),
           listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
-            ctx.uid,
+            ownerUid,
             ctx.shopId,
             'stock_balances'
           ),
@@ -2471,19 +2943,20 @@ async function getInventoryOverviewTool(
   args: { locationQuery?: string | null; onlyLowStock?: boolean; limit?: number }
 ) {
   const lang = normalizeAppLang(ctx.lang);
+  const ownerUid = accountRootUid(ctx);
   enforceRbac(ctx.role, 'get_inventory_overview', lang);
 
   const [shopLocs, allSkus, allBalances] = await Promise.all([
-    listStoreSubcollection<{ name: string; isDefault: boolean }>(ctx.uid, ctx.shopId, 'locations'),
+    listStoreSubcollection<{ name: string; isDefault: boolean }>(ownerUid, ctx.shopId, 'locations'),
     listStoreSubcollection<{
       canonicalName: string;
       aliases?: string[];
       baseUnit: string;
       lowStockThreshold?: number;
       unitPriceInr?: number | null;
-    }>(ctx.uid, ctx.shopId, 'skus'),
+    }>(ownerUid, ctx.shopId, 'skus'),
     listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
-      ctx.uid,
+      ownerUid,
       ctx.shopId,
       'stock_balances'
     ),
@@ -2541,7 +3014,7 @@ async function getInventoryOverviewTool(
       canonicalName: String(sku.canonicalName),
       baseUnit: String(sku.baseUnit),
       lowStockThreshold: threshold,
-      unitPriceInr: typeof sku.unitPriceInr === 'number' ? sku.unitPriceInr : null,
+      unitPriceInr: ctx.role === 'delegate' ? null : typeof sku.unitPriceInr === 'number' ? sku.unitPriceInr : null,
       totalBaseQty: filteredTotalQty,
       overallTotalBaseQty: overallTotalQty,
       overallStatus: worstStatus,
@@ -3405,10 +3878,12 @@ export async function buildClientReadback(
   const lang = normalizeAppLang(ctx.lang);
   const lc = LEDGER_COPY[lang];
 
+  const ownerUid = accountRootUid(ctx);
+
   if (toolName === 'update_stock') {
     const [skuSnap, loc] = await Promise.all([
-      getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', String(rawArgs.skuId))),
-      resolveLocationStrict(ctx.uid, ctx.shopId, String(rawArgs.locationId || ''), lang),
+      getDoc(storeSubdocRef(ownerUid, ctx.shopId, 'skus', String(rawArgs.skuId))),
+      resolveLocationStrict(ownerUid, ctx.shopId, String(rawArgs.locationId || ''), lang),
     ]);
     if (!skuSnap.exists()) {
       throw new ClientGuardrailError({
@@ -3450,6 +3925,50 @@ export async function buildClientReadback(
     );
     return {
       normalizedArgs: { ...rawArgs, locationId: loc.id, unit: resolvedUnit },
+      summaryHinglish,
+      spokenReadback,
+    };
+  }
+
+  if (toolName === 'propose_sale_entry') {
+    const [skuSnap, loc] = await Promise.all([
+      getDoc(storeSubdocRef(ownerUid, ctx.shopId, 'skus', String(rawArgs.skuId))),
+      resolveLocationStrict(ownerUid, ctx.shopId, String(rawArgs.locationId || ''), lang),
+    ]);
+    if (!skuSnap.exists()) {
+      throw new ClientGuardrailError({
+        code: ERROR_CODES.UNKNOWN_ENTITY_ID,
+        message: 'Unknown skuId.',
+        voiceHintHinglish: lc.itemNotFound,
+      });
+    }
+    const sku = skuSnap.data()!;
+    const qty = Number(rawArgs.qty);
+    const { unit: resolvedUnit, multiplier } = resolveUnitMultiplier(
+      String(sku.baseUnit),
+      (sku.unitMultipliers as Record<string, number>) || {},
+      String(rawArgs.unit || sku.baseUnit),
+      lang
+    );
+    const baseTotal = qty * multiplier;
+    const explicitAmt =
+      typeof rawArgs.saleAmountInr === 'number' && Number.isFinite(rawArgs.saleAmountInr)
+        ? Number(rawArgs.saleAmountInr)
+        : Math.round((Number(sku.unitPriceInr || 0) || 100) * baseTotal);
+    const mode = String(rawArgs.paymentMode || 'cash');
+    const summaryHinglish = `Sale: -${qty} ${resolvedUnit} ${String(sku.canonicalName)} · ₹${explicitAmt.toLocaleString('en-IN')} (${mode}) · ${loc.name}`;
+    const spokenReadback =
+      ctx.role === 'delegate'
+        ? `${loc.name}: ${qty} ${resolvedUnit} ${String(sku.canonicalName)} (${mode}) — owner approval ke liye bhejein?`
+        : `${loc.name}: ${qty} ${resolvedUnit} ${String(sku.canonicalName)} (₹${explicitAmt} ${mode}) save karein?`;
+    return {
+      normalizedArgs: {
+        ...rawArgs,
+        locationId: loc.id,
+        unit: resolvedUnit,
+        saleAmountInr: explicitAmt,
+        paymentMode: mode,
+      },
       summaryHinglish,
       spokenReadback,
     };
@@ -3635,7 +4154,47 @@ export async function dispatchClientTool(
     case 'get_inventory_overview':
       return getInventoryOverviewTool(ctx, data);
     case 'update_stock':
+      if (ctx.role === 'delegate') {
+        if (!isDelegationEnabled()) {
+          throw new ClientGuardrailError({
+            code: ERROR_CODES.FORBIDDEN_RBAC,
+            message: 'Delegation is disabled in this environment.',
+            voiceHintHinglish: lc.unsupportedAction,
+          });
+        }
+        enforceConfirmationWindow(data.confirmation, lang);
+        return submitDelegationProposalInFirestore(ctx, {
+          actionKind: 'stock_update',
+          skuId: data.skuId,
+          locationId: data.locationId,
+          deltaQty: data.deltaQty,
+          unit: data.unit,
+          actionType: data.actionType,
+        });
+      }
       return updateStockTool(ctx, data);
+    case 'propose_sale_entry':
+      if (ctx.role === 'delegate') {
+        if (!isDelegationEnabled()) {
+          throw new ClientGuardrailError({
+            code: ERROR_CODES.FORBIDDEN_RBAC,
+            message: 'Delegation is disabled in this environment.',
+            voiceHintHinglish: lc.unsupportedAction,
+          });
+        }
+        enforceConfirmationWindow(data.confirmation, lang);
+        return submitDelegationProposalInFirestore(ctx, {
+          actionKind: 'sale_entry',
+          skuId: data.skuId,
+          locationId: data.locationId,
+          deltaQty: data.qty,
+          unit: data.unit,
+          actionType: 'deduct',
+          saleAmountInr: data.saleAmountInr ?? null,
+          paymentMode: data.paymentMode || 'cash',
+        });
+      }
+      return applyOwnerSaleEntryTool(ctx, data);
     case 'transfer_stock':
       return transferStockTool(ctx, data);
     case 'get_sales_summary':
@@ -5054,4 +5613,777 @@ export async function listAbuseAuditLogsInFirestore(accountUid: string): Promise
     }))
     .sort((a, b) => b.createdAtMs - a.createdAtMs)
     .slice(0, 40);
+}
+
+// ---------------------------------------------------------------------------
+// Delegation & Approval Access (UAT feature-gated via isDelegationEnabled())
+// ---------------------------------------------------------------------------
+
+async function applyOwnerSaleEntryTool(
+  ctx: ClientExecContext,
+  args: {
+    skuId: string;
+    locationId: string;
+    qty: number;
+    unit: string;
+    saleAmountInr?: number | null;
+    paymentMode?: 'cash' | 'upi' | 'credit';
+    confirmation: { confirmedByUser: boolean; confirmationPromptedAt?: string | null };
+  }
+) {
+  const lang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[lang];
+  enforceRbac(ctx.role, 'propose_sale_entry', lang);
+  enforceConfirmationWindow(args.confirmation, lang);
+
+  const [skuSnap, loc] = await Promise.all([
+    getDoc(storeSubdocRef(ctx.uid, ctx.shopId, 'skus', args.skuId)),
+    resolveLocationStrict(ctx.uid, ctx.shopId, args.locationId, lang),
+  ]);
+  if (!skuSnap.exists()) {
+    throw new ClientGuardrailError({
+      code: ERROR_CODES.UNKNOWN_ENTITY_ID,
+      message: `Unknown skuId=${args.skuId}`,
+      voiceHintHinglish: lc.itemNotFound,
+    });
+  }
+  const sku = skuSnap.data()!;
+  const { unit: resolvedUnit, multiplier } = resolveUnitMultiplier(
+    String(sku.baseUnit),
+    (sku.unitMultipliers as Record<string, number>) || {},
+    args.unit,
+    lang
+  );
+  const baseQty = args.qty * multiplier;
+  const amountInr =
+    typeof args.saleAmountInr === 'number' && Number.isFinite(args.saleAmountInr)
+      ? Math.max(0, Math.round(args.saleAmountInr))
+      : Math.round((Number(sku.unitPriceInr || 0) || 100) * baseQty);
+  const paymentMode = args.paymentMode || 'cash';
+  const balRef = storeSubdocRef(ctx.uid, ctx.shopId, 'stock_balances', `${args.skuId}_${loc.id}`);
+  const txId = crypto.randomUUID();
+  const saleId = crypto.randomUUID();
+  const nowMs = Date.now();
+  const idemKey = await sha256Hex(`${ctx.shopId}:sale:${args.skuId}:${loc.id}:${baseQty}:${nowMs}`);
+
+  const newQty = await runTransaction(firestore, async (tx) => {
+    const balSnap = await tx.get(balRef);
+    const currentQty = balSnap.exists() ? Number(balSnap.data().baseQty) : 0;
+    const nextQty = currentQty - baseQty;
+    if (nextQty < 0) {
+      throw new ClientGuardrailError({
+        code: ERROR_CODES.INSUFFICIENT_STOCK,
+        message: `Insufficient stock at ${loc.name}: available=${currentQty}.`,
+        voiceHintHinglish: lc.insufficientStock(loc.name, currentQty, String(sku.baseUnit)),
+      });
+    }
+    if (balSnap.exists()) {
+      tx.update(balRef, { baseQty: nextQty, updatedAt: serverTimestamp() });
+    } else {
+      tx.set(balRef, {
+        ownerUid: ctx.uid,
+        shop_id: ctx.shopId,
+        skuId: args.skuId,
+        locationId: loc.id,
+        baseQty: nextQty,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return nextQty;
+  });
+
+  enqueueDeferredLedgerWrite({
+    label: `owner_sale:${saleId}`,
+    idempotencyKey: idemKey,
+    run: async () => {
+      const b = writeBatch(firestore);
+      b.set(storeSubdocRef(ctx.uid, ctx.shopId, 'inventory_ledger', txId), {
+        ownerUid: ctx.uid,
+        shop_id: ctx.shopId,
+        skuId: args.skuId,
+        skuName: String(sku.canonicalName),
+        locationId: loc.id,
+        locationName: loc.name,
+        deltaQty: -baseQty,
+        spokenQty: args.qty,
+        unit: resolvedUnit,
+        baseUnit: String(sku.baseUnit),
+        actionType: 'deduct',
+        actorUid: ctx.uid,
+        actorRole: ctx.role,
+        idempotencyKey: idemKey,
+        syncedToSheet: false,
+        createdAtMs: nowMs,
+        createdAt: serverTimestamp(),
+      });
+      b.set(storeSubdocRef(ctx.uid, ctx.shopId, 'sales_ledger', saleId), {
+        ownerUid: ctx.uid,
+        shop_id: ctx.shopId,
+        skuId: args.skuId,
+        qtyBase: baseQty,
+        totalAmountInr: amountInr,
+        paymentMode,
+        soldAtMs: nowMs,
+        createdAt: serverTimestamp(),
+      });
+      await b.commit();
+      await upsertSalesRollupsIncrement(ctx.uid, ctx.shopId, [
+        { totalAmountInr: amountInr, paymentMode, soldAtMs: nowMs },
+      ]);
+    },
+  });
+
+  return {
+    txId,
+    saleId,
+    skuId: args.skuId,
+    canonicalName: String(sku.canonicalName),
+    locationId: loc.id,
+    locationName: loc.name,
+    spokenQty: args.qty,
+    spokenUnit: resolvedUnit,
+    baseDeltaQty: -baseQty,
+    saleAmountInr: amountInr,
+    paymentMode,
+    newLocationBaseQty: newQty,
+  };
+}
+
+export async function createDelegationGrantInFirestore(
+  ownerUid: string,
+  input: {
+    ownerName: string;
+    shopId: string;
+    shopName: string;
+    delegateName: string;
+    scopeNote?: string;
+    durationHours: number;
+  }
+): Promise<DelegationGrantDTO> {
+  if (!isDelegationEnabled()) {
+    throw new Error('Delegation feature is disabled in this environment.');
+  }
+  const cleanDelegateName = input.delegateName.trim().slice(0, 120);
+  if (!cleanDelegateName) {
+    throw new Error('Delegate name is required.');
+  }
+  const durationHours = Math.max(0.5, Math.min(720, Number(input.durationHours)));
+  if (!Number.isFinite(durationHours)) {
+    throw new Error('Finite delegation duration is required (never indefinite).');
+  }
+  const nowMs = Date.now();
+  const expiresAtMs = Math.round(nowMs + durationHours * 3600 * 1000);
+  const grantId = crypto.randomUUID();
+  const inviteCode = generateDelegationInviteCode();
+  const cleanOwnerName = (input.ownerName || 'Shop Owner').trim().slice(0, 120);
+  const cleanShopName = (input.shopName || 'Kirana Store').trim().slice(0, 120);
+  const cleanScopeNote = (input.scopeNote || 'Stock & sale proposals (Hisab permanently hidden)')
+    .trim()
+    .slice(0, 200);
+
+  const batch = writeBatch(firestore);
+  batch.set(storeSubdocRef(ownerUid, input.shopId, 'delegation_grants', grantId), {
+    ownerUid,
+    ownerName: cleanOwnerName,
+    shop_id: input.shopId,
+    shopName: cleanShopName,
+    inviteCode,
+    delegateName: cleanDelegateName,
+    scopeNote: cleanScopeNote,
+    durationHours,
+    status: 'pending_claim',
+    expiresAtMs,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(firestore, 'delegation_invites', inviteCode), {
+    inviteCode,
+    grantId,
+    ownerUid,
+    ownerName: cleanOwnerName,
+    shopId: input.shopId,
+    shopName: cleanShopName,
+    delegateName: cleanDelegateName,
+    scopeNote: cleanScopeNote,
+    durationHours,
+    status: 'pending_claim',
+    expiresAtMs,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.CREATE,
+      `shops/${ownerUid}/stores/${input.shopId}/delegation_grants/${grantId}`
+    );
+  }
+
+  return {
+    id: grantId,
+    inviteCode,
+    ownerUid,
+    ownerName: cleanOwnerName,
+    shopId: input.shopId,
+    shopName: cleanShopName,
+    delegateName: cleanDelegateName,
+    scopeNote: cleanScopeNote,
+    delegateUid: null,
+    delegateEmail: null,
+    durationHours,
+    status: 'pending_claim',
+    expiresAtMs,
+    claimedAtMs: null,
+    revokedAtMs: null,
+    createdAt: new Date(nowMs).toISOString(),
+  };
+}
+
+export async function revokeDelegationGrantInFirestore(
+  ownerUid: string,
+  shopId: string,
+  grant: DelegationGrantDTO
+): Promise<void> {
+  if (!isDelegationEnabled()) return;
+  const batch = writeBatch(firestore);
+  batch.update(storeSubdocRef(ownerUid, shopId, 'delegation_grants', grant.id), {
+    status: 'revoked',
+    revokedAtMs: Date.now(),
+    updatedAt: serverTimestamp(),
+  });
+
+  const inviteRef = doc(firestore, 'delegation_invites', grant.inviteCode);
+  const inviteSnap = await getDoc(inviteRef).catch(() => null);
+  if (inviteSnap?.exists()) {
+    const invStatus = String(inviteSnap.data()?.status || '');
+    if (invStatus === 'pending_claim' || invStatus === 'claimed') {
+      batch.update(inviteRef, { status: 'revoked', updatedAt: serverTimestamp() });
+    }
+  }
+
+  if (grant.delegateUid) {
+    const memRef = doc(firestore, 'delegate_memberships', grant.delegateUid);
+    const memSnap = await getDoc(memRef).catch(() => null);
+    if (
+      memSnap?.exists() &&
+      memSnap.data()?.grantId === grant.id &&
+      memSnap.data()?.status === 'active'
+    ) {
+      batch.update(memRef, { status: 'revoked', updatedAt: serverTimestamp() });
+    }
+    const storeDelRef = storeSubdocRef(ownerUid, shopId, 'delegates', grant.delegateUid);
+    const storeDelSnap = await getDoc(storeDelRef).catch(() => null);
+    if (
+      storeDelSnap?.exists() &&
+      storeDelSnap.data()?.grantId === grant.id &&
+      storeDelSnap.data()?.status === 'active'
+    ) {
+      batch.update(storeDelRef, { status: 'revoked', updatedAt: serverTimestamp() });
+    }
+  }
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.UPDATE,
+      `shops/${ownerUid}/stores/${shopId}/delegation_grants/${grant.id}`
+    );
+  }
+}
+
+export async function redeemDelegationInviteInFirestore(
+  user: User,
+  rawInviteCode: string
+): Promise<ActiveDelegationSessionDTO> {
+  if (!isDelegationEnabled()) {
+    throw new Error('Delegation feature is disabled in this environment.');
+  }
+  const code = normalizeDelegationInviteCode(rawInviteCode);
+  if (code.length < 4) {
+    throw new Error('Please enter a valid delegation invite code (e.g. DLG-XXXXXX).');
+  }
+  const inviteRef = doc(firestore, 'delegation_invites', code);
+  const inviteSnap = await getDoc(inviteRef).catch((err) =>
+    handleFirestoreError(err, OperationType.GET, `delegation_invites/${code}`)
+  );
+  if (!inviteSnap.exists()) {
+    throw new Error('Delegation invite code not found. Check with the shop owner.');
+  }
+  const inv = inviteSnap.data() as {
+    inviteCode: string;
+    grantId: string;
+    ownerUid: string;
+    ownerName: string;
+    shopId: string;
+    shopName: string;
+    delegateName: string;
+    scopeNote: string;
+    durationHours: number;
+    status: string;
+    claimedByUid?: string;
+    expiresAtMs: number;
+  };
+  if (inv.ownerUid === user.uid) {
+    throw new Error('Sign in with the delegate’s own Google account — owner account cannot claim its own invite.');
+  }
+  if (Date.now() >= Number(inv.expiresAtMs)) {
+    throw new Error('This delegation invite has expired.');
+  }
+  if (inv.status === 'claimed' && inv.claimedByUid === user.uid) {
+    return {
+      grantId: inv.grantId,
+      inviteCode: inv.inviteCode,
+      ownerUid: inv.ownerUid,
+      shopId: inv.shopId,
+      shopName: inv.shopName,
+      delegateName: inv.delegateName,
+      delegateEmail: user.email || 'delegate@munimji.app',
+      expiresAtMs: Number(inv.expiresAtMs),
+      status: 'active',
+    };
+  }
+  if (inv.status !== 'pending_claim') {
+    throw new Error('This delegation invite has already been claimed or revoked.');
+  }
+
+  const delegateEmail = (user.email || `${user.uid.slice(0, 8)}@delegate.local`).slice(0, 200);
+  const delegateName = (inv.delegateName || user.displayName || 'Trusted Delegate').slice(0, 120);
+  const claimedAtMs = Date.now();
+
+  const memRef = doc(firestore, 'delegate_memberships', user.uid);
+  const storeDelRef = storeSubdocRef(inv.ownerUid, inv.shopId, 'delegates', user.uid);
+  const [memSnap, storeDelSnap] = await Promise.all([
+    getDoc(memRef).catch(() => null),
+    getDoc(storeDelRef).catch(() => null),
+  ]);
+
+  const batch = writeBatch(firestore);
+  batch.update(inviteRef, {
+    status: 'claimed',
+    claimedByUid: user.uid,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(storeSubdocRef(inv.ownerUid, inv.shopId, 'delegation_grants', inv.grantId), {
+    status: 'active',
+    delegateUid: user.uid,
+    delegateEmail,
+    claimedAtMs,
+    updatedAt: serverTimestamp(),
+  });
+
+  if (storeDelSnap?.exists()) {
+    batch.update(storeDelRef, {
+      grantId: inv.grantId,
+      inviteCode: inv.inviteCode,
+      delegateName,
+      delegateEmail,
+      status: 'active',
+      expiresAtMs: Number(inv.expiresAtMs),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.set(storeDelRef, {
+      ownerUid: inv.ownerUid,
+      shop_id: inv.shopId,
+      delegateUid: user.uid,
+      grantId: inv.grantId,
+      inviteCode: inv.inviteCode,
+      delegateName,
+      delegateEmail,
+      status: 'active',
+      expiresAtMs: Number(inv.expiresAtMs),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  if (memSnap?.exists()) {
+    batch.update(memRef, {
+      ownerUid: inv.ownerUid,
+      shopId: inv.shopId,
+      shopName: inv.shopName,
+      grantId: inv.grantId,
+      inviteCode: inv.inviteCode,
+      delegateName,
+      delegateEmail,
+      status: 'active',
+      expiresAtMs: Number(inv.expiresAtMs),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.set(memRef, {
+      delegateUid: user.uid,
+      ownerUid: inv.ownerUid,
+      shopId: inv.shopId,
+      shopName: inv.shopName,
+      grantId: inv.grantId,
+      inviteCode: inv.inviteCode,
+      delegateName,
+      delegateEmail,
+      status: 'active',
+      expiresAtMs: Number(inv.expiresAtMs),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `delegation_invites/${inv.inviteCode}`);
+  }
+
+  return {
+    grantId: inv.grantId,
+    inviteCode: inv.inviteCode,
+    ownerUid: inv.ownerUid,
+    shopId: inv.shopId,
+    shopName: inv.shopName,
+    delegateName,
+    delegateEmail,
+    expiresAtMs: Number(inv.expiresAtMs),
+    status: 'active',
+  };
+}
+
+export function subscribeOwnerDelegationProposals(
+  ownerUid: string,
+  shopId: string,
+  onProposals: (proposals: DelegationProposalDTO[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  if (!isDelegationEnabled() || !ownerUid || !shopId) {
+    return () => undefined;
+  }
+  const q = query(
+    collection(firestore, 'shops', ownerUid, 'stores', shopId, 'delegation_proposals'),
+    where('ownerUid', '==', ownerUid),
+    where('shop_id', '==', shopId)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => toDelegationProposalDTO(d.id, d.data() as Parameters<typeof toDelegationProposalDTO>[1]))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onProposals(list);
+    },
+    (err) => {
+      console.error('subscribeOwnerDelegationProposals error:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export async function submitDelegationProposalInFirestore(
+  ctx: ClientExecContext,
+  input: {
+    actionKind: DelegationActionKind;
+    skuId: string;
+    locationId: string;
+    deltaQty: number;
+    unit: string;
+    actionType: 'add' | 'deduct';
+    saleAmountInr?: number | null;
+    paymentMode?: 'cash' | 'upi' | 'credit';
+  }
+): Promise<Record<string, unknown>> {
+  if (!isDelegationEnabled()) {
+    throw new ClientGuardrailError({
+      code: ERROR_CODES.FORBIDDEN_RBAC,
+      message: 'Delegation is disabled in this environment.',
+      voiceHintHinglish: LEDGER_COPY[normalizeAppLang(ctx.lang)].unsupportedAction,
+    });
+  }
+  const lang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[lang];
+  const ownerUid = accountRootUid(ctx);
+  if (!ctx.grantId) {
+    throw new ClientGuardrailError({
+      code: ERROR_CODES.FORBIDDEN_RBAC,
+      message: 'Active delegation grant missing.',
+      voiceHintHinglish: lc.ownerPinRequired,
+    });
+  }
+
+  const [skuSnap, loc] = await Promise.all([
+    getDoc(storeSubdocRef(ownerUid, ctx.shopId, 'skus', input.skuId)),
+    resolveLocationStrict(ownerUid, ctx.shopId, input.locationId, lang),
+  ]);
+  if (!skuSnap.exists()) {
+    throw new ClientGuardrailError({
+      code: ERROR_CODES.UNKNOWN_ENTITY_ID,
+      message: `Unknown skuId=${input.skuId}`,
+      voiceHintHinglish: lc.itemNotFound,
+    });
+  }
+  const sku = skuSnap.data()!;
+  const { unit: resolvedUnit, multiplier } = resolveUnitMultiplier(
+    String(sku.baseUnit),
+    (sku.unitMultipliers as Record<string, number>) || {},
+    input.unit,
+    lang
+  );
+  const baseQtyAbs = Number(input.deltaQty) * multiplier;
+  const baseDeltaQty =
+    input.actionKind === 'sale_entry' || input.actionType === 'deduct' ? -baseQtyAbs : baseQtyAbs;
+
+  const saleAmountInr =
+    input.actionKind === 'sale_entry'
+      ? typeof input.saleAmountInr === 'number' && Number.isFinite(input.saleAmountInr)
+        ? Math.max(0, Math.round(input.saleAmountInr))
+        : Math.round((Number(sku.unitPriceInr || 0) || 100) * baseQtyAbs)
+      : undefined;
+
+  const signLabel = baseDeltaQty >= 0 ? `+${input.deltaQty}` : `-${input.deltaQty}`;
+  const summaryText =
+    input.actionKind === 'sale_entry'
+      ? `Sale proposal: ${input.deltaQty} ${resolvedUnit} ${String(sku.canonicalName)} · ${loc.name} (${input.paymentMode || 'cash'})`
+      : `Stock proposal: ${signLabel} ${resolvedUnit} ${String(sku.canonicalName)} · ${loc.name}`;
+
+  const proposalId = crypto.randomUUID();
+  const nowMs = Date.now();
+  const payload: Record<string, unknown> = {
+    ownerUid,
+    shop_id: ctx.shopId,
+    grantId: ctx.grantId,
+    delegateUid: ctx.uid,
+    delegateName: (ctx.delegateName || 'Delegate').slice(0, 120),
+    delegateEmail: (ctx.delegateEmail || 'delegate@munimji.app').slice(0, 200),
+    actionKind: input.actionKind,
+    summaryText: summaryText.slice(0, 300),
+    skuId: input.skuId,
+    skuName: String(sku.canonicalName).slice(0, 150),
+    locationId: loc.id,
+    locationName: loc.name.slice(0, 80),
+    spokenQty: Number(input.deltaQty),
+    unit: resolvedUnit.slice(0, 40),
+    baseDeltaQty,
+    status: 'pending',
+    createdAtMs: nowMs,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.actionKind === 'sale_entry') {
+    payload.saleAmountInr = saleAmountInr ?? 0;
+    payload.paymentMode = input.paymentMode || 'cash';
+  }
+
+  try {
+    await setDoc(storeSubdocRef(ownerUid, ctx.shopId, 'delegation_proposals', proposalId), payload);
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.CREATE,
+      `shops/${ownerUid}/stores/${ctx.shopId}/delegation_proposals/${proposalId}`
+    );
+  }
+
+  return {
+    proposalId,
+    pendingApproval: true,
+    status: 'pending',
+    summaryText,
+    skuName: String(sku.canonicalName),
+    locationName: loc.name,
+    spokenQty: Number(input.deltaQty),
+    spokenUnit: resolvedUnit,
+    baseDeltaQty,
+  };
+}
+
+export async function reviewDelegationProposalInFirestore(
+  ownerUid: string,
+  shopId: string,
+  proposalId: string,
+  decision: 'approved' | 'rejected',
+  rejectionReason?: string
+): Promise<{ status: 'approved' | 'rejected'; appliedTxId: string | null }> {
+  if (!isDelegationEnabled()) {
+    throw new Error('Delegation feature is disabled in this environment.');
+  }
+  const proposalRef = storeSubdocRef(ownerUid, shopId, 'delegation_proposals', proposalId);
+  const nowMs = Date.now();
+  const appliedTxId = decision === 'approved' ? crypto.randomUUID() : null;
+
+  try {
+    await runTransaction(firestore, async (tx) => {
+      const propSnap = await tx.get(proposalRef);
+      if (!propSnap.exists()) {
+        throw new Error('Delegation proposal not found.');
+      }
+      const p = propSnap.data() as Parameters<typeof toDelegationProposalDTO>[1];
+      if (p.status !== 'pending') {
+        throw new Error(`Proposal is already ${p.status}.`);
+      }
+
+      if (decision === 'rejected') {
+        const updatePayload: Record<string, unknown> = {
+          status: 'rejected',
+          reviewedAtMs: nowMs,
+          reviewedByUid: ownerUid,
+          updatedAt: serverTimestamp(),
+        };
+        if (rejectionReason && rejectionReason.trim()) {
+          updatePayload.rejectionReason = rejectionReason.trim().slice(0, 200);
+        }
+        tx.update(proposalRef, updatePayload);
+        return;
+      }
+
+      const balRef = storeSubdocRef(ownerUid, shopId, 'stock_balances', `${p.skuId}_${p.locationId}`);
+      const skuRef = storeSubdocRef(ownerUid, shopId, 'skus', p.skuId);
+      const rollupKeys = p.actionKind === 'sale_entry' ? buildRollupKeysForTimestamp(nowMs) : null;
+      const dayRef = rollupKeys ? storeSubdocRef(ownerUid, shopId, 'sales_rollups', rollupKeys.dayKey) : null;
+      const weekRef = rollupKeys ? storeSubdocRef(ownerUid, shopId, 'sales_rollups', rollupKeys.weekKey) : null;
+      const monthRef = rollupKeys ? storeSubdocRef(ownerUid, shopId, 'sales_rollups', rollupKeys.monthKey) : null;
+
+      const [balSnap, skuSnap, daySnap, weekSnap, monthSnap] = await Promise.all([
+        tx.get(balRef),
+        tx.get(skuRef),
+        dayRef ? tx.get(dayRef) : Promise.resolve(null),
+        weekRef ? tx.get(weekRef) : Promise.resolve(null),
+        monthRef ? tx.get(monthRef) : Promise.resolve(null),
+      ]);
+
+      const currentQty = balSnap.exists() ? Number(balSnap.data().baseQty) : 0;
+      const deltaQty = Number(p.baseDeltaQty);
+      const nextQty = currentQty + deltaQty;
+      const skuBaseUnit = skuSnap.exists() ? String(skuSnap.data().baseUnit || p.unit) : p.unit;
+
+      if (nextQty < 0) {
+        throw new Error(
+          `Insufficient stock at ${p.locationName}: available ${currentQty}, needed ${Math.abs(deltaQty)}.`
+        );
+      }
+
+      if (balSnap.exists()) {
+        tx.update(balRef, { baseQty: nextQty, updatedAt: serverTimestamp() });
+      } else {
+        tx.set(balRef, {
+          ownerUid,
+          shop_id: shopId,
+          skuId: p.skuId,
+          locationId: p.locationId,
+          baseQty: nextQty,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const txId = appliedTxId!;
+      tx.set(storeSubdocRef(ownerUid, shopId, 'inventory_ledger', txId), {
+        ownerUid,
+        shop_id: shopId,
+        skuId: p.skuId,
+        skuName: p.skuName,
+        locationId: p.locationId,
+        locationName: p.locationName,
+        deltaQty,
+        spokenQty: Number(p.spokenQty),
+        unit: p.unit,
+        baseUnit: skuBaseUnit,
+        actionType: deltaQty >= 0 ? 'add' : 'deduct',
+        actorUid: ownerUid,
+        actorRole: 'delegate',
+        idempotencyKey: `dlg_${proposalId}`.slice(0, 128),
+        syncedToSheet: false,
+        createdAtMs: nowMs,
+        createdAt: serverTimestamp(),
+      });
+
+      if (p.actionKind === 'sale_entry' && rollupKeys && dayRef && weekRef && monthRef) {
+        const amt = Math.max(0, Number(p.saleAmountInr || 0));
+        const mode = p.paymentMode || 'cash';
+        tx.set(storeSubdocRef(ownerUid, shopId, 'sales_ledger', crypto.randomUUID()), {
+          ownerUid,
+          shop_id: shopId,
+          skuId: p.skuId,
+          qtyBase: Math.abs(deltaQty),
+          totalAmountInr: amt,
+          paymentMode: mode,
+          soldAtMs: nowMs,
+          createdAt: serverTimestamp(),
+        });
+
+        const applyRollup = (
+          ref: ReturnType<typeof storeSubdocRef>,
+          snap: typeof daySnap,
+          periodType: RollupPeriodType,
+          periodKey: string,
+          startMs: number,
+          endMs: number
+        ) => {
+          const addCash = mode === 'cash' ? amt : 0;
+          const addUpi = mode === 'upi' ? amt : 0;
+          const addCredit = mode === 'credit' ? amt : 0;
+          if (snap && snap.exists()) {
+            const d = snap.data();
+            tx.update(ref, {
+              totalSalesInr: Number(d.totalSalesInr || 0) + amt,
+              cashInr: Number(d.cashInr || 0) + addCash,
+              upiInr: Number(d.upiInr || 0) + addUpi,
+              creditInr: Number(d.creditInr || 0) + addCredit,
+              transactionCount: Number(d.transactionCount || 0) + 1,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.set(ref, {
+              ownerUid,
+              shop_id: shopId,
+              periodType,
+              periodKey,
+              startMs,
+              endMs,
+              totalSalesInr: amt,
+              cashInr: addCash,
+              upiInr: addUpi,
+              creditInr: addCredit,
+              transactionCount: 1,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        };
+
+        applyRollup(dayRef, daySnap, 'daily', rollupKeys.dayKey, rollupKeys.dayStartMs, rollupKeys.dayEndMs);
+        applyRollup(weekRef, weekSnap, 'weekly', rollupKeys.weekKey, rollupKeys.weekStartMs, rollupKeys.weekEndMs);
+        applyRollup(
+          monthRef,
+          monthSnap,
+          'monthly',
+          rollupKeys.monthKey,
+          rollupKeys.monthStartMs,
+          rollupKeys.monthEndMs
+        );
+      }
+
+      tx.set(storeSubdocRef(ownerUid, shopId, 'receipt_logs', crypto.randomUUID()), {
+        ownerUid,
+        shop_id: shopId,
+        channel: 'whatsapp_preview',
+        recipient: 'Shop Owner',
+        messageText: `Delegate Approved (${p.delegateName}): ${p.summaryText}`.slice(0, 400),
+        relatedTxId: txId,
+        createdAtMs: nowMs,
+        createdAt: serverTimestamp(),
+      });
+
+      tx.update(proposalRef, {
+        status: 'approved',
+        reviewedAtMs: nowMs,
+        reviewedByUid: ownerUid,
+        appliedTxId: txId,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (err) {
+    if (err instanceof ClientGuardrailError) throw err;
+    throw err instanceof Error ? err : new Error('Failed to review delegation proposal.');
+  }
+
+  return { status: decision, appliedTxId };
 }

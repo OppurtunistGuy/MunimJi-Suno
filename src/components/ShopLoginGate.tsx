@@ -20,6 +20,8 @@ interface ShopLoginGateProps {
   onSwitchShop: (shopId: string) => Promise<void>;
   onBackToShop: () => void;
   onSignOut: () => void;
+  delegationEnabled?: boolean;
+  onOpenDelegateInvite?: () => void;
 }
 
 export const ShopLoginGate: React.FC<ShopLoginGateProps> = ({
@@ -31,6 +33,8 @@ export const ShopLoginGate: React.FC<ShopLoginGateProps> = ({
   onSwitchShop,
   onBackToShop,
   onSignOut,
+  delegationEnabled = false,
+  onOpenDelegateInvite,
 }) => {
   const copy = UI_COPY[lang].shopLogin;
   const [ownerContact, setOwnerContact] = useState('');
@@ -177,6 +181,19 @@ export const ShopLoginGate: React.FC<ShopLoginGateProps> = ({
                 {busy ? copy.activatingBtn : copy.activateBtn}
               </button>
             </form>
+
+            {delegationEnabled && onOpenDelegateInvite && (
+              <div className="mt-4 border-t border-slate-100 pt-4">
+                <button
+                  type="button"
+                  onClick={onOpenDelegateInvite}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#0F172A] bg-[#FAF9F6] px-4 text-xs font-bold text-slate-900 transition-transform active:scale-[0.98] hover:bg-slate-100"
+                >
+                  <KeyRound className="h-4 w-4 text-[#F97316]" />
+                  <span>Have a Temporary Delegate Code? Claim Scoped Access</span>
+                </button>
+              </div>
+            )}
           </section>
 
           {/* Right: Isolated Shops Switcher */}

@@ -10,6 +10,7 @@ interface VoiceLogsViewProps {
   abuseAuditLogs?: AbuseAuditEventDTO[];
   onUndoTx: (txId: string) => Promise<void>;
   onSimulateWhatsappUndo: () => Promise<void>;
+  delegationPanelSlot?: React.ReactNode;
 }
 
 interface TimelineEntry {
@@ -90,12 +91,17 @@ export const VoiceLogsView: React.FC<VoiceLogsViewProps> = ({
   abuseAuditLogs = [],
   onUndoTx,
   onSimulateWhatsappUndo,
+  delegationPanelSlot = null,
 }) => {
+  const isDelegate = data.user.activeRole === 'delegate';
   const copy = UI_COPY[lang].logs;
   const timeline = useMemo(() => buildTimelineEntries(data.voiceLogs), [data.voiceLogs]);
 
   return (
     <div className="space-y-4">
+      {delegationPanelSlot}
+
+      {!isDelegate && (
       <section className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
@@ -186,6 +192,7 @@ export const VoiceLogsView: React.FC<VoiceLogsViewProps> = ({
           )}
         </div>
       </section>
+      )}
 
       <section className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
         <div className="flex items-center justify-between gap-2">

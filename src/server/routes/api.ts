@@ -75,7 +75,12 @@ apiRouter.post('/jury-command', juryCommandRateLimiter, async (req, res) => {
     });
   }
   try {
-    const role: UserRole = req.body?.role === 'staff' ? 'staff' : 'owner';
+    const role: UserRole =
+      req.body?.role === 'delegate'
+        ? 'delegate'
+        : req.body?.role === 'staff'
+        ? 'staff'
+        : 'owner';
     const locations = Array.isArray(req.body?.locations) ? req.body.locations.slice(0, 5) : [];
     const contents = Array.isArray(req.body?.contents) ? req.body.contents.slice(-10) : [];
     if (contents.length === 0) {
@@ -303,7 +308,12 @@ apiRouter.post('/command', async (req: AuthedRequest, res) => {
     });
   }
   try {
-    const role: UserRole = req.body?.role === 'staff' ? 'staff' : 'owner';
+    const role: UserRole =
+      req.body?.role === 'delegate'
+        ? 'delegate'
+        : req.body?.role === 'staff'
+        ? 'staff'
+        : 'owner';
     const locations = Array.isArray(req.body?.locations) ? req.body.locations : [];
     const contents = Array.isArray(req.body?.contents) ? req.body.contents : [];
     if (contents.length === 0) {

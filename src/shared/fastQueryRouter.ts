@@ -57,6 +57,17 @@ const STAFF_DENIED_SALES_BY_LANG: Record<AppLang, string> = {
   en: 'Sales totals and cashflow details are restricted to the Store Owner. Unlock Owner PIN to view.',
 };
 
+const DELEGATE_DENIED_FINANCE_BY_LANG: Record<AppLang, string> = {
+  hi: 'उधार, हिसाब और बिक्री की रकम केवल दुकान मालिक के लिए है और डेलीगेट एक्सेस में स्थायी रूप से छिपी है। आप स्टॉक देख सकते हैं या बदलाव का प्रस्ताव भेज सकते हैं।',
+  mr: 'उधार, हिशोब आणि विक्रीची रक्कम फक्त मालकासाठी आहे आणि डेलिगेट प्रवेशात कायमची लपवलेली आहे. तुम्ही स्टॉक पाहू शकता किंवा बदलाचा प्रस्ताव पाठवू शकता.',
+  gu: 'ઉધાર, હિસાબ અને વેચાણની રકમ માત્ર દુકાન માલિક માટે છે અને ડેલિગેટ એક્સેસમાં કાયમ માટે છુપાયેલી છે. તમે સ્ટોક જોઈ શકો છો અથવા ફેરફારની વિનંતી મોકલી શકો છો.',
+  te: 'ఉధార్, హిసాబ్ మరియు అమ్మకాల మొత్తం యజమానికి మాత్రమే పరిమితం మరియు డెలిగేట్ యాక్సెస్‌లో శాశ్వతంగా దాచబడింది. మీరు స్టాక్ చూడవచ్చు లేదా మార్పు ప్రతిపాదించవచ్చు.',
+  kn: 'ಉಧಾರ್, ಹಿಸಾಬ್ ಮತ್ತು ಮಾರಾಟದ ಮೊತ್ತ ಮಾಲೀಕರಿಗೆ ಮಾತ್ರ ಸೀಮಿತವಾಗಿದೆ ಮತ್ತು ಡೆಲಿಗೇಟ್ ಪ್ರವೇಶದಲ್ಲಿ ಶಾಶ್ವತವಾಗಿ ಮರೆಮಾಡಲಾಗಿದೆ. ನೀವು ಸ್ಟಾಕ್ ನೋಡಬಹುದು ಅಥವಾ ಬದಲಾವಣೆ ಪ್ರಸ್ತಾಪಿಸಬಹುದು.',
+  bn: 'উধার, হিসাব এবং বিক্রির অঙ্ক শুধুমাত্র মালিকের জন্য এবং ডেলিগেট অ্যাক্সেসে স্থায়ীভাবে গোপন রাখা হয়েছে। আপনি স্টক দেখতে পারেন বা পরিবর্তনের প্রস্তাব পাঠাতে পারেন।',
+  ta: 'உதார், ஹிசாப் மற்றும் விற்பனைத் தொகை உரிமையாளருக்கு மட்டுமே; டெலிகேட் அணுகலில் நிரந்தரமாக மறைக்கப்பட்டுள்ளது. நீங்கள் சரக்கு பார்க்கலாம் அல்லது மாற்றக் கோரிக்கை அனுப்பலாம்.',
+  en: 'Udhaar/Hisab balances and numeric sales totals are permanently hidden in temporary delegate access. You can check stock or submit changes for owner approval.',
+};
+
 const WORD_NUM_MAP: Record<string, number> = {
   one: 1,
   ek: 1,
@@ -112,6 +123,9 @@ const ALL_STOCK_RE =
 
 const STOCK_INTENT_RE =
   /\b(stock|qty|quantity|kitna|kitni|kitne|bacha|bachi|bache|available|avail|remaining|left|inventory)\b|स्टॉक|कितना|बचा|स्टाक|સામાન|స్టాక్|ಸ್ಟಾಕ್|স্টক|இருப்பு/i;
+
+const EXPLICIT_STOCK_WORD_RE =
+  /\b(stock|inventory|bacha|bachi|bache|available|avail|remaining|left)\b|स्टॉक|बचा|स्टाक|સામાન|స్టాక్|ಸ್ಟಾಕ್|স্টক|இருப்பு/i;
 
 function extractSalesArgs(lower: string): {
   period: 'today' | 'this_week' | 'this_month' | 'custom';
@@ -212,14 +226,30 @@ export function parseCounterIntentTier0(
   }
 
   const lower = trimmed.toLowerCase();
-  const wantsSales = SALES_RE.test(trimmed);
+  const wantsTopReport =
+    /\b(top\s*5|trending|fast\s*moving|top\s*movers?|top\s*losers?|slow\s*moving|slow\s*stock)\b/i.test(
+      trimmed
+    );
+  const wantsSales = SALES_RE.test(trimmed) && !wantsTopReport;
   const wantsCashflow = CASHFLOW_RE.test(trimmed);
   const wantsLowStock = LOW_STOCK_RE.test(trimmed);
   const wantsAllStock = ALL_STOCK_RE.test(trimmed);
-  const wantsStock = STOCK_INTENT_RE.test(trimmed) || wantsLowStock || wantsAllStock;
+  const hasExplicitStockIntent =
+    EXPLICIT_STOCK_WORD_RE.test(trimmed) || wantsLowStock || wantsAllStock;
+  const wantsStock =
+    hasExplicitStockIntent || (!wantsSales && !wantsCashflow && STOCK_INTENT_RE.test(trimmed));
 
   if (!wantsSales && !wantsCashflow && !wantsStock) {
     return { matched: false };
+  }
+
+  // Enforce RBAC cleanly at Tier 0 if delegate asks permanent owner-only Hisab/Udhaar or numeric sales
+  if (role === 'delegate' && (wantsCashflow || (wantsSales && !wantsStock))) {
+    return {
+      matched: true,
+      rbacDenied: true,
+      rbacMessage: DELEGATE_DENIED_FINANCE_BY_LANG[activeLang],
+    };
   }
 
   // Enforce RBAC cleanly at Tier 0 if staff asks owner-only questions

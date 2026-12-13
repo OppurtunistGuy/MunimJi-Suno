@@ -41,6 +41,16 @@ service cloud.firestore {
         || existsAfter(/databases/$(database)/documents/shops/$(accountUid)/stores/$(shopId));
     }
 
+    function isActiveDelegate(accountUid, shopId) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/shops/$(accountUid)/stores/$(shopId)/delegates/$(request.auth.uid))
+        && get(/databases/$(database)/documents/shops/$(accountUid)/stores/$(shopId)/delegates/$(request.auth.uid)).data.status == 'active'
+        && get(/databases/$(database)/documents/shops/$(accountUid)/stores/$(shopId)/delegates/$(request.auth.uid)).data.delegateUid == request.auth.uid
+        && get(/databases/$(database)/documents/shops/$(accountUid)/stores/$(shopId)/delegates/$(request.auth.uid)).data.shop_id == shopId
+        && get(/databases/$(database)/documents/shops/$(accountUid)/stores/$(shopId)/delegates/$(request.auth.uid)).data.expiresAtMs is number
+        && request.time.toMillis() < get(/databases/$(database)/documents/shops/$(accountUid)/stores/$(shopId)/delegates/$(request.auth.uid)).data.expiresAtMs;
+    }
+
     function isValidShop(data, accountUid) {
       return data.keys().hasAll([
         'ownerUid', 'email', 'ownerName', 'activeShopId', 'name', 'ownerPhone', 'activeRole',
@@ -174,7 +184,7 @@ service cloud.firestore {
       && data.baseUnit is string && data.baseUnit.size() >= 1 && data.baseUnit.size() <= 40
       && data.actionType in ['add', 'deduct', 'transfer_out', 'transfer_in', 'undo_reversal']
       && data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128
-      && data.actorRole in ['owner', 'staff']
+      && data.actorRole in ['owner', 'staff', 'delegate']
       && data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 128
       && (!('transferGroupId' in data) || (data.transferGroupId is string && isValidId(data.transferGroupId)))
       && (!('revertedTxId' in data) || (data.revertedTxId is string && isValidId(data.revertedTxId)))
@@ -194,29 +204,6 @@ service cloud.firestore {
       && data.paymentMode in ['cash', 'upi', 'credit']
       && data.soldAtMs is number
       && data.createdAt is timestamp;
-    }
-
-    function isValidSalesRollup(data, accountUid, shopId) {
-      return data.keys().hasAll([
-        'ownerUid', 'shop_id', 'periodType', 'periodKey', 'startMs', 'endMs',
-        'totalSalesInr', 'cashInr', 'upiInr', 'creditInr', 'transactionCount', 'updatedAt'
-      ])
-      && data.keys().hasOnly([
-        'ownerUid', 'shop_id', 'periodType', 'periodKey', 'startMs', 'endMs',
-        'totalSalesInr', 'cashInr', 'upiInr', 'creditInr', 'transactionCount', 'updatedAt'
-      ])
-      && data.ownerUid is string && data.ownerUid == accountUid && data.ownerUid.size() <= 128
-      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
-      && data.periodType in ['daily', 'weekly', 'monthly']
-      && data.periodKey is string && data.periodKey.size() >= 1 && data.periodKey.size() <= 32
-      && data.startMs is number
-      && data.endMs is number && data.endMs >= data.startMs
-      && data.totalSalesInr is number && data.totalSalesInr >= 0
-      && data.cashInr is number && data.cashInr >= 0
-      && data.upiInr is number && data.upiInr >= 0
-      && data.creditInr is number && data.creditInr >= 0
-      && data.transactionCount is number && data.transactionCount >= 0
-      && data.updatedAt is timestamp;
     }
 
     function isValidSalesRollup(data, accountUid, shopId) {
@@ -407,6 +394,155 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidDelegationInvite(data, inviteCode) {
+      return data.keys().hasAll([
+        'inviteCode', 'grantId', 'ownerUid', 'ownerName', 'shopId', 'shopName',
+        'delegateName', 'scopeNote', 'durationHours', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'inviteCode', 'grantId', 'ownerUid', 'ownerName', 'shopId', 'shopName',
+        'delegateName', 'scopeNote', 'durationHours', 'status', 'claimedByUid', 'expiresAtMs', 'createdAt', 'updatedAt'
+      ])
+      && data.inviteCode is string && data.inviteCode == inviteCode && isValidId(data.inviteCode)
+      && data.grantId is string && isValidId(data.grantId)
+      && data.ownerUid is string && isValidId(data.ownerUid)
+      && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+      && data.shopId is string && isValidId(data.shopId)
+      && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
+      && data.delegateName is string && data.delegateName.size() >= 1 && data.delegateName.size() <= 120
+      && data.scopeNote is string && data.scopeNote.size() <= 200
+      && data.durationHours is number && data.durationHours > 0 && data.durationHours <= 720
+      && data.status in ['pending_claim', 'claimed', 'revoked', 'expired']
+      && (!('claimedByUid' in data) || (data.claimedByUid is string && isValidId(data.claimedByUid)))
+      && data.expiresAtMs is number && data.expiresAtMs > 0
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidDelegateMembership(data, delegateUid) {
+      return data.keys().hasAll([
+        'delegateUid', 'ownerUid', 'shopId', 'shopName', 'grantId', 'inviteCode',
+        'delegateName', 'delegateEmail', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'delegateUid', 'ownerUid', 'shopId', 'shopName', 'grantId', 'inviteCode',
+        'delegateName', 'delegateEmail', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
+      ])
+      && data.delegateUid is string && data.delegateUid == delegateUid && isValidId(data.delegateUid)
+      && data.ownerUid is string && isValidId(data.ownerUid)
+      && data.shopId is string && isValidId(data.shopId)
+      && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
+      && data.grantId is string && isValidId(data.grantId)
+      && data.inviteCode is string && isValidId(data.inviteCode)
+      && data.delegateName is string && data.delegateName.size() >= 1 && data.delegateName.size() <= 120
+      && data.delegateEmail is string && data.delegateEmail.size() >= 3 && data.delegateEmail.size() <= 200
+      && data.status in ['active', 'revoked', 'expired']
+      && data.expiresAtMs is number && data.expiresAtMs > 0
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidStoreDelegate(data, accountUid, shopId, delegateUid) {
+      return data.keys().hasAll([
+        'ownerUid', 'shop_id', 'delegateUid', 'grantId', 'inviteCode',
+        'delegateName', 'delegateEmail', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'shop_id', 'delegateUid', 'grantId', 'inviteCode',
+        'delegateName', 'delegateEmail', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
+      ])
+      && data.ownerUid is string && data.ownerUid == accountUid && isValidId(data.ownerUid)
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
+      && data.delegateUid is string && data.delegateUid == delegateUid && isValidId(data.delegateUid)
+      && data.grantId is string && isValidId(data.grantId)
+      && data.inviteCode is string && isValidId(data.inviteCode)
+      && data.delegateName is string && data.delegateName.size() >= 1 && data.delegateName.size() <= 120
+      && data.delegateEmail is string && data.delegateEmail.size() >= 3 && data.delegateEmail.size() <= 200
+      && data.status in ['active', 'revoked', 'expired']
+      && data.expiresAtMs is number && data.expiresAtMs > 0
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidDelegationGrant(data, accountUid, shopId) {
+      return data.keys().hasAll([
+        'ownerUid', 'ownerName', 'shop_id', 'shopName', 'inviteCode',
+        'delegateName', 'scopeNote', 'durationHours', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'ownerName', 'shop_id', 'shopName', 'inviteCode',
+        'delegateName', 'scopeNote', 'durationHours', 'status', 'delegateUid',
+        'delegateEmail', 'claimedAtMs', 'revokedAtMs', 'expiresAtMs', 'createdAt', 'updatedAt'
+      ])
+      && data.ownerUid is string && data.ownerUid == accountUid && isValidId(data.ownerUid)
+      && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
+      && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
+      && data.inviteCode is string && isValidId(data.inviteCode)
+      && data.delegateName is string && data.delegateName.size() >= 1 && data.delegateName.size() <= 120
+      && data.scopeNote is string && data.scopeNote.size() <= 200
+      && data.durationHours is number && data.durationHours > 0 && data.durationHours <= 720
+      && data.status in ['pending_claim', 'active', 'revoked', 'expired']
+      && (!('delegateUid' in data) || (data.delegateUid is string && isValidId(data.delegateUid)))
+      && (!('delegateEmail' in data) || (data.delegateEmail is string && data.delegateEmail.size() <= 200))
+      && (!('claimedAtMs' in data) || data.claimedAtMs is number)
+      && (!('revokedAtMs' in data) || data.revokedAtMs is number)
+      && data.expiresAtMs is number && data.expiresAtMs > 0
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidDelegationProposal(data, accountUid, shopId) {
+      return data.keys().hasAll([
+        'ownerUid', 'shop_id', 'grantId', 'delegateUid', 'delegateName', 'delegateEmail',
+        'actionKind', 'summaryText', 'skuId', 'skuName', 'locationId', 'locationName',
+        'spokenQty', 'unit', 'baseDeltaQty', 'status', 'createdAtMs', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'shop_id', 'grantId', 'delegateUid', 'delegateName', 'delegateEmail',
+        'actionKind', 'summaryText', 'skuId', 'skuName', 'locationId', 'locationName',
+        'spokenQty', 'unit', 'baseDeltaQty', 'saleAmountInr', 'paymentMode', 'status',
+        'createdAtMs', 'reviewedAtMs', 'reviewedByUid', 'appliedTxId', 'rejectionReason',
+        'createdAt', 'updatedAt'
+      ])
+      && data.ownerUid is string && data.ownerUid == accountUid && isValidId(data.ownerUid)
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
+      && data.grantId is string && isValidId(data.grantId)
+      && data.delegateUid is string && isValidId(data.delegateUid)
+      && data.delegateName is string && data.delegateName.size() >= 1 && data.delegateName.size() <= 120
+      && data.delegateEmail is string && data.delegateEmail.size() >= 3 && data.delegateEmail.size() <= 200
+      && data.actionKind in ['stock_update', 'sale_entry']
+      && data.summaryText is string && data.summaryText.size() >= 1 && data.summaryText.size() <= 300
+      && data.skuId is string && isValidId(data.skuId)
+      && data.skuName is string && data.skuName.size() >= 1 && data.skuName.size() <= 150
+      && data.locationId is string && isValidId(data.locationId)
+      && data.locationName is string && data.locationName.size() >= 1 && data.locationName.size() <= 80
+      && data.spokenQty is number && data.spokenQty > 0
+      && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40
+      && data.baseDeltaQty is number
+      && (!('saleAmountInr' in data) || (data.saleAmountInr is number && data.saleAmountInr >= 0))
+      && (!('paymentMode' in data) || (data.paymentMode is string && data.paymentMode in ['cash', 'upi', 'credit']))
+      && data.status in ['pending', 'approved', 'rejected']
+      && data.createdAtMs is number && data.createdAtMs > 0
+      && (!('reviewedAtMs' in data) || data.reviewedAtMs is number)
+      && (!('reviewedByUid' in data) || (data.reviewedByUid is string && isValidId(data.reviewedByUid)))
+      && (!('appliedTxId' in data) || (data.appliedTxId is string && isValidId(data.appliedTxId)))
+      && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 200))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidDelegateReportSummary(data, accountUid, shopId) {
+      return data.keys().hasAll(['ownerUid', 'shop_id', 'topFastMovingNames', 'slowStockItems', 'updatedAt'])
+      && data.keys().hasOnly(['ownerUid', 'shop_id', 'topFastMovingNames', 'slowStockItems', 'updatedAt'])
+      && data.ownerUid is string && data.ownerUid == accountUid && isValidId(data.ownerUid)
+      && data.shop_id is string && data.shop_id == shopId && isValidId(data.shop_id)
+      && data.topFastMovingNames is list && data.topFastMovingNames.size() <= 10
+      && (data.topFastMovingNames.size() == 0 || data.topFastMovingNames[0] is string)
+      && data.slowStockItems is list && data.slowStockItems.size() <= 20
+      && data.updatedAt is timestamp;
+    }
+
     match /shops/{accountUid} {
       allow get: if isValidId(accountUid) && isAccountOwner(accountUid);
       allow list: if false;
@@ -431,7 +567,7 @@ service cloud.firestore {
       allow delete: if false;
 
       match /stores/{shopId} {
-        allow get: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid);
+        allow get: if isValidId(accountUid) && isValidId(shopId) && (isAccountOwner(accountUid) || isActiveDelegate(accountUid, shopId));
         allow list: if isValidId(accountUid) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid;
         allow create: if isValidId(accountUid) && isValidId(shopId)
           && isAccountOwner(accountUid)
@@ -456,8 +592,8 @@ service cloud.firestore {
         allow delete: if false;
 
         match /locations/{locationId} {
-          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(locationId) && isAccountOwner(accountUid);
-          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(locationId) && (isAccountOwner(accountUid) || isActiveDelegate(accountUid, shopId));
+          allow list: if isValidId(accountUid) && isValidId(shopId) && (isAccountOwner(accountUid) || isActiveDelegate(accountUid, shopId)) && resource.data.ownerUid == accountUid && resource.data.shop_id == shopId;
           allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(locationId)
             && isAccountOwner(accountUid)
             && isValidLocation(incoming(), accountUid, shopId)
@@ -466,33 +602,152 @@ service cloud.firestore {
           allow update, delete: if false;
         }
 
-        match /sales_rollups/{rollupId} {
-          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(rollupId) && isAccountOwner(accountUid);
+        match /delegates/{delegateUid} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(delegateUid)
+            && isVerifiedUser()
+            && (request.auth.uid == accountUid || request.auth.uid == delegateUid);
           allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
-          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(rollupId)
-            && isAccountOwner(accountUid)
-            && isValidSalesRollup(incoming(), accountUid, shopId)
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(delegateUid)
+            && isVerifiedUser()
+            && request.auth.uid == delegateUid
+            && isValidStoreDelegate(incoming(), accountUid, shopId, delegateUid)
+            && incoming().status == 'active'
+            && incoming().createdAt == request.time
             && incoming().updatedAt == request.time
-            && storeExists(accountUid, shopId);
-          allow update: if isValidId(accountUid) && isValidId(shopId) && isValidId(rollupId)
-            && isAccountOwner(accountUid)
-            && isValidSalesRollup(incoming(), accountUid, shopId)
+            && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.claimedByUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.ownerUid == accountUid
+            && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.shopId == shopId
+            && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.status == 'claimed';
+          allow update: if isValidId(accountUid) && isValidId(shopId) && isValidId(delegateUid)
+            && isValidStoreDelegate(incoming(), accountUid, shopId, delegateUid)
             && incoming().ownerUid == existing().ownerUid
             && incoming().shop_id == existing().shop_id
-            && incoming().periodType == existing().periodType
-            && incoming().periodKey == existing().periodKey
-            && incoming().startMs == existing().startMs
-            && incoming().endMs == existing().endMs
+            && incoming().delegateUid == existing().delegateUid
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (
+              (
+                isVerifiedUser()
+                && request.auth.uid == delegateUid
+                && incoming().status == 'active'
+                && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.claimedByUid == request.auth.uid
+                && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.ownerUid == accountUid
+                && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.shopId == shopId
+                && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.status == 'claimed'
+              )
+              || (
+                isAccountOwner(accountUid)
+                && existing().status == 'active'
+                && incoming().status in ['revoked', 'expired']
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              )
+            );
+          allow delete: if false;
+        }
+
+        match /delegation_grants/{grantId} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(grantId) && isAccountOwner(accountUid);
+          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(grantId)
+            && isAccountOwner(accountUid)
+            && isValidDelegationGrant(incoming(), accountUid, shopId)
+            && incoming().status == 'pending_claim'
+            && incoming().expiresAtMs > request.time.toMillis()
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && storeExists(accountUid, shopId);
+          allow update: if isValidId(accountUid) && isValidId(shopId) && isValidId(grantId)
+            && isValidDelegationGrant(incoming(), accountUid, shopId)
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().shop_id == existing().shop_id
+            && incoming().inviteCode == existing().inviteCode
+            && incoming().expiresAtMs == existing().expiresAtMs
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (
+              (
+                isAccountOwner(accountUid)
+                && existing().status in ['pending_claim', 'active']
+                && incoming().status in ['revoked', 'expired']
+                && (
+                  incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                  || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedAtMs', 'updatedAt'])
+                )
+              )
+              || (
+                isVerifiedUser()
+                && existing().status == 'pending_claim'
+                && request.time.toMillis() < existing().expiresAtMs
+                && incoming().status == 'active'
+                && incoming().delegateUid == request.auth.uid
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'delegateUid', 'delegateEmail', 'claimedAtMs', 'updatedAt'])
+                && getAfter(/databases/$(database)/documents/delegation_invites/$(existing().inviteCode)).data.claimedByUid == request.auth.uid
+                && getAfter(/databases/$(database)/documents/delegation_invites/$(existing().inviteCode)).data.status == 'claimed'
+              )
+            );
+          allow delete: if false;
+        }
+
+        match /delegation_proposals/{proposalId} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(proposalId)
+            && (isAccountOwner(accountUid) || (isActiveDelegate(accountUid, shopId) && resource.data.delegateUid == request.auth.uid));
+          allow list: if isValidId(accountUid) && isValidId(shopId)
+            && resource.data.ownerUid == accountUid
+            && resource.data.shop_id == shopId
+            && (isAccountOwner(accountUid) || (isActiveDelegate(accountUid, shopId) && resource.data.delegateUid == request.auth.uid));
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(proposalId)
+            && isActiveDelegate(accountUid, shopId)
+            && isValidDelegationProposal(incoming(), accountUid, shopId)
+            && incoming().status == 'pending'
+            && incoming().delegateUid == request.auth.uid
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && storeExists(accountUid, shopId);
+          allow update: if isValidId(accountUid) && isValidId(shopId) && isValidId(proposalId)
+            && isAccountOwner(accountUid)
+            && isValidDelegationProposal(incoming(), accountUid, shopId)
+            && existing().status == 'pending'
+            && incoming().status in ['approved', 'rejected']
+            && incoming().reviewedByUid == request.auth.uid
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().shop_id == existing().shop_id
+            && incoming().delegateUid == existing().delegateUid
+            && incoming().grantId == existing().grantId
+            && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'totalSalesInr', 'cashInr', 'upiInr', 'creditInr', 'transactionCount', 'updatedAt'
+              'status', 'reviewedAtMs', 'reviewedByUid', 'appliedTxId', 'rejectionReason', 'updatedAt'
+            ]);
+          allow delete: if false;
+        }
+
+        match /delegate_report_summary/{summaryId} {
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(summaryId)
+            && (isAccountOwner(accountUid) || isActiveDelegate(accountUid, shopId));
+          allow list: if isValidId(accountUid) && isValidId(shopId)
+            && (isAccountOwner(accountUid) || isActiveDelegate(accountUid, shopId))
+            && resource.data.ownerUid == accountUid
+            && resource.data.shop_id == shopId;
+          allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(summaryId)
+            && isAccountOwner(accountUid)
+            && isValidDelegateReportSummary(incoming(), accountUid, shopId)
+            && incoming().updatedAt == request.time
+            && storeExists(accountUid, shopId);
+          allow update: if isValidId(accountUid) && isValidId(shopId) && isValidId(summaryId)
+            && isAccountOwner(accountUid)
+            && isValidDelegateReportSummary(incoming(), accountUid, shopId)
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().shop_id == existing().shop_id
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'topFastMovingNames', 'slowStockItems', 'updatedAt'
             ]);
           allow delete: if false;
         }
 
         match /skus/{skuId} {
-          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(skuId) && isAccountOwner(accountUid);
-          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(skuId) && (isAccountOwner(accountUid) || isActiveDelegate(accountUid, shopId));
+          allow list: if isValidId(accountUid) && isValidId(shopId) && (isAccountOwner(accountUid) || isActiveDelegate(accountUid, shopId)) && resource.data.ownerUid == accountUid && resource.data.shop_id == shopId;
           allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(skuId)
             && isAccountOwner(accountUid)
             && isValidSku(incoming(), accountUid, shopId)
@@ -508,8 +763,8 @@ service cloud.firestore {
         }
 
         match /stock_balances/{balanceId} {
-          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(balanceId) && isAccountOwner(accountUid);
-          allow list: if isValidId(accountUid) && isValidId(shopId) && isAccountOwner(accountUid) && resource.data.ownerUid == request.auth.uid && resource.data.shop_id == shopId;
+          allow get: if isValidId(accountUid) && isValidId(shopId) && isValidId(balanceId) && (isAccountOwner(accountUid) || isActiveDelegate(accountUid, shopId));
+          allow list: if isValidId(accountUid) && isValidId(shopId) && (isAccountOwner(accountUid) || isActiveDelegate(accountUid, shopId)) && resource.data.ownerUid == accountUid && resource.data.shop_id == shopId;
           allow create: if isValidId(accountUid) && isValidId(shopId) && isValidId(balanceId)
             && isAccountOwner(accountUid)
             && isValidStockBalance(incoming(), accountUid, shopId)
@@ -720,6 +975,96 @@ service cloud.firestore {
           && accountExists(accountUid);
         allow update, delete: if false;
       }
+    }
+
+    match /delegation_invites/{inviteCode} {
+      allow get: if isValidId(inviteCode)
+        && isVerifiedUser()
+        && (
+          resource.data.ownerUid == request.auth.uid
+          || resource.data.claimedByUid == request.auth.uid
+          || (
+            resource.data.status == 'pending_claim'
+            && request.time.toMillis() < resource.data.expiresAtMs
+          )
+        );
+      allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(inviteCode)
+        && isAccountOwner(incoming().ownerUid)
+        && isValidDelegationInvite(incoming(), inviteCode)
+        && incoming().status == 'pending_claim'
+        && incoming().expiresAtMs > request.time.toMillis()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(inviteCode)
+        && isValidDelegationInvite(incoming(), inviteCode)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().shopId == existing().shopId
+        && incoming().grantId == existing().grantId
+        && incoming().inviteCode == existing().inviteCode
+        && incoming().expiresAtMs == existing().expiresAtMs
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isVerifiedUser()
+            && existing().status == 'pending_claim'
+            && request.time.toMillis() < existing().expiresAtMs
+            && incoming().status == 'claimed'
+            && incoming().claimedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'updatedAt'])
+          )
+          || (
+            isAccountOwner(existing().ownerUid)
+            && existing().status in ['pending_claim', 'claimed']
+            && incoming().status in ['revoked', 'expired']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /delegate_memberships/{delegateUid} {
+      allow get: if isValidId(delegateUid)
+        && isVerifiedUser()
+        && (request.auth.uid == delegateUid || resource.data.ownerUid == request.auth.uid);
+      allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(delegateUid)
+        && isVerifiedUser()
+        && request.auth.uid == delegateUid
+        && isValidDelegateMembership(incoming(), delegateUid)
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.claimedByUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.ownerUid == incoming().ownerUid
+        && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.shopId == incoming().shopId
+        && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.status == 'claimed';
+      allow update: if isValidId(delegateUid)
+        && isValidDelegateMembership(incoming(), delegateUid)
+        && incoming().delegateUid == existing().delegateUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isVerifiedUser()
+            && request.auth.uid == delegateUid
+            && incoming().status == 'active'
+            && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.claimedByUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.ownerUid == incoming().ownerUid
+            && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.shopId == incoming().shopId
+            && getAfter(/databases/$(database)/documents/delegation_invites/$(incoming().inviteCode)).data.status == 'claimed'
+          )
+          || (
+            isAccountOwner(existing().ownerUid)
+            && existing().status == 'active'
+            && incoming().status in ['revoked', 'expired']
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().shopId == existing().shopId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
     }
   }
 }

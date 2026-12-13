@@ -1,3 +1,14 @@
+import { isDelegationEnabled } from '../shared/delegationFlag';
+
+declare const __ENABLE_DELEGATION__: boolean | undefined;
+const DELEGATION_STATIC_COMPILED =
+  typeof __ENABLE_DELEGATION__ === 'undefined' ? true : __ENABLE_DELEGATION__;
+import {
+  generateDelegationInviteCode,
+  isGrantExpired,
+  normalizeDelegationInviteCode,
+  redactAnalyticsForDelegate,
+} from '../shared/delegationPolicy';
 import {
   DEFAULT_HUMAN_VOICE,
   DEFAULT_WAKE_WORD,
@@ -15,11 +26,15 @@ import {
   formatDigitSpacedNumber,
   normalizeAppLang,
   type AbuseAuditEventDTO,
+  type ActiveDelegationSessionDTO,
   type AdminPlanTier,
   type AdminShopDTO,
   type AdminShopStatus,
   type AppLang,
   type CashflowBriefingDTO,
+  type DelegationActionKind,
+  type DelegationGrantDTO,
+  type DelegationProposalDTO,
   type IvrGuardrailStatus,
   type IvrLogDTO,
   type LocationDTO,
@@ -133,6 +148,9 @@ interface JurySandboxState {
   ivrLogs: IvrLogDTO[];
   invites: ShopInviteDTO[];
   abuseAuditLogs?: AbuseAuditEventDTO[];
+  delegationGrants?: DelegationGrantDTO[];
+  delegationProposals?: DelegationProposalDTO[];
+  activeDelegateGrantId?: string | null;
 }
 
 export type JuryPresetId =
@@ -932,6 +950,110 @@ function createInitialJurySandboxState(): JurySandboxState {
     },
   ];
 
+  const delegationGrants: DelegationGrantDTO[] =
+    DELEGATION_STATIC_COMPILED && isDelegationEnabled()
+    ? [
+        {
+          id: 'jury_dlg_grant_1',
+          inviteCode: 'DLG-UAT8HR',
+          ownerUid: 'jury_sandbox_user',
+          ownerName: 'Rajesh Gupta',
+          shopId: 'shop_gupta',
+          shopName: 'Gupta Kirana & General Store',
+          delegateName: 'Ramesh (Branch Manager)',
+          scopeNote: 'Stock & sale proposals (Hisab permanently hidden)',
+          delegateUid: 'jury_delegate_ramesh',
+          delegateEmail: 'ramesh.manager@munimji.demo',
+          durationHours: 8,
+          status: 'active',
+          expiresAtMs: now + 7.5 * h,
+          claimedAtMs: now - 30 * min,
+          revokedAtMs: null,
+          createdAt: new Date(now - 35 * min).toISOString(),
+        },
+        {
+          id: 'jury_dlg_grant_2',
+          inviteCode: 'DLG-SHIFT2',
+          ownerUid: 'jury_sandbox_user',
+          ownerName: 'Rajesh Gupta',
+          shopId: 'shop_gupta',
+          shopName: 'Gupta Kirana & General Store',
+          delegateName: 'Suresh (Evening Counter)',
+          scopeNote: 'Evening counter shift — 4 hours',
+          delegateUid: 'jury_delegate_suresh',
+          delegateEmail: 'suresh.counter@munimji.demo',
+          durationHours: 4,
+          status: 'active',
+          expiresAtMs: now + 3 * h,
+          claimedAtMs: now - 1 * h,
+          revokedAtMs: null,
+          createdAt: new Date(now - 70 * min).toISOString(),
+        },
+      ]
+    : [];
+
+  const delegationProposals: DelegationProposalDTO[] =
+    DELEGATION_STATIC_COMPILED && isDelegationEnabled()
+    ? [
+        {
+          id: 'jury_prop_pending_1',
+          ownerUid: 'jury_sandbox_user',
+          shopId: 'shop_gupta',
+          grantId: 'jury_dlg_grant_1',
+          delegateUid: 'jury_delegate_ramesh',
+          delegateName: 'Ramesh (Branch Manager)',
+          delegateEmail: 'ramesh.manager@munimji.demo',
+          actionKind: 'stock_update',
+          summaryText: 'Stock proposal: +5 carton Fortune Sunlite Refined Oil 1L · Godown',
+          skuId: 'gupta_sku_fortune',
+          skuName: 'Fortune Sunlite Refined Oil 1L',
+          locationId: 'shop_gupta_loc_godown',
+          locationName: 'Godown',
+          spokenQty: 5,
+          unit: 'carton',
+          baseDeltaQty: 60,
+          saleAmountInr: null,
+          paymentMode: null,
+          status: 'pending',
+          createdAtMs: now - 18 * min,
+          createdAt: new Date(now - 18 * min).toISOString(),
+          reviewedAtMs: null,
+          reviewedAt: null,
+          reviewedByUid: null,
+          appliedTxId: null,
+          rejectionReason: null,
+        },
+        {
+          id: 'jury_prop_approved_hist',
+          ownerUid: 'jury_sandbox_user',
+          shopId: 'shop_gupta',
+          grantId: 'jury_dlg_grant_2',
+          delegateUid: 'jury_delegate_suresh',
+          delegateName: 'Suresh (Evening Counter)',
+          delegateEmail: 'suresh.counter@munimji.demo',
+          actionKind: 'sale_entry',
+          summaryText: 'Sale proposal: 4 pack Parle-G Gold 100g · Main Store (upi)',
+          skuId: 'gupta_sku_parle',
+          skuName: 'Parle-G Gold 100g',
+          locationId: 'shop_gupta_loc_main',
+          locationName: 'Main Store',
+          spokenQty: 4,
+          unit: 'pack',
+          baseDeltaQty: -4,
+          saleAmountInr: 40,
+          paymentMode: 'upi',
+          status: 'approved',
+          createdAtMs: now - 26 * h,
+          createdAt: new Date(now - 26 * h).toISOString(),
+          reviewedAtMs: now - 25.8 * h,
+          reviewedAt: new Date(now - 25.8 * h).toISOString(),
+          reviewedByUid: 'jury_sandbox_user',
+          appliedTxId: 'jury_seed_tx_approved',
+          rejectionReason: null,
+        },
+      ]
+    : [];
+
   return {
     activeRole: 'owner',
     activeShopId: 'shop_gupta',
@@ -939,6 +1061,9 @@ function createInitialJurySandboxState(): JurySandboxState {
     adminShops,
     ivrLogs,
     invites,
+    delegationGrants,
+    delegationProposals,
+    activeDelegateGrantId: null,
   };
 }
 
@@ -1237,6 +1362,40 @@ export function getJuryBootstrap(langHint: AppLang = 'hi'): ShopBootstrapDTO {
     saveState(state);
   }
 
+  const isDelegate = state.activeRole === 'delegate';
+  const rawGrants = isDelegationEnabled()
+    ? (state.delegationGrants || []).filter((g) => g.shopId === store.shopId)
+    : [];
+  const normalizedGrants = rawGrants.map((g) => ({
+    ...g,
+    status:
+      g.status === 'revoked'
+        ? ('revoked' as const)
+        : nowMs >= g.expiresAtMs
+        ? ('expired' as const)
+        : g.status,
+  }));
+
+  const activeGrant =
+    isDelegate && state.activeDelegateGrantId
+      ? normalizedGrants.find((g) => g.id === state.activeDelegateGrantId) || normalizedGrants[0] || null
+      : null;
+
+  const delegationSession: ActiveDelegationSessionDTO | null =
+    isDelegate && activeGrant
+      ? {
+          grantId: activeGrant.id,
+          inviteCode: activeGrant.inviteCode,
+          ownerUid: activeGrant.ownerUid,
+          shopId: activeGrant.shopId,
+          shopName: activeGrant.shopName,
+          delegateName: activeGrant.delegateName,
+          delegateEmail: activeGrant.delegateEmail || 'delegate@munimji.demo',
+          expiresAtMs: activeGrant.expiresAtMs,
+          status: activeGrant.status,
+        }
+      : null;
+
   const skusDto: StockSkuDTO[] = store.skus
     .map((s) => {
       let totalBaseQty = 0;
@@ -1258,7 +1417,7 @@ export function getJuryBootstrap(langHint: AppLang = 'hi'): ShopBootstrapDTO {
         baseUnit: s.baseUnit,
         unitMultipliers: s.unitMultipliers,
         lowStockThreshold: s.lowStockThreshold,
-        unitPriceInr: s.unitPriceInr,
+        unitPriceInr: isDelegate ? null : s.unitPriceInr,
         totalBaseQty,
         locations: cells,
       };
@@ -1301,12 +1460,20 @@ export function getJuryBootstrap(langHint: AppLang = 'hi'): ShopBootstrapDTO {
     };
   });
 
-  const analyticsReport = computeShopAnalyticsReport(
+  const rawAnalytics = computeShopAnalyticsReport(
     store.locations,
     store.skus,
     store.balances,
     store.sales
   );
+  const analyticsReport =
+    state.activeRole === 'owner' ? rawAnalytics : redactAnalyticsForDelegate(rawAnalytics);
+
+  const allProposals = isDelegationEnabled()
+    ? (state.delegationProposals || [])
+        .filter((p) => p.shopId === store.shopId)
+        .sort((a, b) => b.createdAtMs - a.createdAtMs)
+    : [];
 
   const activePending: PendingConfirmationDTO | null = store.pendingConfirmation
     ? {
@@ -1326,13 +1493,13 @@ export function getJuryBootstrap(langHint: AppLang = 'hi'): ShopBootstrapDTO {
       id: store.shopId,
       name: store.name,
       city: store.city,
-      ownerPhone: store.ownerPhone,
-      sheetId: store.sheetId,
-      sheetTitle: store.sheetTitle,
+      ownerPhone: isDelegate ? '' : store.ownerPhone,
+      sheetId: isDelegate ? null : store.sheetId,
+      sheetTitle: isDelegate ? null : store.sheetTitle,
       morningBriefingTime: '08:30',
       eveningBriefingTime: '20:30',
-      morningRoutineEnabled: store.morningRoutineEnabled,
-      eveningRoutineEnabled: store.eveningRoutineEnabled,
+      morningRoutineEnabled: isDelegate ? false : store.morningRoutineEnabled,
+      eveningRoutineEnabled: isDelegate ? false : store.eveningRoutineEnabled,
       adminStatus: adminMatch?.status || 'active',
       preferredLanguage: store.preferredLanguage,
       wakeWord: store.wakeWord || DEFAULT_WAKE_WORD,
@@ -1342,22 +1509,35 @@ export function getJuryBootstrap(langHint: AppLang = 'hi'): ShopBootstrapDTO {
         : DEFAULT_HUMAN_VOICE,
     },
     user: {
-      uid: 'jury_sandbox_user',
-      email: 'jury-evaluator@munimji.demo',
-      name: 'Event Jury Evaluator',
+      uid: isDelegate && activeGrant?.delegateUid ? activeGrant.delegateUid : 'jury_sandbox_user',
+      email:
+        isDelegate && activeGrant?.delegateEmail
+          ? activeGrant.delegateEmail
+          : 'jury-evaluator@munimji.demo',
+      name: isDelegate && activeGrant ? activeGrant.delegateName : 'Event Jury Evaluator',
       activeRole: state.activeRole,
     },
     availableShops,
     locations: store.locations,
     skus: skusDto,
-    parties: store.parties,
+    parties: isDelegate ? [] : store.parties,
     salesSummary: state.activeRole === 'owner' ? computeSalesSummaryFromStore(store, effectiveLang) : null,
     cashflowBriefing: state.activeRole === 'owner' ? computeCashflowFromStore(store) : null,
     analyticsReport,
-    voiceLogs: voiceLogsDto,
-    receiptLogs: store.receiptLogs.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    voiceLogs: isDelegate ? [] : voiceLogsDto,
+    receiptLogs: isDelegate
+      ? []
+      : store.receiptLogs.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     pendingConfirmation: activePending,
-    unsyncedCount: voiceLogsDto.filter((l) => !l.syncedToSheet).length,
+    unsyncedCount: isDelegate ? 0 : voiceLogsDto.filter((l) => !l.syncedToSheet).length,
+    delegationSession,
+    delegationGrants: state.activeRole === 'owner' ? normalizedGrants : [],
+    delegationProposals:
+      state.activeRole === 'owner'
+        ? allProposals
+        : isDelegate && activeGrant
+        ? allProposals.filter((p) => p.grantId === activeGrant.id)
+        : [],
   };
 }
 
@@ -1596,6 +1776,39 @@ export async function buildJuryReadback(
     };
   }
 
+  if (toolName === 'propose_sale_entry') {
+    const sku = store.skus.find((s) => s.id === String(rawArgs.skuId));
+    if (!sku) {
+      throw new ClientGuardrailError({
+        code: ERROR_CODES.UNKNOWN_ENTITY_ID,
+        message: 'Unknown skuId',
+        voiceHintHinglish: lc.itemNotFound,
+      });
+    }
+    const loc = findLocationInStore(store, String(rawArgs.locationId || ''), lang);
+    const qty = Number(rawArgs.qty);
+    const { unit, multiplier } = resolveUnitMultiplier(
+      sku.baseUnit,
+      sku.unitMultipliers,
+      String(rawArgs.unit || sku.baseUnit),
+      lang
+    );
+    const baseTotal = qty * multiplier;
+    const estAmt =
+      typeof rawArgs.saleAmountInr === 'number' && Number.isFinite(rawArgs.saleAmountInr)
+        ? Math.round(Number(rawArgs.saleAmountInr))
+        : Math.round((sku.unitPriceInr || 100) * baseTotal);
+    const mode = String(rawArgs.paymentMode || 'cash');
+    return {
+      normalizedArgs: { ...rawArgs, locationId: loc.id, unit, saleAmountInr: estAmt, paymentMode: mode },
+      summaryHinglish: `Sale: -${qty} ${unit} ${sku.canonicalName} · ₹${estAmt.toLocaleString('en-IN')} (${mode}) · ${loc.name}`,
+      spokenReadback:
+        state.activeRole === 'delegate'
+          ? `${loc.name}: ${qty} ${unit} ${sku.canonicalName} (${mode}) — owner approval ke liye bhejein?`
+          : `${loc.name}: ${qty} ${unit} ${sku.canonicalName} (₹${estAmt} ${mode}) save karein?`,
+    };
+  }
+
   if (toolName === 'transfer_stock') {
     const sku = store.skus.find((s) => s.id === String(rawArgs.skuId));
     if (!sku) {
@@ -1760,12 +1973,21 @@ export async function dispatchJuryTool(
   }
 
   if (toolName === 'resolve_sku') {
-    return resolveSkuCandidates(
+    const res = resolveSkuCandidates(
       store.skus,
       String(rawArgs.spokenQuery || ''),
       typeof rawArgs.spokenUnit === 'string' ? rawArgs.spokenUnit : null,
       typeof rawArgs.limit === 'number' ? rawArgs.limit : 5
-    ) as unknown as Record<string, unknown>;
+    );
+    if (state.activeRole === 'delegate') {
+      const scrub = <T extends { unitPriceInr?: number | null }>(x: T): T => ({ ...x, unitPriceInr: undefined });
+      return {
+        ...res,
+        selectedSku: res.selectedSku ? scrub(res.selectedSku) : null,
+        candidates: res.candidates.map(scrub),
+      } as unknown as Record<string, unknown>;
+    }
+    return res as unknown as Record<string, unknown>;
   }
 
   if (toolName === 'check_stock_all_locations') {
@@ -1886,7 +2108,7 @@ export async function dispatchJuryTool(
         canonicalName: sku.canonicalName,
         baseUnit: sku.baseUnit,
         lowStockThreshold: sku.lowStockThreshold,
-        unitPriceInr: sku.unitPriceInr ?? null,
+        unitPriceInr: state.activeRole === 'delegate' ? null : sku.unitPriceInr ?? null,
         totalBaseQty: filteredTotalQty,
         overallTotalBaseQty: overallTotalQty,
         overallStatus: worstStatus,
@@ -1919,7 +2141,7 @@ export async function dispatchJuryTool(
     };
   }
 
-  if (toolName === 'update_stock') {
+  if (toolName === 'update_stock' || toolName === 'propose_sale_entry') {
     const sku = store.skus.find((s) => s.id === String(rawArgs.skuId));
     if (!sku) {
       throw new ClientGuardrailError({
@@ -1929,18 +2151,91 @@ export async function dispatchJuryTool(
       });
     }
     const loc = findLocationInStore(store, String(rawArgs.locationId || ''), lang);
-    const deltaQty = Number(rawArgs.deltaQty);
+    const qty = Number(toolName === 'propose_sale_entry' ? rawArgs.qty : rawArgs.deltaQty);
     const { unit, multiplier } = resolveUnitMultiplier(
       sku.baseUnit,
       sku.unitMultipliers,
       String(rawArgs.unit || sku.baseUnit),
       lang
     );
-    const actType = rawArgs.actionType === 'deduct' ? 'deduct' : 'add';
+    const isSale = toolName === 'propose_sale_entry';
+    const actType = isSale ? 'deduct' : rawArgs.actionType === 'deduct' ? 'deduct' : 'add';
     const signNum = actType === 'deduct' ? -1 : 1;
-    const baseDelta = signNum * deltaQty * multiplier;
+    const baseDelta = signNum * qty * multiplier;
 
-    if (!rawArgs.forceDuplicate) {
+    if (state.activeRole === 'delegate') {
+      if (!isDelegationEnabled()) {
+        throw new ClientGuardrailError({
+          code: ERROR_CODES.FORBIDDEN_RBAC,
+          message: 'Delegation is disabled.',
+          voiceHintHinglish: lc.unsupportedAction,
+        });
+      }
+      const grant =
+        (state.delegationGrants || []).find((g) => g.id === state.activeDelegateGrantId) ||
+        (state.delegationGrants || []).find((g) => g.shopId === store.shopId && g.status === 'active');
+      if (!grant || isGrantExpired(grant)) {
+        throw new ClientGuardrailError({
+          code: ERROR_CODES.FORBIDDEN_RBAC,
+          message: 'Delegation window expired.',
+          voiceHintHinglish: lc.ownerPinRequired,
+        });
+      }
+      const saleAmt = isSale
+        ? typeof rawArgs.saleAmountInr === 'number' && Number.isFinite(rawArgs.saleAmountInr)
+          ? Math.max(0, Math.round(Number(rawArgs.saleAmountInr)))
+          : Math.round((sku.unitPriceInr || 100) * Math.abs(baseDelta))
+        : null;
+      const mode = (rawArgs.paymentMode as 'cash' | 'upi' | 'credit') || 'cash';
+      const nowMs = Date.now();
+      const summaryText = isSale
+        ? `Sale proposal: ${qty} ${unit} ${sku.canonicalName} · ${loc.name} (${mode})`
+        : `Stock proposal: ${baseDelta >= 0 ? '+' : '-'}${qty} ${unit} ${sku.canonicalName} · ${loc.name}`;
+      const proposal: DelegationProposalDTO = {
+        id: `jury_prop_${crypto.randomUUID().slice(0, 8)}`,
+        ownerUid: grant.ownerUid,
+        shopId: store.shopId,
+        grantId: grant.id,
+        delegateUid: grant.delegateUid || 'jury_delegate_active',
+        delegateName: grant.delegateName,
+        delegateEmail: grant.delegateEmail || 'delegate@munimji.demo',
+        actionKind: isSale ? 'sale_entry' : 'stock_update',
+        summaryText,
+        skuId: sku.id,
+        skuName: sku.canonicalName,
+        locationId: loc.id,
+        locationName: loc.name,
+        spokenQty: qty,
+        unit,
+        baseDeltaQty: baseDelta,
+        saleAmountInr: saleAmt,
+        paymentMode: isSale ? mode : null,
+        status: 'pending',
+        createdAtMs: nowMs,
+        createdAt: new Date(nowMs).toISOString(),
+        reviewedAtMs: null,
+        reviewedAt: null,
+        reviewedByUid: null,
+        appliedTxId: null,
+        rejectionReason: null,
+      };
+      state.delegationProposals = [proposal, ...(state.delegationProposals || [])];
+      incrementAdminCounters(state, store.shopId, 1, 0);
+      saveState(state);
+      return {
+        proposalId: proposal.id,
+        pendingApproval: true,
+        status: 'pending',
+        summaryText,
+        skuName: sku.canonicalName,
+        locationName: loc.name,
+        spokenQty: qty,
+        spokenUnit: unit,
+        baseDeltaQty: baseDelta,
+      };
+    }
+
+    if (!isSale && !rawArgs.forceDuplicate) {
       const cutoffMs = Date.now() - WRITE_DEDUP_WINDOW_SECONDS * 1000;
       const dup = store.voiceLogs.find(
         (v) =>
@@ -1975,7 +2270,8 @@ export async function dispatchJuryTool(
     else store.balances.push({ skuId: sku.id, locationId: loc.id, baseQty: nextQty });
 
     const txId = crypto.randomUUID();
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     store.voiceLogs.unshift({
       txId,
       transferGroupId: null,
@@ -1985,22 +2281,37 @@ export async function dispatchJuryTool(
       locationId: loc.id,
       locationName: loc.name,
       deltaQty: baseDelta,
-      spokenQty: deltaQty,
+      spokenQty: qty,
       unit,
       baseUnit: sku.baseUnit,
       actionType: actType,
       actorRole: state.activeRole,
       syncedToSheet: false,
-      createdAtMs: Date.now(),
+      createdAtMs: nowMs,
       createdAt: nowIso,
       canUndo: true,
       reverted: false,
     });
 
+    if (isSale) {
+      const saleAmt =
+        typeof rawArgs.saleAmountInr === 'number' && Number.isFinite(rawArgs.saleAmountInr)
+          ? Math.max(0, Math.round(Number(rawArgs.saleAmountInr)))
+          : Math.round((sku.unitPriceInr || 100) * Math.abs(baseDelta));
+      const mode = (rawArgs.paymentMode as 'cash' | 'upi' | 'credit') || 'cash';
+      store.sales.push({
+        skuId: sku.id,
+        qtyBase: Math.abs(baseDelta),
+        totalAmountInr: saleAmt,
+        paymentMode: mode,
+        soldAtMs: nowMs,
+      });
+    }
+
     const signStr = baseDelta >= 0 ? '+' : '-';
     const receiptPreview = lc.stockReceiptFull(
       signStr,
-      deltaQty,
+      qty,
       unit,
       Math.abs(baseDelta),
       sku.baseUnit,
@@ -3131,6 +3442,13 @@ export async function runJuryFreeTextCommand(
     lower.includes('हिसाब') ||
     lower.includes('हिशोब')
   ) {
+    if (state.activeRole !== 'owner') {
+      return {
+        assistantReply: lc.ownerPinRequired,
+        analyticsKind: null,
+        stagedConfirmation: null,
+      };
+    }
     const res = await runJurySamplePreset('cashflow', lang);
     return {
       assistantReply: res.assistantReply,
@@ -3146,11 +3464,27 @@ export async function runJuryFreeTextCommand(
     lower.includes('kamai') ||
     lower.includes('report') ||
     lower.includes('summary') ||
+    lower.includes('top 5') ||
+    lower.includes('trending') ||
     lower.includes('सेल') ||
     lower.includes('बिक्री') ||
     lower.includes('विक्री') ||
     lower.includes('વેચાણ')
   ) {
+    if (state.activeRole === 'delegate') {
+      const report = redactAnalyticsForDelegate(
+        computeShopAnalyticsReport(store.locations, store.skus, store.balances, store.sales)
+      );
+      const topNames = report.topFastMoving.map((t) => t.canonicalName).join(', ');
+      return {
+        assistantReply:
+          topNames
+            ? `Trending items (names only — delegate view): ${topNames}. Financial figures remain owner-only.`
+            : 'No trending product names yet. Financial totals remain owner-only.',
+        analyticsKind: null,
+        stagedConfirmation: null,
+      };
+    }
     const res = await runJurySamplePreset('sales', lang);
     return {
       assistantReply: res.assistantReply,
@@ -3302,5 +3636,245 @@ export function listJuryAbuseAudits(): AbuseAuditEventDTO[] {
   const state = loadState();
   return Array.isArray(state.abuseAuditLogs) ? state.abuseAuditLogs : [];
 }
+
+export async function createJuryDelegationGrant(input: {
+  delegateName: string;
+  scopeNote?: string;
+  durationHours: number;
+}): Promise<DelegationGrantDTO> {
+  if (!isDelegationEnabled()) {
+    throw new Error('Delegation is disabled in this environment.');
+  }
+  const state = loadState();
+  const store = getActiveStore(state);
+  const cleanName = input.delegateName.trim().slice(0, 120);
+  if (!cleanName) throw new Error('Delegate name is required.');
+  const hours = Math.max(0.5, Math.min(720, Number(input.durationHours)));
+  const nowMs = Date.now();
+  const grant: DelegationGrantDTO = {
+    id: `jury_dlg_${crypto.randomUUID().slice(0, 8)}`,
+    inviteCode: generateDelegationInviteCode(),
+    ownerUid: 'jury_sandbox_user',
+    ownerName: 'Event Jury Evaluator',
+    shopId: store.shopId,
+    shopName: store.name,
+    delegateName: cleanName,
+    scopeNote: (input.scopeNote || 'Stock & sale proposals (Hisab permanently hidden)').trim().slice(0, 200),
+    delegateUid: null,
+    delegateEmail: null,
+    durationHours: hours,
+    status: 'pending_claim',
+    expiresAtMs: Math.round(nowMs + hours * 3600 * 1000),
+    claimedAtMs: null,
+    revokedAtMs: null,
+    createdAt: new Date(nowMs).toISOString(),
+  };
+  state.delegationGrants = [grant, ...(state.delegationGrants || [])];
+  saveState(state);
+  return grant;
+}
+
+export async function revokeJuryDelegationGrant(grantId: string): Promise<void> {
+  if (!isDelegationEnabled()) return;
+  const state = loadState();
+  state.delegationGrants = (state.delegationGrants || []).map((g) =>
+    g.id === grantId ? { ...g, status: 'revoked', revokedAtMs: Date.now() } : g
+  );
+  if (state.activeDelegateGrantId === grantId && state.activeRole === 'delegate') {
+    state.activeRole = 'owner';
+    state.activeDelegateGrantId = null;
+  }
+  saveState(state);
+}
+
+export async function redeemJuryDelegationInvite(
+  rawInviteCode: string,
+  delegateEmail = 'delegate.uat@munimji.demo'
+): Promise<ActiveDelegationSessionDTO> {
+  if (!isDelegationEnabled()) {
+    throw new Error('Delegation is disabled in this environment.');
+  }
+  const code = normalizeDelegationInviteCode(rawInviteCode);
+  const state = loadState();
+  const grant = (state.delegationGrants || []).find((g) => g.inviteCode.toUpperCase() === code);
+  if (!grant) throw new Error('Delegation invite code not found.');
+  if (isGrantExpired(grant)) throw new Error('This delegation invite has expired or was revoked.');
+
+  const nowMs = Date.now();
+  grant.status = 'active';
+  grant.delegateUid = grant.delegateUid || `jury_del_${crypto.randomUUID().slice(0, 6)}`;
+  grant.delegateEmail = delegateEmail;
+  grant.claimedAtMs = grant.claimedAtMs || nowMs;
+
+  state.activeShopId = grant.shopId;
+  state.activeRole = 'delegate';
+  state.activeDelegateGrantId = grant.id;
+  saveState(state);
+
+  return {
+    grantId: grant.id,
+    inviteCode: grant.inviteCode,
+    ownerUid: grant.ownerUid,
+    shopId: grant.shopId,
+    shopName: grant.shopName,
+    delegateName: grant.delegateName,
+    delegateEmail: grant.delegateEmail,
+    expiresAtMs: grant.expiresAtMs,
+    status: 'active',
+  };
+}
+
+export async function switchJuryBackToOwner(): Promise<void> {
+  const state = loadState();
+  state.activeRole = 'owner';
+  state.activeDelegateGrantId = null;
+  saveState(state);
+}
+
+export async function reviewJuryDelegationProposal(
+  proposalId: string,
+  decision: 'approved' | 'rejected',
+  rejectionReason?: string
+): Promise<{ status: 'approved' | 'rejected'; appliedTxId: string | null }> {
+  if (!isDelegationEnabled()) {
+    throw new Error('Delegation is disabled in this environment.');
+  }
+  const state = loadState();
+  const prop = (state.delegationProposals || []).find((p) => p.id === proposalId);
+  if (!prop) throw new Error('Delegation proposal not found.');
+  if (prop.status !== 'pending') throw new Error(`Proposal is already ${prop.status}.`);
+
+  const nowMs = Date.now();
+  if (decision === 'rejected') {
+    prop.status = 'rejected';
+    prop.reviewedAtMs = nowMs;
+    prop.reviewedAt = new Date(nowMs).toISOString();
+    prop.reviewedByUid = 'jury_sandbox_user';
+    prop.rejectionReason = rejectionReason?.trim() || null;
+    saveState(state);
+    return { status: 'rejected', appliedTxId: null };
+  }
+
+  const store = state.stores.find((s) => s.shopId === prop.shopId) || getActiveStore(state);
+  const bal = store.balances.find((b) => b.skuId === prop.skuId && b.locationId === prop.locationId);
+  const currQty = bal?.baseQty ?? 0;
+  const nextQty = currQty + prop.baseDeltaQty;
+  if (nextQty < 0) {
+    throw new Error(
+      `Insufficient stock at ${prop.locationName}: available ${currQty}, needed ${Math.abs(prop.baseDeltaQty)}.`
+    );
+  }
+  if (bal) bal.baseQty = nextQty;
+  else store.balances.push({ skuId: prop.skuId, locationId: prop.locationId, baseQty: nextQty });
+
+  const txId = crypto.randomUUID();
+  const sku = store.skus.find((s) => s.id === prop.skuId);
+  store.voiceLogs.unshift({
+    txId,
+    transferGroupId: null,
+    revertedTxId: null,
+    skuId: prop.skuId,
+    skuName: prop.skuName,
+    locationId: prop.locationId,
+    locationName: prop.locationName,
+    deltaQty: prop.baseDeltaQty,
+    spokenQty: prop.spokenQty,
+    unit: prop.unit,
+    baseUnit: sku?.baseUnit || prop.unit,
+    actionType: prop.baseDeltaQty >= 0 ? 'add' : 'deduct',
+    actorRole: 'delegate',
+    syncedToSheet: false,
+    createdAtMs: nowMs,
+    createdAt: new Date(nowMs).toISOString(),
+    canUndo: true,
+    reverted: false,
+  });
+
+  if (prop.actionKind === 'sale_entry') {
+    store.sales.push({
+      skuId: prop.skuId,
+      qtyBase: Math.abs(prop.baseDeltaQty),
+      totalAmountInr: Math.max(0, Number(prop.saleAmountInr || 0)),
+      paymentMode: prop.paymentMode || 'cash',
+      soldAtMs: nowMs,
+    });
+  }
+
+  store.receiptLogs.unshift({
+    id: crypto.randomUUID(),
+    channel: 'whatsapp_preview',
+    recipient: 'Shop Owner',
+    messageText: `Delegate Approved (${prop.delegateName}): ${prop.summaryText}`,
+    relatedTxId: txId,
+    createdAt: new Date(nowMs).toISOString(),
+  });
+
+  prop.status = 'approved';
+  prop.reviewedAtMs = nowMs;
+  prop.reviewedAt = new Date(nowMs).toISOString();
+  prop.reviewedByUid = 'jury_sandbox_user';
+  prop.appliedTxId = txId;
+
+  incrementAdminCounters(state, store.shopId, 1, 1);
+  saveState(state);
+  return { status: 'approved', appliedTxId: txId };
+}
+
+export async function simulateJuryOverdueProposal2h(): Promise<DelegationProposalDTO> {
+  if (!isDelegationEnabled()) {
+    throw new Error('Delegation is disabled in this environment.');
+  }
+  const state = loadState();
+  const store = getActiveStore(state);
+  const sku = store.skus[0];
+  const loc = store.locations[0];
+  const twoHoursTenMinAgo = Date.now() - (2 * 3600 * 1000 + 10 * 60_000);
+  const grant = (state.delegationGrants || []).find((g) => g.shopId === store.shopId);
+
+  const proposal: DelegationProposalDTO = {
+    id: `jury_prop_overdue_${crypto.randomUUID().slice(0, 6)}`,
+    ownerUid: 'jury_sandbox_user',
+    shopId: store.shopId,
+    grantId: grant?.id || 'jury_dlg_grant_1',
+    delegateUid: grant?.delegateUid || 'jury_delegate_ramesh',
+    delegateName: grant?.delegateName || 'Ramesh (Branch Manager)',
+    delegateEmail: grant?.delegateEmail || 'ramesh.manager@munimji.demo',
+    actionKind: 'sale_entry',
+    summaryText: `Sale proposal: 6 ${sku.baseUnit} ${sku.canonicalName} · ${loc.name} (upi)`,
+    skuId: sku.id,
+    skuName: sku.canonicalName,
+    locationId: loc.id,
+    locationName: loc.name,
+    spokenQty: 6,
+    unit: sku.baseUnit,
+    baseDeltaQty: -6,
+    saleAmountInr: Math.round((sku.unitPriceInr || 100) * 6),
+    paymentMode: 'upi',
+    status: 'pending',
+    createdAtMs: twoHoursTenMinAgo,
+    createdAt: new Date(twoHoursTenMinAgo).toISOString(),
+    reviewedAtMs: null,
+    reviewedAt: null,
+    reviewedByUid: null,
+    appliedTxId: null,
+    rejectionReason: null,
+  };
+  state.delegationProposals = [proposal, ...(state.delegationProposals || [])];
+  saveState(state);
+  return proposal;
+}
+
+export async function expireActiveJuryDelegationNow(): Promise<void> {
+  if (!isDelegationEnabled()) return;
+  const state = loadState();
+  const nowMinus1s = Date.now() - 1000;
+  state.delegationGrants = (state.delegationGrants || []).map((g) =>
+    g.id === state.activeDelegateGrantId
+      ? { ...g, expiresAtMs: nowMinus1s, status: 'expired' }
+      : g
+  );
+  saveState(state);
+}
+
 
 

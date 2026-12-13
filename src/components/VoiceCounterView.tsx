@@ -78,6 +78,8 @@ interface VoiceCounterViewProps {
   onUnlockAudioOutput?: () => void;
   onReplayMessageVoice?: (text: string) => void;
   onRunJuryPreset?: (presetId: JuryPresetId) => Promise<void>;
+  delegateCountdownLabel?: string | null;
+  onOpenDelegateRequests?: () => void;
 }
 
 function buildWhatsappHref(text: string): string {
@@ -128,7 +130,10 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
   onUnlockAudioOutput,
   onReplayMessageVoice,
   onRunJuryPreset,
+  delegateCountdownLabel = null,
+  onOpenDelegateRequests,
 }) => {
+  const isDelegate = data.user.activeRole === 'delegate';
   const copy = UI_COPY[lang].counter;
   const uxCopy = OWNER_UX_COPY[lang];
   const [inputText, setInputText] = useState('');
@@ -312,6 +317,31 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
             </div>
           )}
 
+          {isDelegate && (
+            <div
+              className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-200 bg-orange-50/75 px-3.5 py-2.5 text-xs text-slate-900"
+              role="status"
+            >
+              <div className="min-w-0">
+                <p className="font-bold">
+                  Temporary Delegate Scope {delegateCountdownLabel ? `· ${delegateCountdownLabel}` : ''}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-700">
+                  Stock &amp; sale entries wait for owner approval. Udhaar/Hisab is permanently hidden.
+                </p>
+              </div>
+              {onOpenDelegateRequests && (
+                <button
+                  type="button"
+                  onClick={onOpenDelegateRequests}
+                  className="min-h-[34px] rounded-lg border border-[#F97316] bg-white px-2.5 text-[11px] font-bold text-[#F97316] hover:bg-orange-50 shrink-0"
+                >
+                  My Pending Requests
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Live Voice Status Strip in Jury Mode + Missing GEMINI_API_KEY Notice */}
           {geminiConfigured && isJuryMode && (
             <div
@@ -461,7 +491,9 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                     : 'Jury Sample Presets (Works Without API Key)'}
                 </p>
                 <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {JURY_SAMPLE_PRESETS.map((preset) => (
+                  {JURY_SAMPLE_PRESETS.filter((preset) =>
+                    isDelegate ? preset.id !== 'cashflow' && preset.id !== 'transfer_branch' : true
+                  ).map((preset) => (
                     <button
                       key={preset.id}
                       type="button"
@@ -772,6 +804,25 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                   ))}
                 </div>
               </div>
+            )}
+          </div>
+        ) : isDelegate ? (
+          <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5">
+            <div className="flex items-center gap-2 text-slate-900">
+              <Lock className="h-4 w-4 text-[#F97316]" />
+              <h3 className="text-sm font-bold">Owner Financials Hidden (Delegate Scope)</h3>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+              Sales totals, Hisab/Udhaar, and numeric report metrics are permanently hidden in temporary delegate access. Your stock &amp; sale proposals enter the owner approval queue.
+            </p>
+            {onOpenDelegateRequests && (
+              <button
+                type="button"
+                onClick={onOpenDelegateRequests}
+                className="mt-3 min-h-[44px] sm:min-h-[40px] rounded-xl border border-[#F97316] px-3.5 text-xs font-semibold text-[#F97316] transition-transform active:scale-[0.98] hover:bg-orange-50"
+              >
+                View My Submitted Requests
+              </button>
             )}
           </div>
         ) : (

@@ -32,6 +32,39 @@ export const InlineAnalyticsCard: React.FC<InlineAnalyticsCardProps> = ({
   const copy = UI_COPY[lang].counter;
   const weekLabels = UI_COPY[lang].analytics.weekLabels;
   const { kind, analytics, cashflow, periodBuckets, collapsedSummaryText } = payload;
+  if (analytics.isDelegateRedacted) {
+    return (
+      <div className="mt-2.5 rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] p-3">
+        <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-800">
+          <BarChart3 className="h-3.5 w-3.5 text-[#F97316]" />
+          <span>Trending Items (Names Only · Delegate Scope)</span>
+        </div>
+        {analytics.topFastMoving.length > 0 ? (
+          <ul className="mt-2 space-y-1 text-xs text-slate-800">
+            {analytics.topFastMoving.map((item) => (
+              <li key={item.skuId} className="truncate font-semibold">
+                • {item.canonicalName}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-1.5 text-[11px] text-slate-500">
+            Numeric sales, counts, and Hisab totals remain owner-only.
+          </p>
+        )}
+        <div className="mt-2.5 flex justify-end border-t border-[#E5E7EB] pt-2">
+          <button
+            type="button"
+            onClick={onOpenAnalytics}
+            className="inline-flex items-center gap-1 text-[11px] font-bold text-[#F97316] hover:underline"
+          >
+            <span>{copy.fullReportLink.replace(/\s*→$/, '')}</span>
+            <ArrowRight className="h-3 w-3" />
+          </button>
+        </div>
+      </div>
+    );
+  }
   const hasMultiPeriods = Array.isArray(periodBuckets) && periodBuckets.length > 1;
   const chartData = hasMultiPeriods
     ? periodBuckets
