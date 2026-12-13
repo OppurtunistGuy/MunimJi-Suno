@@ -129,6 +129,7 @@ import {
   updateJuryVoiceSettings,
   type JuryPresetId,
 } from './lib/jurySandbox';
+import { hasPendingDeferredWrites, onDeferredWriteFailure } from './lib/asyncLedgerQueue';
 import { syncApprovalAlertsForOwner } from './lib/delegationNotifications';
 import { LiveAudioController } from './lib/liveAudio';
 import { OWNER_UX_COPY } from './lib/ownerUxCopy';
@@ -304,6 +305,17 @@ function detectGuardrailRefusal(lines: string[]): IvrGuardrailStatus {
   ];
   return refusalPatterns.some((p) => botText.includes(p)) ? 'out_of_scope_refused' : 'normal';
 }
+
+const LEDGER_SAVE_FAILED_BY_LANG: Record<AppLang, string> = {
+  hi: 'एक एंट्री का इतिहास सेव नहीं हुआ। स्टॉक बदल गया है, कृपया हिस्ट्री जाँच लें।',
+  mr: 'एका नोंदीचा इतिहास सेव्ह झाला नाही. स्टॉक बदलला आहे, कृपया इतिहास तपासा.',
+  gu: 'એક એન્ટ્રીનો ઇતિહાસ સેવ થયો નથી. સ્ટોક બદલાયો છે, કૃપા કરીને હિસ્ટ્રી તપાસો.',
+  te: 'ఒక ఎంట్రీ చరిత్ర సేవ్ కాలేదు. స్టాక్ మారింది, దయచేసి హిస్టరీ చూడండి.',
+  kn: 'ಒಂದು ಎಂಟ್ರಿಯ ಇತಿಹಾಸ ಉಳಿಸಲಾಗಿಲ್ಲ. ಸ್ಟಾಕ್ ಬದಲಾಗಿದೆ, ದಯವಿಟ್ಟು ಹಿಸ್ಟರಿ ಪರಿಶೀಲಿಸಿ.',
+  bn: 'একটি এন্ট্রির ইতিহাস সেভ হয়নি। স্টক বদলেছে, অনুগ্রহ করে হিস্ট্রি দেখে নিন।',
+  ta: 'ஒரு பதிவின் வரலாறு சேமிக்கப்படவில்லை. ஸ்டாக் மாறியுள்ளது, தயவுசெய்து வரலாற்றைச் சரிபார்க்கவும்.',
+  en: 'A history entry could not be saved. Stock was updated — please check the history.',
+};
 
 export default function App() {
   const isOnline = useOnlineStatus();
@@ -501,6 +513,25 @@ export default function App() {
       setToast((curr) => (curr?.id === id ? null : curr));
     }, 4500);
   }, []);
+
+  // Surface background ledger/history writes that failed after all retries, and
+  // warn before closing the tab while such writes are still pending.
+  useEffect(() => {
+    const unsubscribe = onDeferredWriteFailure(() => {
+      showToast(LEDGER_SAVE_FAILED_BY_LANG[langRef.current] || LEDGER_SAVE_FAILED_BY_LANG.en, 'error');
+    });
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (hasPendingDeferredWrites()) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [showToast]);
 
   const currentScopeKey = useCallback(() => {
     return buildScopeKey(

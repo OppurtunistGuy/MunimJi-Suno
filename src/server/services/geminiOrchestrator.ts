@@ -40,6 +40,12 @@ import {
   getGeminiTtsClient,
   isGeminiConfigured,
 } from '../lib/geminiClient.ts';
+import {
+  MAX_LIVE_AUDIO_CHUNK_CHARS,
+  MAX_LIVE_TEXT_CHARS,
+  MAX_LOCATIONS,
+} from '../lib/requestLimits.ts';
+import { DAILY_LIMIT_MESSAGE, tryConsumeDailyBudget } from '../lib/usageBudget.ts';
 import { verifyFirebaseToken } from '../middleware/auth.ts';
 import {
   extractClientIp,
@@ -1135,138 +1141,202 @@ export async function* streamMunimSpeechPcm(
   }
 }
 
+function resolveLiveSessionMaxMs(): number {
+  const raw = Number(process.env.LIVE_SESSION_MAX_MINUTES);
+  const minutes = Number.isFinite(raw) && raw > 0 ? raw : 10;
+  return Math.round(minutes * 60_000);
+}
+
 export function attachLiveWebSocketServer(httpServer: import('node:http').Server) {
-  const wss = new WebSocketServer({ server: httpServer, path: '/ws/live' });
+  const wss = new WebSocketServer({
+    server: httpServer,
+    path: '/ws/live',
+    maxPayload: 2 * 1024 * 1024,
+  });
   const wsConnectionLimiter = new SlidingWindowRateLimiter({
     maxRequests: 25,
     windowMs: 60_000,
   });
 
-  wss.on('connection', async (clientWs: WebSocket, req: IncomingMessage) => {
+  wss.on('connection', (clientWs: WebSocket, req: IncomingMessage) => {
     let liveSession: any = null;
     let idleTimer: NodeJS.Timeout | null = null;
+    let maxSessionTimer: NodeJS.Timeout | null = null;
     let sessionInitialized = false;
     let closed = false;
 
+    const sendJson = (payload: Record<string, unknown>) => {
+      if (clientWs.readyState === clientWs.OPEN) {
+        clientWs.send(JSON.stringify(payload));
+      }
+    };
+
+    const closeLiveSession = () => {
+      const session = liveSession;
+      liveSession = null;
+      try {
+        session?.close?.();
+      } catch {
+        // ignore close errors
+      }
+    };
+
+    const clearTimers = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      if (maxSessionTimer) clearTimeout(maxSessionTimer);
+      idleTimer = null;
+      maxSessionTimer = null;
+    };
+
+    // Lifecycle listeners are attached synchronously, before any await, so a
+    // disconnect during setup always tears down the Gemini Live session.
+    clientWs.on('close', () => {
+      closed = true;
+      clearTimers();
+      closeLiveSession();
+    });
+    clientWs.on('error', (err) => {
+      console.error('Live WS client socket error:', err);
+    });
+
     const resetIdleTimer = () => {
+      if (closed) return;
       if (idleTimer) clearTimeout(idleTimer);
       // 20-second idle disconnect guardrail (EC-07)
       idleTimer = setTimeout(() => {
         if (clientWs.readyState === clientWs.OPEN) {
-          clientWs.send(
-            JSON.stringify({ type: 'idle_timeout', message: '20s inactivity disconnect' })
-          );
+          sendJson({ type: 'idle_timeout', message: '20s inactivity disconnect' });
           clientWs.close(1000, 'Idle timeout');
         }
       }, 20000);
     };
 
-    try {
+    // Origin, rate-limit, key and token checks. Messages that arrive while this
+    // is still running (e.g. the client's 'init', sent as soon as the socket
+    // opens) wait for it instead of being dropped.
+    const authReady: Promise<boolean> = (async () => {
       const originAllowed = isAllowedBrowserOrigin({
         originHeader: req.headers.origin,
         hostHeader: req.headers.host,
         forwardedHostHeader: req.headers['x-forwarded-host'],
       });
       if (!originAllowed) {
-        clientWs.send(
-          JSON.stringify({
-            type: 'error',
-            code: 'ORIGIN_NOT_ALLOWED',
-            message: 'Unauthorized origin blocked by Munim Ji anti-cloning guard.',
-          })
-        );
+        sendJson({
+          type: 'error',
+          code: 'ORIGIN_NOT_ALLOWED',
+          message: 'Unauthorized origin blocked by Munim Ji anti-cloning guard.',
+        });
         clientWs.close(1008, 'Origin not allowed');
-        return;
+        return false;
       }
 
       const wsIp = extractClientIp(req);
       const wsRate = wsConnectionLimiter.check(`ws_live:${wsIp}`);
       if (!wsRate.allowed) {
-        clientWs.send(
-          JSON.stringify({
-            type: 'error',
-            code: 'RATE_LIMITED',
-            message: `Too many live voice sessions from this IP. Retry in ${wsRate.retryAfterSec}s.`,
-          })
-        );
+        sendJson({
+          type: 'error',
+          code: 'RATE_LIMITED',
+          message: `Too many live voice sessions from this IP. Retry in ${wsRate.retryAfterSec}s.`,
+        });
         clientWs.close(1008, 'Rate limit exceeded');
-        return;
+        return false;
       }
 
       const url = new URL(req.url || '/ws/live', 'http://localhost');
       const isJurySession = url.searchParams.get('jury') === '1';
       if (!isGeminiConfigured()) {
-        clientWs.send(JSON.stringify({ type: 'error', message: 'GEMINI_API_KEY key not set' }));
+        sendJson({ type: 'error', message: 'GEMINI_API_KEY key not set' });
         clientWs.close(1011, 'GEMINI_API_KEY key not set');
-        return;
+        return false;
       }
       if (!isJurySession) {
         if (!isFirebaseAdminConfigured()) {
-          clientWs.send(
-            JSON.stringify({ type: 'error', message: 'Firebase key not set (FIREBASE_PROJECT_ID)' })
-          );
+          sendJson({ type: 'error', message: 'Firebase key not set (FIREBASE_PROJECT_ID)' });
           clientWs.close(1011, 'Firebase key not set');
-          return;
+          return false;
         }
         const token = url.searchParams.get('token') || '';
         if (!token) {
-          clientWs.send(JSON.stringify({ type: 'error', message: 'Missing auth token' }));
+          sendJson({ type: 'error', message: 'Missing auth token' });
           clientWs.close(1008, 'Unauthorized');
-          return;
+          return false;
         }
-
-        await verifyFirebaseToken(token);
+        try {
+          await verifyFirebaseToken(token);
+        } catch (err) {
+          console.error('Live WS token verification failed:', err);
+          sendJson({ type: 'error', message: 'Unauthorized: Invalid or expired session token' });
+          clientWs.close(1008, 'Unauthorized');
+          return false;
+        }
       }
+      if (closed) return false;
       resetIdleTimer();
+      return true;
+    })().catch((err) => {
+      console.error('WebSocket Live setup failed:', err);
+      sendJson({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to connect Gemini Live',
+      });
+      if (clientWs.readyState === clientWs.OPEN) clientWs.close(1011, 'Setup error');
+      return false;
+    });
 
-      let activeLang: AppLang = 'hi';
-      let activeWakeWord = '';
-      let activeStopKeywords: string[] = [];
-      let activeTurnInputBuffer = '';
+    let activeLang: AppLang = 'hi';
+    let activeWakeWord = '';
+    let activeStopKeywords: string[] = [];
+    let activeTurnInputBuffer = '';
 
-      const startGeminiLive = async (
-        role: UserRole,
-        _locations: LocationDTO[],
-        preferredLanguage: AppLang,
-        noiseProfile: 'quiet' | 'noisy' = 'quiet',
-        voiceName?: unknown,
-        wakeWord?: unknown,
-        stopKeywords?: unknown
-      ) => {
-        if (sessionInitialized || closed) return;
-        sessionInitialized = true;
-        activeLang = preferredLanguage;
-        activeWakeWord = typeof wakeWord === 'string' ? wakeWord.trim().slice(0, 40) : '';
-        activeStopKeywords = Array.isArray(stopKeywords)
-          ? stopKeywords.filter((s): s is string => typeof s === 'string').slice(0, 10)
-          : [];
-        const resolvedVoice = normalizeHumanVoiceName(voiceName);
+    const startGeminiLive = async (
+      role: UserRole,
+      _locations: LocationDTO[],
+      preferredLanguage: AppLang,
+      noiseProfile: 'quiet' | 'noisy' = 'quiet',
+      voiceName?: unknown,
+      wakeWord?: unknown,
+      stopKeywords?: unknown
+    ) => {
+      if (sessionInitialized || closed) return;
+      sessionInitialized = true;
+      activeLang = preferredLanguage;
+      activeWakeWord = typeof wakeWord === 'string' ? wakeWord.trim().slice(0, 40) : '';
+      activeStopKeywords = Array.isArray(stopKeywords)
+        ? stopKeywords.filter((s): s is string => typeof s === 'string').slice(0, 10)
+        : [];
+      const resolvedVoice = normalizeHumanVoiceName(voiceName);
 
-        if (!isGeminiConfigured()) {
-          clientWs.send(JSON.stringify({ type: 'error', message: 'GEMINI_API_KEY key not set' }));
-          clientWs.close(1011, 'GEMINI_API_KEY key not set');
-          return;
-        }
-        const ai = getGeminiLiveClient();
+      if (!isGeminiConfigured()) {
+        sendJson({ type: 'error', message: 'GEMINI_API_KEY key not set' });
+        clientWs.close(1011, 'GEMINI_API_KEY key not set');
+        return;
+      }
+      if (!tryConsumeDailyBudget('live')) {
+        sendJson({ type: 'error', code: 'DAILY_LIMIT_REACHED', message: DAILY_LIMIT_MESSAGE });
+        clientWs.close(1000, 'Daily limit reached');
+        return;
+      }
+      const ai = getGeminiLiveClient();
 
-        let readySent = false;
-        const emitReadyOnce = () => {
-          if (readySent || closed || clientWs.readyState !== clientWs.OPEN) return;
-          readySent = true;
-          clientWs.send(
-            JSON.stringify({
-              type: 'ready',
-              role,
-              preferredLanguage,
-              noiseProfile,
-              voiceName: resolvedVoice,
-            })
-          );
-        };
+      let readySent = false;
+      let setupCompleteSeen = false;
+      const emitReadyOnce = () => {
+        if (readySent || closed || !liveSession || clientWs.readyState !== clientWs.OPEN) return;
+        readySent = true;
+        sendJson({
+          type: 'ready',
+          role,
+          preferredLanguage,
+          noiseProfile,
+          voiceName: resolvedVoice,
+        });
+      };
 
-        const isNoisy = noiseProfile === 'noisy';
+      const isNoisy = noiseProfile === 'noisy';
 
-        liveSession = await ai.live.connect({
+      let session: any;
+      try {
+        session = await ai.live.connect({
           model: 'gemini-3.8-live',
           config: {
             responseModalities: [Modality.AUDIO],
@@ -1297,6 +1367,7 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
               if (clientWs.readyState !== clientWs.OPEN) return;
 
               if (message.setupComplete) {
+                setupCompleteSeen = true;
                 emitReadyOnce();
               }
 
@@ -1309,14 +1380,12 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
                 const abuse = detectAbusiveLanguage(activeTurnInputBuffer, activeLang);
                 if (abuse.blocked) {
                   activeTurnInputBuffer = '';
-                  clientWs.send(
-                    JSON.stringify({
-                      type: 'abusive_blocked',
-                      warningMessage: abuse.warningMessage,
-                      matchedCategory: abuse.matchedCategory || 'abusive_language',
-                      maskedSnippet: abuse.maskedSnippet || '***',
-                    })
-                  );
+                  sendJson({
+                    type: 'abusive_blocked',
+                    warningMessage: abuse.warningMessage,
+                    matchedCategory: abuse.matchedCategory || 'abusive_language',
+                    maskedSnippet: abuse.maskedSnippet || '***',
+                  });
                   return;
                 }
 
@@ -1327,54 +1396,38 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
                 );
                 if (stopMatch.type === 'stop') {
                   activeTurnInputBuffer = '';
-                  clientWs.send(
-                    JSON.stringify({
-                      type: 'stop_keyword_detected',
-                      matchedPhrase: stopMatch.matchedPhrase,
-                    })
-                  );
+                  sendJson({
+                    type: 'stop_keyword_detected',
+                    matchedPhrase: stopMatch.matchedPhrase,
+                  });
                 }
 
-                clientWs.send(
-                  JSON.stringify({
-                    type: 'input_transcript',
-                    text: chunkText,
-                  })
-                );
+                sendJson({ type: 'input_transcript', text: chunkText });
               }
               if (content?.outputTranscription?.text) {
-                clientWs.send(
-                  JSON.stringify({
-                    type: 'output_transcript',
-                    text: content.outputTranscription.text,
-                  })
-                );
+                sendJson({ type: 'output_transcript', text: content.outputTranscription.text });
               }
               for (const part of content?.modelTurn?.parts ?? []) {
                 if (part.inlineData?.data) {
-                  clientWs.send(JSON.stringify({ type: 'audio', data: part.inlineData.data }));
+                  sendJson({ type: 'audio', data: part.inlineData.data });
                 }
               }
               if (content?.interrupted) {
                 activeTurnInputBuffer = '';
-                clientWs.send(JSON.stringify({ type: 'interrupted' }));
+                sendJson({ type: 'interrupted' });
               }
               if (content?.turnComplete) {
                 activeTurnInputBuffer = '';
-                clientWs.send(JSON.stringify({ type: 'turn_complete' }));
+                sendJson({ type: 'turn_complete' });
               }
 
               for (const call of message.toolCall?.functionCalls ?? []) {
-                if (clientWs.readyState === clientWs.OPEN) {
-                  clientWs.send(
-                    JSON.stringify({
-                      type: 'tool_call',
-                      callId: call.id || `${call.name}-${Date.now()}`,
-                      name: call.name || '',
-                      args: (call.args as Record<string, unknown>) || {},
-                    })
-                  );
-                }
+                sendJson({
+                  type: 'tool_call',
+                  callId: call.id || `${call.name}-${Date.now()}`,
+                  name: call.name || '',
+                  args: (call.args as Record<string, unknown>) || {},
+                });
               }
             },
             onerror: (err: unknown) => {
@@ -1384,14 +1437,12 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
                 err instanceof Error
                   ? err.message
                   : errObj?.error?.message || errObj?.message || 'Live session error';
-              if (clientWs.readyState === clientWs.OPEN) {
-                clientWs.send(JSON.stringify({ type: 'error', message }));
-              }
+              sendJson({ type: 'error', message });
             },
             onclose: (event?: { code?: number; reason?: string }) => {
               if (event && event.code && event.code !== 1000 && clientWs.readyState === clientWs.OPEN) {
                 const reasonText = event.reason || `Live closed (${event.code})`;
-                clientWs.send(JSON.stringify({ type: 'error', message: reasonText }));
+                sendJson({ type: 'error', message: reasonText });
               }
               if (clientWs.readyState === clientWs.OPEN) {
                 clientWs.close(1000, 'Live session closed');
@@ -1399,99 +1450,106 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
             },
           },
         });
-      };
-
-      clientWs.on('message', async (raw) => {
-        try {
-          const msg = JSON.parse(raw.toString());
-          if (msg.type === 'init') {
-            const role: UserRole =
-              msg.role === 'delegate'
-                ? 'delegate'
-                : msg.role === 'staff'
-                ? 'staff'
-                : 'owner';
-            const locations: LocationDTO[] = Array.isArray(msg.locations) ? msg.locations : [];
-            const preferredLanguage = normalizeAppLang(msg.preferredLanguage);
-            const noiseProfile: 'quiet' | 'noisy' = msg.noiseProfile === 'noisy' ? 'noisy' : 'quiet';
-            await startGeminiLive(
-              role,
-              locations,
-              preferredLanguage,
-              noiseProfile,
-              msg.voiceName,
-              msg.wakeWord,
-              msg.stopKeywords
-            );
-          } else if (msg.type === 'audio' && msg.data && liveSession) {
-            resetIdleTimer();
-            liveSession.sendRealtimeInput({
-              audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
-            });
-          } else if (msg.type === 'text' && msg.text && liveSession) {
-            resetIdleTimer();
-            const cleanText = String(msg.text);
-            const abuse = detectAbusiveLanguage(cleanText, activeLang);
-            if (abuse.blocked) {
-              clientWs.send(
-                JSON.stringify({
-                  type: 'abusive_blocked',
-                  warningMessage: abuse.warningMessage,
-                  matchedCategory: abuse.matchedCategory || 'abusive_language',
-                  maskedSnippet: abuse.maskedSnippet || '***',
-                })
-              );
-              return;
-            }
-            liveSession.sendRealtimeInput({ text: cleanText });
-          } else if (msg.type === 'tool_response' && liveSession) {
-            resetIdleTimer();
-            const callName = String(msg.name || '');
-
-            liveSession.sendToolResponse({
-              functionResponses: [
-                {
-                  id: String(msg.callId || ''),
-                  name: callName,
-                  response: (msg.response as Record<string, unknown>) || {},
-                },
-              ],
-            });
-          } else if (msg.type === 'ping') {
-            resetIdleTimer();
-          }
-        } catch (err) {
-          console.error('WS message handling error:', err);
-          if (clientWs.readyState === clientWs.OPEN) {
-            clientWs.send(
-              JSON.stringify({
-                type: 'error',
-                message: err instanceof Error ? err.message : 'Failed to process live message',
-              })
-            );
-          }
-        }
-      });
-    } catch (err) {
-      console.error('WebSocket Live setup failed:', err);
-      if (clientWs.readyState === clientWs.OPEN) {
-        clientWs.send(
-          JSON.stringify({
-            type: 'error',
-            message: err instanceof Error ? err.message : 'Failed to connect Gemini Live',
-          })
-        );
-        clientWs.close(1011, 'Setup error');
+      } catch (err) {
+        // Allow the client to retry 'init' on the same socket after a failed connect.
+        sessionInitialized = false;
+        throw err;
       }
-    }
 
-    clientWs.on('close', () => {
-      closed = true;
-      if (idleTimer) clearTimeout(idleTimer);
+      if (closed) {
+        // Client left while Gemini Live was still connecting: do not leak the session.
+        try {
+          session?.close?.();
+        } catch {
+          // ignore close errors
+        }
+        return;
+      }
+
+      liveSession = session;
+      if (setupCompleteSeen) emitReadyOnce();
+
+      const maxMs = resolveLiveSessionMaxMs();
+      maxSessionTimer = setTimeout(() => {
+        if (clientWs.readyState === clientWs.OPEN) {
+          sendJson({
+            type: 'error',
+            code: 'SESSION_TIME_LIMIT',
+            message: `Live voice session limit (${Math.round(maxMs / 60_000)} min) reached. Tap the mic to start again.`,
+          });
+          clientWs.close(1000, 'Session time limit');
+        }
+      }, maxMs);
+    };
+
+    clientWs.on('message', async (raw) => {
+      const authorized = await authReady;
+      if (!authorized || closed) return;
       try {
-        liveSession?.close?.();
-      } catch {
-        // ignore close errors
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'init') {
+          const role: UserRole =
+            msg.role === 'delegate'
+              ? 'delegate'
+              : msg.role === 'staff'
+              ? 'staff'
+              : 'owner';
+          const locations: LocationDTO[] = Array.isArray(msg.locations)
+            ? msg.locations.slice(0, MAX_LOCATIONS)
+            : [];
+          const preferredLanguage = normalizeAppLang(msg.preferredLanguage);
+          const noiseProfile: 'quiet' | 'noisy' = msg.noiseProfile === 'noisy' ? 'noisy' : 'quiet';
+          await startGeminiLive(
+            role,
+            locations,
+            preferredLanguage,
+            noiseProfile,
+            msg.voiceName,
+            msg.wakeWord,
+            msg.stopKeywords
+          );
+        } else if (msg.type === 'audio' && typeof msg.data === 'string' && liveSession) {
+          if (msg.data.length > MAX_LIVE_AUDIO_CHUNK_CHARS) return;
+          resetIdleTimer();
+          liveSession.sendRealtimeInput({
+            audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
+          });
+        } else if (msg.type === 'text' && msg.text && liveSession) {
+          resetIdleTimer();
+          const cleanText = String(msg.text).slice(0, MAX_LIVE_TEXT_CHARS);
+          const abuse = detectAbusiveLanguage(cleanText, activeLang);
+          if (abuse.blocked) {
+            sendJson({
+              type: 'abusive_blocked',
+              warningMessage: abuse.warningMessage,
+              matchedCategory: abuse.matchedCategory || 'abusive_language',
+              maskedSnippet: abuse.maskedSnippet || '***',
+            });
+            return;
+          }
+          liveSession.sendRealtimeInput({ text: cleanText });
+        } else if (msg.type === 'tool_response' && liveSession) {
+          resetIdleTimer();
+          const callName = String(msg.name || '');
+
+          liveSession.sendToolResponse({
+            functionResponses: [
+              {
+                id: String(msg.callId || ''),
+                name: callName,
+                response: (msg.response as Record<string, unknown>) || {},
+              },
+            ],
+          });
+        } else if (msg.type === 'ping') {
+          resetIdleTimer();
+        }
+      } catch (err) {
+        console.error('WS message handling error:', err);
+        sendJson({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Failed to process live message',
+        });
       }
     });
   });

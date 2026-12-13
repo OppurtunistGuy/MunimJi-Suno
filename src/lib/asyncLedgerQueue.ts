@@ -36,6 +36,73 @@ export function hasPendingIdempotencyKey(
   return null;
 }
 
+export interface DeferredWriteFailure {
+  label: string;
+  attempts: number;
+  error: unknown;
+}
+
+type FailureListener = (failure: DeferredWriteFailure) => void;
+const failureListeners = new Set<FailureListener>();
+
+/**
+ * Subscribe to deferred writes that failed after every retry (e.g. to show a
+ * toast so the shop owner knows a history entry was not saved). Returns an
+ * unsubscribe function.
+ */
+export function onDeferredWriteFailure(listener: FailureListener): () => void {
+  failureListeners.add(listener);
+  return () => {
+    failureListeners.delete(listener);
+  };
+}
+
+const MAX_ATTEMPTS = 3;
+const RETRY_DELAYS_MS = [400, 1500];
+
+/** Firestore errors that will fail again on retry (rules rejection, bad data). */
+function isPermanentWriteError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return (
+    typeof code === 'string' &&
+    /permission-denied|invalid-argument|failed-precondition|unauthenticated|not-found/.test(code)
+  );
+}
+
+async function runWithRetry(task: DeferredLedgerTask): Promise<void> {
+  let lastErr: unknown = null;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      await task.run();
+      completedCount += 1;
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (isPermanentWriteError(err) || attempt === MAX_ATTEMPTS) {
+        failedCount += 1;
+        console.error(
+          `[asyncLedgerQueue] Deferred write failed after ${attempt} attempt(s) (${task.label}):`,
+          err
+        );
+        for (const listener of failureListeners) {
+          try {
+            listener({ label: task.label, attempts: attempt, error: lastErr });
+          } catch {
+            // listeners must never break the queue
+          }
+        }
+        return;
+      }
+      await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt - 1] ?? 1500));
+    }
+  }
+}
+
+/** True while ledger/history writes are still queued or running. */
+export function hasPendingDeferredWrites(): boolean {
+  return activeQueue.length > 0 || isDraining;
+}
+
 async function drainQueueNow(): Promise<void> {
   if (isDraining) {
     if (drainPromise) return drainPromise;
@@ -45,13 +112,7 @@ async function drainQueueNow(): Promise<void> {
   drainPromise = (async () => {
     while (activeQueue.length > 0) {
       const task = activeQueue.shift()!;
-      try {
-        await task.run();
-        completedCount += 1;
-      } catch (err) {
-        failedCount += 1;
-        console.warn(`[asyncLedgerQueue] Deferred write failed (${task.label}):`, err);
-      }
+      await runWithRetry(task);
     }
   })().finally(() => {
     isDraining = false;

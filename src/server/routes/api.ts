@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import { detectAbusiveLanguage } from '../../shared/voiceSafetyAndWake.ts';
 import {
   ERROR_CODES,
@@ -9,6 +9,14 @@ import {
 } from '../../shared/toolsContract.ts';
 import { isFirebaseAdminConfigured } from '../lib/firebaseAdmin.ts';
 import { isGeminiConfigured } from '../lib/geminiClient.ts';
+import {
+  MAX_PHRASE_QUERY_CHARS,
+  MAX_PHRASE_SUMMARY_CHARS,
+  RequestTooLargeError,
+  sanitizeCommandContents,
+  sanitizeLocations,
+} from '../lib/requestLimits.ts';
+import { DAILY_LIMIT_MESSAGE, tryConsumeDailyBudget, type UsageKind } from '../lib/usageBudget.ts';
 import { requireAuth, type AuthedRequest } from '../middleware/auth.ts';
 import {
   originProtectionMiddleware,
@@ -62,27 +70,50 @@ apiRouter.get('/health', (_req, res) => {
   });
 });
 
-apiRouter.post('/jury-command', juryCommandRateLimiter, async (req, res) => {
-  const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
+/** Shared pre-checks for every Gemini-backed route. Returns false when a response was already sent. */
+function guardGeminiRequest(res: Response, kind: UsageKind, withVoiceHint = false): boolean {
   if (!isGeminiConfigured()) {
-    return res.status(503).json({
+    res.status(503).json({
       ok: false,
       error: {
         code: 'KEY_NOT_SET',
         message: 'GEMINI_API_KEY key not set',
-        voiceHintHinglish: 'GEMINI_API_KEY key not set',
+        ...(withVoiceHint ? { voiceHintHinglish: 'GEMINI_API_KEY key not set' } : {}),
       },
     });
+    return false;
   }
-  try {
-    const role: UserRole =
-      req.body?.role === 'delegate'
-        ? 'delegate'
-        : req.body?.role === 'staff'
-        ? 'staff'
-        : 'owner';
-    const locations = Array.isArray(req.body?.locations) ? req.body.locations.slice(0, 5) : [];
-    const contents = Array.isArray(req.body?.contents) ? req.body.contents.slice(-10) : [];
+  if (!tryConsumeDailyBudget(kind)) {
+    res.status(429).json({
+      ok: false,
+      error: {
+        code: 'DAILY_LIMIT_REACHED',
+        message: DAILY_LIMIT_MESSAGE,
+        ...(withVoiceHint ? { voiceHintHinglish: DAILY_LIMIT_MESSAGE } : {}),
+      },
+    });
+    return false;
+  }
+  return true;
+}
+
+function sendTooLarge(res: Response, err: RequestTooLargeError) {
+  res.status(413).json({
+    ok: false,
+    error: { code: ERROR_CODES.VALIDATION_ERROR, message: err.message, voiceHintHinglish: err.message },
+  });
+}
+
+function makeCommandHandler(label: string) {
+  return async (req: Request, res: Response) => {
+    const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
+    let contents: Array<Record<string, unknown>>;
+    try {
+      contents = sanitizeCommandContents(req.body?.contents);
+    } catch (err) {
+      if (err instanceof RequestTooLargeError) return sendTooLarge(res, err);
+      throw err;
+    }
     if (contents.length === 0) {
       return res.status(400).json({
         ok: false,
@@ -92,31 +123,37 @@ apiRouter.post('/jury-command', juryCommandRateLimiter, async (req, res) => {
         },
       });
     }
+    if (!guardGeminiRequest(res, 'text', true)) return;
+    try {
+      const role: UserRole =
+        req.body?.role === 'delegate'
+          ? 'delegate'
+          : req.body?.role === 'staff'
+          ? 'staff'
+          : 'owner';
+      const locations = sanitizeLocations(req.body?.locations) as Parameters<
+        typeof runTextCommandTurn
+      >[0]['locations'];
 
-    const result = await runTextCommandTurn({ role, preferredLanguage, locations, contents });
-    res.json({ ok: true, ...result });
-  } catch (err) {
-    console.error('POST /api/jury-command error:', err);
-    res.status(500).json({
-      ok: false,
-      error: {
-        code: ERROR_CODES.VALIDATION_ERROR,
-        message: err instanceof Error ? err.message : 'Gemini command processing failed',
-        voiceHintHinglish: SERVER_ERROR_BY_LANG[preferredLanguage],
-      },
-    });
-  }
-});
+      const result = await runTextCommandTurn({ role, preferredLanguage, locations, contents });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      console.error(`POST ${label} error:`, err);
+      res.status(500).json({
+        ok: false,
+        error: {
+          code: ERROR_CODES.VALIDATION_ERROR,
+          message: err instanceof Error ? err.message : 'Gemini command processing failed',
+          voiceHintHinglish: SERVER_ERROR_BY_LANG[preferredLanguage],
+        },
+      });
+    }
+  };
+}
 
-apiRouter.post('/jury-tts', juryCommandRateLimiter, async (req, res) => {
-  const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
-  if (!isGeminiConfigured()) {
-    return res.status(503).json({
-      ok: false,
-      error: { code: 'KEY_NOT_SET', message: 'GEMINI_API_KEY key not set' },
-    });
-  }
-  try {
+function makeTtsHandler(label: string) {
+  return async (req: Request, res: Response) => {
+    const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
     const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
     if (!text) {
       return res.status(400).json({
@@ -124,254 +161,114 @@ apiRouter.post('/jury-tts', juryCommandRateLimiter, async (req, res) => {
         error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'text is required' },
       });
     }
-    const voiceName = req.body?.voiceName;
-    const wantStream = req.body?.stream === true;
-    const textToSpeak = detectAbusiveLanguage(text, preferredLanguage).blocked
-      ? detectAbusiveLanguage(text, preferredLanguage).warningMessage
-      : text;
+    if (!guardGeminiRequest(res, 'tts')) return;
+    try {
+      const voiceName = req.body?.voiceName;
+      const wantStream = req.body?.stream === true;
+      const abuse = detectAbusiveLanguage(text, preferredLanguage);
+      const textToSpeak = abuse.blocked ? abuse.warningMessage : text;
 
-    if (wantStream) {
-      let clientClosed = false;
-      res.on('close', () => {
-        clientClosed = true;
-      });
-      let bytesSent = 0;
-      let headersConfigured = false;
-      for await (const pcmChunk of streamMunimSpeechPcm(textToSpeak, preferredLanguage, voiceName)) {
-        if (clientClosed || res.writableEnded) break;
-        if (!headersConfigured) {
-          headersConfigured = true;
-          res.setHeader('Content-Type', 'application/octet-stream');
-          res.setHeader('X-Audio-Format', 'pcm-24k-s16le');
-          res.setHeader('Cache-Control', 'no-store');
+      if (wantStream) {
+        let clientClosed = false;
+        res.on('close', () => {
+          clientClosed = true;
+        });
+        let bytesSent = 0;
+        let headersConfigured = false;
+        for await (const pcmChunk of streamMunimSpeechPcm(textToSpeak, preferredLanguage, voiceName)) {
+          if (clientClosed || res.writableEnded) break;
+          if (!headersConfigured) {
+            headersConfigured = true;
+            res.setHeader('Content-Type', 'application/octet-stream');
+            res.setHeader('X-Audio-Format', 'pcm-24k-s16le');
+            res.setHeader('Cache-Control', 'no-store');
+          }
+          bytesSent += pcmChunk.length;
+          res.write(pcmChunk);
         }
-        bytesSent += pcmChunk.length;
-        res.write(pcmChunk);
+        if (bytesSent === 0 && !res.headersSent) {
+          return res.status(502).json({
+            ok: false,
+            error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'TTS audio unavailable' },
+          });
+        }
+        if (!res.writableEnded) {
+          res.end();
+        }
+        return;
       }
-      if (bytesSent === 0 && !res.headersSent) {
+
+      const tts = await synthesizeMunimSpeechWav(textToSpeak, preferredLanguage, voiceName);
+      if (!tts) {
         return res.status(502).json({
           ok: false,
           error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'TTS audio unavailable' },
         });
       }
-      if (!res.writableEnded) {
+      res.json({ ok: true, ...tts });
+    } catch (err) {
+      console.error(`POST ${label} error:`, err);
+      if (!res.headersSent) {
+        res.status(500).json({
+          ok: false,
+          error: {
+            code: ERROR_CODES.VALIDATION_ERROR,
+            message: err instanceof Error ? err.message : 'TTS generation failed',
+          },
+        });
+      } else {
         res.end();
       }
-      return;
     }
+  };
+}
 
-    const tts = await synthesizeMunimSpeechWav(textToSpeak, preferredLanguage, voiceName);
-    if (!tts) {
-      return res.status(502).json({
-        ok: false,
-        error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'TTS audio unavailable' },
-      });
-    }
-    res.json({ ok: true, ...tts });
-  } catch (err) {
-    console.error('POST /api/jury-tts error:', err);
-    if (!res.headersSent) {
-      res.status(500).json({
-        ok: false,
-        error: {
-          code: ERROR_CODES.VALIDATION_ERROR,
-          message: err instanceof Error ? err.message : 'TTS generation failed',
-        },
-      });
-    } else {
-      res.end();
-    }
-  }
-});
-
-apiRouter.post('/jury-phrase', juryCommandRateLimiter, async (req, res) => {
-  const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
-  if (!isGeminiConfigured()) {
-    return res.status(503).json({
-      ok: false,
-      error: { code: 'KEY_NOT_SET', message: 'GEMINI_API_KEY key not set' },
-    });
-  }
-  try {
-    const userQuery = typeof req.body?.userQuery === 'string' ? req.body.userQuery.trim() : '';
+function makePhraseHandler(label: string) {
+  return async (req: Request, res: Response) => {
+    const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
+    const userQuery =
+      typeof req.body?.userQuery === 'string'
+        ? req.body.userQuery.trim().slice(0, MAX_PHRASE_QUERY_CHARS)
+        : '';
     const computedSummary =
       req.body?.computedSummary && typeof req.body.computedSummary === 'object'
         ? (req.body.computedSummary as Record<string, unknown>)
         : {};
-    const reply = await phraseCompactReplyWithFlashLite({
-      preferredLanguage,
-      userQuery,
-      computedSummary,
-    });
-    res.json({ ok: true, reply });
-  } catch (err) {
-    console.error('POST /api/jury-phrase error:', err);
-    res.status(500).json({
-      ok: false,
-      error: {
-        code: ERROR_CODES.VALIDATION_ERROR,
-        message: err instanceof Error ? err.message : 'Phrasing failed',
-      },
-    });
-  }
-});
+    if (JSON.stringify(computedSummary).length > MAX_PHRASE_SUMMARY_CHARS) {
+      return sendTooLarge(res, new RequestTooLargeError('computedSummary is too large'));
+    }
+    if (!guardGeminiRequest(res, 'text')) return;
+    try {
+      const reply = await phraseCompactReplyWithFlashLite({
+        preferredLanguage,
+        userQuery,
+        computedSummary,
+      });
+      res.json({ ok: true, reply });
+    } catch (err) {
+      console.error(`POST ${label} error:`, err);
+      res.status(500).json({
+        ok: false,
+        error: {
+          code: ERROR_CODES.VALIDATION_ERROR,
+          message: err instanceof Error ? err.message : 'Phrasing failed',
+        },
+      });
+    }
+  };
+}
+
+// Public Event Jury (no-login) routes: rate limited, size limited and daily-budgeted.
+apiRouter.post('/jury-command', juryCommandRateLimiter, makeCommandHandler('/api/jury-command'));
+apiRouter.post('/jury-tts', juryCommandRateLimiter, makeTtsHandler('/api/jury-tts'));
+apiRouter.post('/jury-phrase', juryCommandRateLimiter, makePhraseHandler('/api/jury-phrase'));
 
 apiRouter.use(requireAuth);
 apiRouter.use(authenticatedApiRateLimiter);
 
-apiRouter.post('/tts', async (req: AuthedRequest, res) => {
-  const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
-  if (!isGeminiConfigured()) {
-    return res.status(503).json({
-      ok: false,
-      error: { code: 'KEY_NOT_SET', message: 'GEMINI_API_KEY key not set' },
-    });
-  }
-  try {
-    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
-    if (!text) {
-      return res.status(400).json({
-        ok: false,
-        error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'text is required' },
-      });
-    }
-    const voiceName = req.body?.voiceName;
-    const wantStream = req.body?.stream === true;
-    const textToSpeak = detectAbusiveLanguage(text, preferredLanguage).blocked
-      ? detectAbusiveLanguage(text, preferredLanguage).warningMessage
-      : text;
-
-    if (wantStream) {
-      let clientClosed = false;
-      res.on('close', () => {
-        clientClosed = true;
-      });
-      let bytesSent = 0;
-      let headersConfigured = false;
-      for await (const pcmChunk of streamMunimSpeechPcm(textToSpeak, preferredLanguage, voiceName)) {
-        if (clientClosed || res.writableEnded) break;
-        if (!headersConfigured) {
-          headersConfigured = true;
-          res.setHeader('Content-Type', 'application/octet-stream');
-          res.setHeader('X-Audio-Format', 'pcm-24k-s16le');
-          res.setHeader('Cache-Control', 'no-store');
-        }
-        bytesSent += pcmChunk.length;
-        res.write(pcmChunk);
-      }
-      if (bytesSent === 0 && !res.headersSent) {
-        return res.status(502).json({
-          ok: false,
-          error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'TTS audio unavailable' },
-        });
-      }
-      if (!res.writableEnded) {
-        res.end();
-      }
-      return;
-    }
-
-    const tts = await synthesizeMunimSpeechWav(textToSpeak, preferredLanguage, voiceName);
-    if (!tts) {
-      return res.status(502).json({
-        ok: false,
-        error: { code: ERROR_CODES.VALIDATION_ERROR, message: 'TTS audio unavailable' },
-      });
-    }
-    res.json({ ok: true, ...tts });
-  } catch (err) {
-    console.error('POST /api/tts error:', err);
-    if (!res.headersSent) {
-      res.status(500).json({
-        ok: false,
-        error: {
-          code: ERROR_CODES.VALIDATION_ERROR,
-          message: err instanceof Error ? err.message : 'TTS generation failed',
-        },
-      });
-    } else {
-      res.end();
-    }
-  }
-});
-
-apiRouter.post('/command', async (req: AuthedRequest, res) => {
-  const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
-  if (!isGeminiConfigured()) {
-    return res.status(503).json({
-      ok: false,
-      error: {
-        code: 'KEY_NOT_SET',
-        message: 'GEMINI_API_KEY key not set',
-        voiceHintHinglish: 'GEMINI_API_KEY key not set',
-      },
-    });
-  }
-  try {
-    const role: UserRole =
-      req.body?.role === 'delegate'
-        ? 'delegate'
-        : req.body?.role === 'staff'
-        ? 'staff'
-        : 'owner';
-    const locations = Array.isArray(req.body?.locations) ? req.body.locations : [];
-    const contents = Array.isArray(req.body?.contents) ? req.body.contents : [];
-    if (contents.length === 0) {
-      return res.status(400).json({
-        ok: false,
-        error: {
-          code: ERROR_CODES.VALIDATION_ERROR,
-          message: 'Command contents array is required',
-        },
-      });
-    }
-
-    const result = await runTextCommandTurn({ role, preferredLanguage, locations, contents });
-    res.json({ ok: true, ...result });
-  } catch (err) {
-    console.error('POST /api/command error:', err);
-    res.status(500).json({
-      ok: false,
-      error: {
-        code: ERROR_CODES.VALIDATION_ERROR,
-        message: err instanceof Error ? err.message : 'Gemini command processing failed',
-        voiceHintHinglish: SERVER_ERROR_BY_LANG[preferredLanguage],
-      },
-    });
-  }
-});
-
-apiRouter.post('/phrase', async (req: AuthedRequest, res) => {
-  const preferredLanguage = normalizeAppLang(req.body?.preferredLanguage);
-  if (!isGeminiConfigured()) {
-    return res.status(503).json({
-      ok: false,
-      error: { code: 'KEY_NOT_SET', message: 'GEMINI_API_KEY key not set' },
-    });
-  }
-  try {
-    const userQuery = typeof req.body?.userQuery === 'string' ? req.body.userQuery.trim() : '';
-    const computedSummary =
-      req.body?.computedSummary && typeof req.body.computedSummary === 'object'
-        ? (req.body.computedSummary as Record<string, unknown>)
-        : {};
-    const reply = await phraseCompactReplyWithFlashLite({
-      preferredLanguage,
-      userQuery,
-      computedSummary,
-    });
-    res.json({ ok: true, reply });
-  } catch (err) {
-    console.error('POST /api/phrase error:', err);
-    res.status(500).json({
-      ok: false,
-      error: {
-        code: ERROR_CODES.VALIDATION_ERROR,
-        message: err instanceof Error ? err.message : 'Phrasing failed',
-      },
-    });
-  }
-});
+apiRouter.post('/tts', makeTtsHandler('/api/tts'));
+apiRouter.post('/command', makeCommandHandler('/api/command'));
+apiRouter.post('/phrase', makePhraseHandler('/api/phrase'));
 
 apiRouter.post('/sheets/create', async (req: AuthedRequest, res) => {
   try {

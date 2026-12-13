@@ -107,7 +107,9 @@ import {
   enqueueDeferredLedgerWrite,
   flushDeferredLedgerWrites,
   getDeferredQueueStats,
+  hasPendingDeferredWrites,
   hasPendingIdempotencyKey,
+  onDeferredWriteFailure,
   resetDeferredQueueStatsForTests,
 } from '../src/lib/asyncLedgerQueue.ts';
 import {
@@ -145,9 +147,21 @@ import {
   enforceRbac as enforceServerRbac,
 } from '../src/server/services/rbacGuard.ts';
 import {
+  extractClientIp,
   isAllowedBrowserOrigin,
   SlidingWindowRateLimiter,
 } from '../src/server/middleware/securityGuard.ts';
+import {
+  getDailyUsageSnapshot,
+  resetDailyUsageForTests,
+  tryConsumeDailyBudget,
+} from '../src/server/lib/usageBudget.ts';
+import {
+  MAX_COMMAND_TURNS,
+  MAX_PART_TEXT_CHARS,
+  RequestTooLargeError,
+  sanitizeCommandContents,
+} from '../src/server/lib/requestLimits.ts';
 import {
   DEFAULT_STOP_KEYWORDS,
   DEFAULT_WAKE_WORD,
@@ -1942,6 +1956,153 @@ async function main() {
         });
         assert.equal(outcome.closeCode, 1008);
         return `wsCloseCode=${outcome.closeCode}, errorCode=${outcome.errorCode || 'none'}`;
+      }
+    );
+
+    await runCase(
+      'SEC-02',
+      'securityGuard',
+      'extractClientIp (spoof-resistant rate-limit key)',
+      'Rate-limit key ignores caller-forged X-Forwarded-For entries when the proxy chain is configured',
+      'XFF "6.6.6.6, 203.0.113.9" with TRUST_PROXY_HOPS=1/0/unset and Vercel x-real-ip',
+      'hops=1 -> 203.0.113.9, hops=0 -> socket IP, Vercel -> x-real-ip, unset -> legacy left-most entry',
+      () => {
+        const req = {
+          headers: { 'x-forwarded-for': '6.6.6.6, 203.0.113.9', 'x-real-ip': '198.51.100.7' },
+          socket: { remoteAddress: '::ffff:10.0.0.5' },
+        };
+        assert.equal(extractClientIp(req, { TRUST_PROXY_HOPS: '1' }), '203.0.113.9');
+        assert.equal(extractClientIp(req, { TRUST_PROXY_HOPS: '0' }), '10.0.0.5');
+        assert.equal(extractClientIp(req, { VERCEL: '1' }), '198.51.100.7');
+        assert.equal(extractClientIp(req, {}), '6.6.6.6');
+        assert.equal(
+          extractClientIp({ headers: {}, socket: { remoteAddress: '127.0.0.1' } }, { TRUST_PROXY_HOPS: '1' }),
+          '127.0.0.1'
+        );
+        return 'hops1=203.0.113.9, hops0=socket, vercel=x-real-ip, legacy=left-most';
+      }
+    );
+
+    await runCase(
+      'SEC-03',
+      'usageBudget',
+      'tryConsumeDailyBudget + getDailyUsageSnapshot',
+      'Daily Gemini budget blocks calls past the configured limit and resets on the next IST day',
+      'GEMINI_DAILY_LIVE_SESSION_LIMIT=2, consume 3 live units, then advance one day',
+      '3rd unit refused, other kinds unaffected, next day allowed again; limit 0 disables the cap',
+      () => {
+        const prevLive = process.env.GEMINI_DAILY_LIVE_SESSION_LIMIT;
+        const prevText = process.env.GEMINI_DAILY_TEXT_LIMIT;
+        try {
+          process.env.GEMINI_DAILY_LIVE_SESSION_LIMIT = '2';
+          process.env.GEMINI_DAILY_TEXT_LIMIT = '0';
+          resetDailyUsageForTests();
+          const t0 = Date.UTC(2026, 0, 10, 6, 0, 0);
+          assert.equal(tryConsumeDailyBudget('live', t0), true);
+          assert.equal(tryConsumeDailyBudget('live', t0 + 1), true);
+          assert.equal(tryConsumeDailyBudget('live', t0 + 2), false);
+          for (let i = 0; i < 50; i++) assert.equal(tryConsumeDailyBudget('text', t0 + 3), true);
+          const snap = getDailyUsageSnapshot(t0 + 4);
+          assert.equal(snap.live.used, 2);
+          assert.equal(tryConsumeDailyBudget('live', t0 + 24 * 60 * 60 * 1000), true);
+          return `liveBlockedAt3=true, textUnlimitedWhen0=true, resetNextDay=true, day=${snap.day}`;
+        } finally {
+          if (prevLive === undefined) delete process.env.GEMINI_DAILY_LIVE_SESSION_LIMIT;
+          else process.env.GEMINI_DAILY_LIVE_SESSION_LIMIT = prevLive;
+          if (prevText === undefined) delete process.env.GEMINI_DAILY_TEXT_LIMIT;
+          else process.env.GEMINI_DAILY_TEXT_LIMIT = prevText;
+          resetDailyUsageForTests();
+        }
+      }
+    );
+
+    await runCase(
+      'SEC-04',
+      'requestLimits',
+      'sanitizeCommandContents + POST /api/jury-command 413',
+      'Command history is capped, long text parts are clipped, tool-call fields survive, oversized payloads are rejected before Gemini',
+      '30 turns incl. a 10k-char part and a functionCall with thoughtSignature; then a 300 KB jury command over HTTP',
+      `<= ${MAX_COMMAND_TURNS} turns, text clipped to ${MAX_PART_TEXT_CHARS}, thoughtSignature kept, oversized -> RequestTooLargeError / HTTP 413`,
+      async () => {
+        const turns: Array<Record<string, unknown>> = [];
+        for (let i = 0; i < 28; i++) turns.push({ role: 'user', parts: [{ text: `turn ${i}` }] });
+        turns.push({
+          role: 'model',
+          parts: [{ functionCall: { name: 'check_stock', args: {} }, thoughtSignature: 'sig123' }],
+        });
+        turns.push({ role: 'user', parts: [{ text: 'x'.repeat(10_000) }] });
+        const cleaned = sanitizeCommandContents(turns);
+        assert.equal(cleaned.length, MAX_COMMAND_TURNS);
+        const lastParts = cleaned[cleaned.length - 1].parts as Array<{ text: string }>;
+        assert.equal(lastParts[0].text.length, MAX_PART_TEXT_CHARS);
+        const modelParts = cleaned[cleaned.length - 2].parts as Array<Record<string, unknown>>;
+        assert.equal(modelParts[0].thoughtSignature, 'sig123');
+        assert.deepEqual(sanitizeCommandContents('not-an-array'), []);
+
+        const huge = Array.from({ length: MAX_COMMAND_TURNS }, () => ({
+          role: 'user',
+          parts: Array.from({ length: 10 }, () => ({ text: 'y'.repeat(MAX_PART_TEXT_CHARS) })),
+        }));
+        assert.throws(() => sanitizeCommandContents(huge), RequestTooLargeError);
+
+        let httpStatus = 'skipped';
+        if (baseHttp) {
+          const res = await fetch(`${baseHttp}/api/jury-command`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ role: 'owner', contents: huge }),
+          });
+          assert.equal(res.status, 413);
+          httpStatus = String(res.status);
+        }
+        return `turnsKept=${cleaned.length}, clippedTo=${lastParts[0].text.length}, thoughtSignatureKept=true, oversizedHttp=${httpStatus}`;
+      }
+    );
+
+    await runCase(
+      'AQ-02',
+      'asyncLedgerQueue',
+      'enqueueDeferredLedgerWrite retry + onDeferredWriteFailure',
+      'Transient ledger write failures are retried; permanent failures are reported to listeners instead of being silently dropped',
+      'Task failing once with "unavailable" then succeeding; task failing with "permission-denied"',
+      'Transient task succeeds on 2nd attempt; permanent task fails after 1 attempt and fires exactly one failure event',
+      async () => {
+        resetDeferredQueueStatsForTests();
+        const failures: Array<{ label: string; attempts: number }> = [];
+        const unsubscribe = onDeferredWriteFailure((f) => failures.push({ label: f.label, attempts: f.attempts }));
+        try {
+          let transientCalls = 0;
+          let permanentCalls = 0;
+          enqueueDeferredLedgerWrite({
+            label: 'transient_task',
+            run: async () => {
+              transientCalls += 1;
+              if (transientCalls === 1) {
+                throw Object.assign(new Error('temporarily unavailable'), { code: 'unavailable' });
+              }
+            },
+          });
+          enqueueDeferredLedgerWrite({
+            label: 'permanent_task',
+            run: async () => {
+              permanentCalls += 1;
+              throw Object.assign(new Error('Missing or insufficient permissions'), { code: 'permission-denied' });
+            },
+          });
+          assert.equal(hasPendingDeferredWrites(), true);
+          await flushDeferredLedgerWrites();
+          const stats = getDeferredQueueStats();
+          assert.equal(transientCalls, 2);
+          assert.equal(permanentCalls, 1);
+          assert.equal(stats.completedCount, 1);
+          assert.equal(stats.failedCount, 1);
+          assert.deepEqual(failures, [{ label: 'permanent_task', attempts: 1 }]);
+          assert.equal(hasPendingDeferredWrites(), false);
+          return `transientAttempts=${transientCalls}, permanentAttempts=${permanentCalls}, failureEvents=${failures.length}`;
+        } finally {
+          unsubscribe();
+          resetDeferredQueueStatsForTests();
+        }
       }
     );
 

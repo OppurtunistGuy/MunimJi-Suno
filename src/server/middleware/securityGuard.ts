@@ -8,19 +8,53 @@ function normalizeHost(value: string): string {
   });
 }
 
-export function extractClientIp(req: {
-  ip?: string;
-  headers?: IncomingMessage['headers'];
-  socket?: { remoteAddress?: string | null };
-}): string {
-  const xff = req.headers?.['x-forwarded-for'];
-  const rawForwarded = Array.isArray(xff) ? xff[0] : xff;
-  const candidate =
-    (rawForwarded ? rawForwarded.split(',')[0] : '') ||
-    req.ip ||
-    req.socket?.remoteAddress ||
-    'unknown';
-  return candidate.trim().replace(/^::ffff:/i, '') || 'unknown';
+function firstHeader(value: string | string[] | undefined): string {
+  return (Array.isArray(value) ? value[0] : value) || '';
+}
+
+/**
+ * Resolves the client IP used as the rate-limit key.
+ *
+ * The left-most X-Forwarded-For entry is written by the caller and can be
+ * spoofed to dodge per-IP limits, so it is only used as a last resort:
+ * - On Vercel, the platform-set `x-real-ip` / `x-vercel-forwarded-for` headers win.
+ * - With TRUST_PROXY_HOPS=N (N >= 1), the Nth entry from the right of
+ *   X-Forwarded-For is used (the address seen by your N trusted proxies).
+ *   TRUST_PROXY_HOPS=0 ignores X-Forwarded-For and uses the socket address.
+ * - Otherwise the legacy behaviour (left-most entry) is kept so that hosts with
+ *   an unknown proxy chain do not end up sharing one rate-limit bucket.
+ */
+export function extractClientIp(
+  req: {
+    ip?: string;
+    headers?: IncomingMessage['headers'];
+    socket?: { remoteAddress?: string | null };
+  },
+  env: { VERCEL?: string; TRUST_PROXY_HOPS?: string } = process.env
+): string {
+  const clean = (value: string) => value.trim().replace(/^::ffff:/i, '') || 'unknown';
+  const socketIp = req.ip || req.socket?.remoteAddress || '';
+
+  if (env.VERCEL) {
+    const vercelIp =
+      firstHeader(req.headers?.['x-vercel-forwarded-for']).split(',')[0] ||
+      firstHeader(req.headers?.['x-real-ip']);
+    if (vercelIp.trim()) return clean(vercelIp);
+  }
+
+  const forwarded = firstHeader(req.headers?.['x-forwarded-for'])
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const hopsRaw = (env.TRUST_PROXY_HOPS ?? '').trim();
+  if (hopsRaw !== '' && Number.isInteger(Number(hopsRaw)) && Number(hopsRaw) >= 0) {
+    const hops = Number(hopsRaw);
+    if (hops === 0 || forwarded.length === 0) return clean(socketIp || 'unknown');
+    return clean(forwarded[Math.max(0, forwarded.length - hops)]);
+  }
+
+  return clean(forwarded[0] || socketIp || 'unknown');
 }
 
 export interface OriginCheckOptions {
