@@ -108,6 +108,7 @@ export function workflowFromToolName(toolName: string): WorkflowKind {
     case 'get_inventory_overview':
     case 'get_sales_summary':
     case 'get_cashflow_briefing':
+    case 'get_analytics_report':
     case 'resolve_sku':
       return 'stock_lookup';
     case 'excel_import':

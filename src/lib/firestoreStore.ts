@@ -30,6 +30,7 @@ import {
 } from '../shared/voiceSafetyAndWake';
 import {
   ADMIN_PLAN_CONFIG,
+  ANALYTICS_SECTIONS,
   CONFIRMATION_TTL_SECONDS,
   ERROR_CODES,
   TOOL_REGISTRY,
@@ -44,6 +45,8 @@ import {
   type AdminShopDTO,
   type AdminShopStatus,
   type AnalyticsReportDTO,
+  type AnalyticsReportToolResultDTO,
+  type AnalyticsSection,
   type AppLang,
   type CashflowBriefingDTO,
   type DelegationActionKind,
@@ -62,11 +65,17 @@ import {
   type ShopInviteDTO,
   type StockSkuDTO,
   type StoreOptionDTO,
+  type TimeSavedSnapshotDTO,
   type ToolName,
   type UserRole,
   type VoiceLogRowDTO,
   type WeeklySalesPointDTO,
 } from '../shared/toolsContract';
+import {
+  DELEGATE_DENIED_ANALYTICS_FINANCE_BY_LANG,
+  DELEGATE_DENIED_FINANCE_BY_LANG,
+  STAFF_DENIED_ANALYTICS_BY_LANG,
+} from '../shared/fastQueryRouter';
 import {
   cleanPartyQuery,
   diceSimilarity,
@@ -114,6 +123,7 @@ export interface ClientExecContext {
   delegateEmail?: string;
   lang?: AppLang;
   source?: 'voice' | 'ui' | 'undo' | 'whatsapp';
+  timeSavedSummary?: TimeSavedSnapshotDTO | null;
 }
 
 function accountRootUid(ctx: ClientExecContext): string {
@@ -162,7 +172,8 @@ function resolveUnitMultiplier(
 }
 
 export function enforceRbac(role: UserRole, toolName: string, lang: AppLang = 'hi'): void {
-  const lc = LEDGER_COPY[normalizeAppLang(lang)];
+  const activeLang = normalizeAppLang(lang);
+  const lc = LEDGER_COPY[activeLang];
   const spec = TOOL_REGISTRY[toolName as ToolName];
   if (!spec) {
     throw new ClientGuardrailError({
@@ -172,10 +183,16 @@ export function enforceRbac(role: UserRole, toolName: string, lang: AppLang = 'h
     });
   }
   if (!(spec.allowedRoles as readonly string[]).includes(role)) {
+    const voiceHint =
+      role === 'staff' && toolName === 'get_analytics_report'
+        ? STAFF_DENIED_ANALYTICS_BY_LANG[activeLang]
+        : role === 'delegate'
+        ? DELEGATE_DENIED_FINANCE_BY_LANG[activeLang]
+        : lc.ownerPinRequired;
     throw new ClientGuardrailError({
       code: ERROR_CODES.FORBIDDEN_RBAC,
       message: `Role '${role}' is not authorized to invoke '${toolName}'.`,
-      voiceHintHinglish: lc.ownerPinRequired,
+      voiceHintHinglish: voiceHint,
     });
   }
 }
@@ -1663,6 +1680,186 @@ export function computeShopAnalyticsReport(
       critical,
       totalCells: inStock + low + critical,
     },
+  };
+}
+
+export async function getAnalyticsReportTool(
+  ctx: ClientExecContext,
+  args: { section?: AnalyticsSection; locationQuery?: string | null }
+): Promise<AnalyticsReportToolResultDTO> {
+  const activeLang = normalizeAppLang(ctx.lang);
+  const lc = LEDGER_COPY[activeLang];
+  enforceRbac(ctx.role, 'get_analytics_report', activeLang);
+
+  const rawSection = String(args.section || 'all');
+  const section: AnalyticsSection = (ANALYTICS_SECTIONS as readonly string[]).includes(rawSection)
+    ? (rawSection as AnalyticsSection)
+    : 'all';
+  const ownerUid = accountRootUid(ctx);
+
+  if (ctx.role === 'delegate') {
+    if (!isDelegationEnabled()) {
+      throw new ClientGuardrailError({
+        code: ERROR_CODES.FORBIDDEN_RBAC,
+        message: 'Delegation is disabled in this environment.',
+        voiceHintHinglish: lc.unsupportedAction,
+      });
+    }
+    if (
+      section !== 'top_fast_moving' &&
+      section !== 'slow_dead_stock' &&
+      section !== 'all'
+    ) {
+      throw new ClientGuardrailError({
+        code: ERROR_CODES.FORBIDDEN_RBAC,
+        message: 'Financial analytics are restricted to the Store Owner.',
+        voiceHintHinglish: DELEGATE_DENIED_ANALYTICS_FINANCE_BY_LANG[activeLang],
+      });
+    }
+
+    const [locs, allSkus, allBalances, summarySnap] = await Promise.all([
+      listStoreSubcollection<{ name: string; isDefault: boolean }>(ownerUid, ctx.shopId, 'locations'),
+      listStoreSubcollection<{
+        canonicalName: string;
+        baseUnit: string;
+        lowStockThreshold: number;
+      }>(ownerUid, ctx.shopId, 'skus'),
+      listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
+        ownerUid,
+        ctx.shopId,
+        'stock_balances'
+      ),
+      getDoc(storeSubdocRef(ownerUid, ctx.shopId, 'delegate_report_summary', 'latest')).catch(() => null),
+    ]);
+
+    const sortedLocs = [...locs].sort(
+      (a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name)
+    );
+    const balLookup = new Map(allBalances.map((b) => [`${b.skuId}:${b.locationId}`, Number(b.baseQty)]));
+
+    let topFastMovingNames: string[] = [];
+    let slowStockItems: Array<{
+      skuId: string;
+      canonicalName: string;
+      reason: 'zero_sales' | 'low_stock' | 'critical_stock';
+    }> = [];
+
+    if (summarySnap && summarySnap.exists()) {
+      const sumData = summarySnap.data() as {
+        topFastMovingNames?: string[];
+        slowStockItems?: Array<{
+          skuId: string;
+          canonicalName: string;
+          reason: 'zero_sales' | 'low_stock' | 'critical_stock';
+        }>;
+      };
+      topFastMovingNames = Array.isArray(sumData.topFastMovingNames) ? sumData.topFastMovingNames : [];
+      slowStockItems = Array.isArray(sumData.slowStockItems) ? sumData.slowStockItems : [];
+    } else {
+      slowStockItems = allSkus
+        .map((sku) => {
+          const threshold = Number(sku.lowStockThreshold || 0);
+          let hasCritical = false;
+          let hasLow = false;
+          for (const loc of sortedLocs) {
+            const qty = balLookup.get(`${sku.id}:${loc.id}`) ?? 0;
+            const st = computeStockStatus(qty, threshold);
+            if (st === 'critical') hasCritical = true;
+            else if (st === 'low') hasLow = true;
+          }
+          if (!hasCritical && !hasLow) return null;
+          return {
+            skuId: sku.id,
+            canonicalName: sku.canonicalName,
+            reason: (hasCritical ? 'critical_stock' : 'low_stock') as 'critical_stock' | 'low_stock',
+          };
+        })
+        .filter((x): x is { skuId: string; canonicalName: string; reason: 'critical_stock' | 'low_stock' } => Boolean(x))
+        .slice(0, 6);
+    }
+
+    const redactedReport = redactAnalyticsForDelegate({
+      weeklyTrend: [],
+      paymentModeSplit: { upiInr: 0, cashInr: 0, creditInr: 0, totalInr: 0 },
+      topFastMoving: topFastMovingNames.map((name, idx) => ({
+        skuId: `top_${idx}`,
+        canonicalName: name,
+        unitsSold: null,
+        unitLabel: '',
+        revenueInr: null,
+      })),
+      slowOrDeadStock: slowStockItems.map((s) => ({
+        skuId: s.skuId,
+        canonicalName: s.canonicalName,
+        totalBaseQty: null,
+        baseUnit: '',
+        reason: s.reason,
+      })),
+      branchInventoryValues: [],
+      stockHealthCounts: { inStock: 0, low: 0, critical: 0, totalCells: 0 },
+    });
+
+    return {
+      section,
+      locationFilter: null,
+      isDelegateRedacted: true,
+      report: redactedReport,
+      timeSaved: null,
+    };
+  }
+
+  const [locs, allSkus, allBalances, allSales] = await Promise.all([
+    listStoreSubcollection<{ name: string; isDefault: boolean }>(ownerUid, ctx.shopId, 'locations'),
+    listStoreSubcollection<{
+      canonicalName: string;
+      baseUnit: string;
+      lowStockThreshold: number;
+      unitPriceInr?: number;
+    }>(ownerUid, ctx.shopId, 'skus'),
+    listStoreSubcollection<{ skuId: string; locationId: string; baseQty: number }>(
+      ownerUid,
+      ctx.shopId,
+      'stock_balances'
+    ),
+    listStoreSubcollection<{
+      skuId: string;
+      qtyBase: number;
+      totalAmountInr: number;
+      paymentMode: string;
+      soldAtMs: number;
+    }>(ownerUid, ctx.shopId, 'sales_ledger').catch(() => []),
+  ]);
+
+  const rawReport = computeShopAnalyticsReport(
+    locs,
+    allSkus,
+    allBalances,
+    allSales.map((s) => ({
+      skuId: s.skuId,
+      qtyBase: Number(s.qtyBase),
+      totalAmountInr: Number(s.totalAmountInr),
+      paymentMode: s.paymentMode,
+      soldAtMs: Number(s.soldAtMs),
+    }))
+  );
+
+  const locationQuery = typeof args.locationQuery === 'string' ? args.locationQuery.trim() : '';
+  const matchedLoc = locationQuery ? resolveBranchPure(locs, locationQuery) : null;
+  const report: AnalyticsReportDTO = matchedLoc
+    ? {
+        ...rawReport,
+        branchInventoryValues: rawReport.branchInventoryValues.filter(
+          (b) => b.locationId === matchedLoc.id
+        ),
+      }
+    : rawReport;
+
+  return {
+    section,
+    locationFilter: matchedLoc ? matchedLoc.name : null,
+    isDelegateRedacted: false,
+    report,
+    timeSaved: ctx.timeSavedSummary ?? null,
   };
 }
 
@@ -4201,6 +4398,8 @@ export async function dispatchClientTool(
       return getSalesSummaryTool(ctx, data) as unknown as Promise<Record<string, unknown>>;
     case 'get_cashflow_briefing':
       return getCashflowBriefingTool(ctx, data) as unknown as Promise<Record<string, unknown>>;
+    case 'get_analytics_report':
+      return getAnalyticsReportTool(ctx, data) as unknown as Promise<Record<string, unknown>>;
     case 'log_udhaar_transaction':
       return logUdhaarTransactionTool(ctx, data);
     case 'schedule_reminder':

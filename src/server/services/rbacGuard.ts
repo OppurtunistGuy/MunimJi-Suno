@@ -43,11 +43,15 @@ export function enforceRbac(role: UserRole, toolName: string): void {
     );
   }
   if (!(spec.allowedRoles as readonly string[]).includes(role)) {
+    const voiceHint =
+      role === 'delegate'
+        ? 'Yeh financial details sirf store owner ke liye hain.'
+        : 'Yeh financial details sirf owner PIN ke saath available hain.';
     throw new GuardrailError(
       {
         code: ERROR_CODES.FORBIDDEN_RBAC,
         message: `Role '${role}' is not authorized to invoke '${toolName}'.`,
-        voiceHintHinglish: 'Yeh financial details sirf owner PIN ke saath available hain.',
+        voiceHintHinglish: voiceHint,
       },
       403
     );

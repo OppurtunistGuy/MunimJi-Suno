@@ -15,12 +15,16 @@ import {
   stockBalances,
 } from '../../db/schema.ts';
 import {
+  ANALYTICS_SECTIONS,
   CONFIRMATION_TTL_SECONDS,
   ERROR_CODES,
   SKU_DISAMBIGUATION_THRESHOLD,
   TOOL_REGISTRY,
   UNDO_WINDOW_SECONDS,
   formatDigitSpacedNumber,
+  type AnalyticsReportDTO,
+  type AnalyticsReportToolResultDTO,
+  type AnalyticsSection,
   type CashflowBriefingDTO,
   type PendingConfirmationDTO,
   type SalesSummaryDTO,
@@ -29,7 +33,9 @@ import {
   type ToolName,
   type UserRole,
   type VoiceLogRowDTO,
+  type WeeklySalesPointDTO,
 } from '../../shared/toolsContract.ts';
+import { redactAnalyticsForDelegate } from '../../shared/delegationPolicy.ts';
 import {
   resolveBranchPure,
   resolveSkuCandidates,
@@ -877,6 +883,214 @@ export async function getSalesSummaryTool(
   };
 }
 
+export async function getAnalyticsReportTool(
+  ctx: ExecutionContext,
+  args: { section?: AnalyticsSection; locationQuery?: string | null }
+): Promise<AnalyticsReportToolResultDTO> {
+  enforceRbac(ctx.role, 'get_analytics_report');
+  const rawSection = String(args.section || 'all');
+  const section: AnalyticsSection = (ANALYTICS_SECTIONS as readonly string[]).includes(rawSection)
+    ? (rawSection as AnalyticsSection)
+    : 'all';
+
+  if (
+    ctx.role === 'delegate' &&
+    section !== 'top_fast_moving' &&
+    section !== 'slow_dead_stock' &&
+    section !== 'all'
+  ) {
+    throw new GuardrailError(
+      {
+        code: ERROR_CODES.FORBIDDEN_RBAC,
+        message: 'Financial analytics are restricted to the Store Owner.',
+        voiceHintHinglish:
+          'Sales trends, payment splits, and ₹ inventory valuations are owner-only.',
+      },
+      403
+    );
+  }
+
+  const [shopLocs, shopSkus, shopBals, shopSales] = await Promise.all([
+    db.select().from(locations).where(eq(locations.shopId, ctx.shopId)),
+    db.select().from(skus).where(eq(skus.shopId, ctx.shopId)),
+    db.select().from(stockBalances).where(eq(stockBalances.shopId, ctx.shopId)),
+    ctx.role === 'delegate'
+      ? Promise.resolve([])
+      : db.select().from(salesLedger).where(eq(salesLedger.shopId, ctx.shopId)),
+  ]);
+
+  const now = new Date();
+  const startOfToday = new Date(now);
+  startOfToday.setHours(0, 0, 0, 0);
+  const diffToMon = (startOfToday.getDay() + 6) % 7;
+  const thisWeekStart = startOfToday.getTime() - diffToMon * 24 * 3600 * 1000;
+  const weekMs = 7 * 24 * 3600 * 1000;
+  const minWindowMs = thisWeekStart - 3 * weekMs;
+
+  const weeklyTrend: WeeklySalesPointDTO[] = [
+    { weekLabel: 'Wk -3', totalSalesInr: 0, cashInr: 0, upiInr: 0, creditInr: 0 },
+    { weekLabel: 'Wk -2', totalSalesInr: 0, cashInr: 0, upiInr: 0, creditInr: 0 },
+    { weekLabel: 'Last Wk', totalSalesInr: 0, cashInr: 0, upiInr: 0, creditInr: 0 },
+    { weekLabel: 'This Wk', totalSalesInr: 0, cashInr: 0, upiInr: 0, creditInr: 0 },
+  ];
+
+  let upiInr = 0;
+  let cashInr = 0;
+  let creditInr = 0;
+  const skuSalesMap = new Map<string, { units: number; rev: number }>();
+
+  for (const row of shopSales) {
+    const soldAtMs = row.soldAt.getTime();
+    if (soldAtMs < minWindowMs) continue;
+    const amt = Number(row.totalAmountInr) || 0;
+    const qty = Number(row.qtyBase) || 0;
+    let idx = 3;
+    if (soldAtMs < thisWeekStart - 2 * weekMs) idx = 0;
+    else if (soldAtMs < thisWeekStart - weekMs) idx = 1;
+    else if (soldAtMs < thisWeekStart) idx = 2;
+
+    weeklyTrend[idx].totalSalesInr += amt;
+    if (row.paymentMode === 'cash') {
+      weeklyTrend[idx].cashInr += amt;
+      cashInr += amt;
+    } else if (row.paymentMode === 'upi') {
+      weeklyTrend[idx].upiInr += amt;
+      upiInr += amt;
+    } else {
+      weeklyTrend[idx].creditInr += amt;
+      creditInr += amt;
+    }
+
+    const prev = skuSalesMap.get(row.skuId) || { units: 0, rev: 0 };
+    prev.units += qty;
+    prev.rev += amt;
+    skuSalesMap.set(row.skuId, prev);
+  }
+
+  const skuMap = new Map(shopSkus.map((s) => [s.id, s]));
+  const topFastMoving = Array.from(skuSalesMap.entries())
+    .map(([skuId, stats]) => {
+      const s = skuMap.get(skuId);
+      return {
+        skuId,
+        canonicalName: s?.canonicalName || 'Item',
+        unitsSold: stats.units,
+        unitLabel: s?.baseUnit || 'unit',
+        revenueInr: Math.round(stats.rev),
+      };
+    })
+    .sort((a, b) => b.revenueInr - a.revenueInr)
+    .slice(0, 5);
+
+  const balMap = new Map(shopBals.map((b) => [`${b.skuId}:${b.locationId}`, Number(b.baseQty)]));
+  const sortedLocs = [...shopLocs].sort(
+    (a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name)
+  );
+  let inStock = 0;
+  let low = 0;
+  let critical = 0;
+
+  const branchInventoryValues = sortedLocs.map((loc) => {
+    let totalValueInr = 0;
+    let totalUnits = 0;
+    let skuCount = 0;
+    for (const s of shopSkus) {
+      const qty = balMap.get(`${s.id}:${loc.id}`) ?? 0;
+      const st = computeStockStatus(qty, Number(s.lowStockThreshold || 0));
+      if (st === 'critical') critical += 1;
+      else if (st === 'low') low += 1;
+      else inStock += 1;
+      if (qty > 0) skuCount += 1;
+      totalUnits += qty;
+      totalValueInr += qty * 100;
+    }
+    return {
+      locationId: loc.id,
+      locationName: loc.name,
+      totalValueInr: Math.round(totalValueInr),
+      totalUnits,
+      skuCount,
+    };
+  });
+
+  const slowOrDeadStock: AnalyticsReportDTO['slowOrDeadStock'] = [];
+  for (const s of shopSkus) {
+    let totalBaseQty = 0;
+    let hasCritical = false;
+    let hasLow = false;
+    const threshold = Number(s.lowStockThreshold || 0);
+    for (const loc of sortedLocs) {
+      const qty = balMap.get(`${s.id}:${loc.id}`) ?? 0;
+      totalBaseQty += qty;
+      const st = computeStockStatus(qty, threshold);
+      if (st === 'critical') hasCritical = true;
+      else if (st === 'low') hasLow = true;
+    }
+    const sold = skuSalesMap.get(s.id);
+    if (hasCritical) {
+      slowOrDeadStock.push({
+        skuId: s.id,
+        canonicalName: s.canonicalName,
+        totalBaseQty,
+        baseUnit: s.baseUnit,
+        reason: 'critical_stock',
+      });
+    } else if (!sold || sold.units === 0) {
+      slowOrDeadStock.push({
+        skuId: s.id,
+        canonicalName: s.canonicalName,
+        totalBaseQty,
+        baseUnit: s.baseUnit,
+        reason: 'zero_sales',
+      });
+    } else if (hasLow) {
+      slowOrDeadStock.push({
+        skuId: s.id,
+        canonicalName: s.canonicalName,
+        totalBaseQty,
+        baseUnit: s.baseUnit,
+        reason: 'low_stock',
+      });
+    }
+  }
+
+  const locationQuery = typeof args.locationQuery === 'string' ? args.locationQuery.trim() : '';
+  const matchedLoc = locationQuery ? resolveBranchPure(shopLocs, locationQuery) : null;
+  const rawReport: AnalyticsReportDTO = {
+    weeklyTrend,
+    paymentModeSplit: {
+      upiInr: Math.round(upiInr),
+      cashInr: Math.round(cashInr),
+      creditInr: Math.round(creditInr),
+      totalInr: Math.round(upiInr + cashInr + creditInr),
+    },
+    topFastMoving,
+    slowOrDeadStock: slowOrDeadStock.slice(0, 6),
+    branchInventoryValues: matchedLoc
+      ? branchInventoryValues.filter((b) => b.locationId === matchedLoc.id)
+      : branchInventoryValues,
+    stockHealthCounts: { inStock, low, critical, totalCells: inStock + low + critical },
+  };
+
+  if (ctx.role === 'delegate') {
+    return {
+      section,
+      locationFilter: null,
+      isDelegateRedacted: true,
+      report: redactAnalyticsForDelegate(rawReport),
+      timeSaved: null,
+    };
+  }
+
+  return {
+    section,
+    locationFilter: matchedLoc ? matchedLoc.name : null,
+    isDelegateRedacted: false,
+    report: rawReport,
+    timeSaved: null,
+  };
+}
+
 export async function getCashflowBriefingTool(
   ctx: ExecutionContext,
   args: { payableHorizonHours?: number; maxItemsPerSection?: number }
@@ -1307,6 +1521,8 @@ export async function dispatchTool(ctx: ExecutionContext, toolName: string, rawA
       return getSalesSummaryTool(ctx, data);
     case 'get_cashflow_briefing':
       return getCashflowBriefingTool(ctx, data);
+    case 'get_analytics_report':
+      return getAnalyticsReportTool(ctx, data);
     case 'log_udhaar_transaction':
       return logUdhaarTransactionTool(ctx, data);
     case 'schedule_reminder':

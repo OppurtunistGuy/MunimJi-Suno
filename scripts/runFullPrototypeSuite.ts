@@ -2288,7 +2288,10 @@ async function main() {
         assert.ok(!(salesBlocked.rbacMessage || '').toLowerCase().includes('pin'));
 
         const topReport = parseCounterIntentTier0('Top 5 selling items dikhao', 'delegate', 'hi');
-        assert.equal(topReport.matched, false);
+        assert.equal(topReport.matched, true);
+        assert.equal(topReport.rbacDenied, undefined);
+        assert.equal(topReport.plan?.steps[0]?.name, 'get_analytics_report');
+        assert.equal(topReport.plan?.steps[0]?.args.section, 'top_fast_moving');
 
         const stockAllowed = parseCounterIntentTier0('Fortune oil stock check karo', 'delegate', 'hi');
         assert.equal(stockAllowed.matched, true);
@@ -2478,6 +2481,153 @@ async function main() {
         await switchJuryBackToOwner();
         await resetJurySandbox();
         return `overdueProp=${overdue.id}, grantStatus=${expiredBoot.delegationSession?.status}`;
+      }
+    );
+
+    await runCase(
+      'ANL-01',
+      'fastQueryRouter',
+      'Tier 0 deterministic routing for all 6 Analytics sections + RBAC',
+      'Routes 4-week trend, payment split, top 5, slow/dead alerts, branch valuation, time saved, and broad analytics to get_analytics_report',
+      'Owner, Delegate, and Staff analytics prompts across hi/en',
+      'Owner plans map exact sections & branch filter; Delegate blocked on finance without PIN hint; Staff blocked on all',
+      async () => {
+        assert.ok(TOOL_REGISTRY.get_analytics_report, 'get_analytics_report missing from TOOL_REGISTRY');
+        assert.deepEqual([...TOOL_REGISTRY.get_analytics_report.allowedRoles], ['owner', 'delegate']);
+
+        const ownerCases: Array<{ q: string; lang: 'en' | 'hi'; sec: string; loc?: string }> = [
+          { q: 'Show 4 week weekly trend', lang: 'en', sec: 'weekly_trend' },
+          { q: 'UPI vs Cash payment split batao', lang: 'hi', sec: 'payment_split' },
+          { q: 'Top 5 fast moving items', lang: 'en', sec: 'top_fast_moving' },
+          { q: 'Slow moving and dead stock alerts', lang: 'en', sec: 'slow_dead_stock' },
+          { q: 'Godown stock value kitna hai?', lang: 'hi', sec: 'branch_valuation', loc: 'Godown' },
+          { q: 'Kitna time bachaya?', lang: 'hi', sec: 'time_saved' },
+          { q: 'Full analytics report batao', lang: 'hi', sec: 'all' },
+        ];
+        for (const c of ownerCases) {
+          const t0 = parseCounterIntentTier0(c.q, 'owner', c.lang);
+          assert.equal(t0.matched, true, `Expected Tier 0 match for "${c.q}"`);
+          assert.equal(t0.rbacDenied, undefined);
+          assert.equal(t0.plan?.category, 'analytics');
+          assert.equal(t0.plan?.steps[0]?.name, 'get_analytics_report');
+          assert.equal(t0.plan?.steps[0]?.args.section, c.sec);
+          if (c.loc) {
+            assert.equal(t0.plan?.steps[0]?.args.locationQuery, c.loc);
+          }
+        }
+
+        // Staff blocked on ALL analytics sections including top_fast_moving & time_saved
+        for (const q of ['Top 5 trending items', 'Show slow stock alerts', 'Time saved report', 'Branch inventory valuation']) {
+          const staffRes = parseCounterIntentTier0(q, 'staff', 'en');
+          assert.equal(staffRes.matched, true);
+          assert.equal(staffRes.rbacDenied, true, `Staff must be blocked for "${q}"`);
+          assert.ok(/Owner PIN/i.test(staffRes.rbacMessage || ''));
+        }
+
+        // Delegate allowed names-only for top 5 / slow stock / all; refused WITHOUT Owner PIN for finance
+        for (const q of ['Top 5 fast moving', 'Dead stock alerts', 'Analytics report']) {
+          const delAllowed = parseCounterIntentTier0(q, 'delegate', 'en');
+          assert.equal(delAllowed.matched, true);
+          assert.equal(delAllowed.rbacDenied, undefined);
+          assert.equal(delAllowed.plan?.steps[0]?.name, 'get_analytics_report');
+        }
+        for (const q of ['4 week weekly trend', 'UPI vs Cash payment split', 'Branch inventory value', 'Time saved']) {
+          const delDenied = parseCounterIntentTier0(q, 'delegate', 'en');
+          assert.equal(delDenied.matched, true);
+          assert.equal(delDenied.rbacDenied, true, `Delegate must be denied "${q}"`);
+          assert.ok(!/PIN/i.test(delDenied.rbacMessage || ''), `Delegate refusal must not mention PIN: ${delDenied.rbacMessage}`);
+        }
+        return `verified=${ownerCases.length} sections + staff/delegate RBAC`;
+      }
+    );
+
+    await runCase(
+      'ANL-02',
+      'jurySandbox',
+      'Owner Analytics Execution (All Sections, Branch Valuation Filter & Time Saved ROI)',
+      'Executes get_analytics_report across all sections via runJuryFreeTextCommand and dispatchJuryTool with Time Saved sync',
+      'runJuryFreeTextCommand("Godown stock value kitna hai?") & runJuryFreeTextCommand("How much time saved?")',
+      'Returns analyticsKind="analytics", ₹ branch valuation filtered to Godown, and live Time Saved metrics',
+      async () => {
+        await resetJurySandbox();
+        const boot = await getJuryBootstrap();
+        const scope = buildScopeKey('jury', boot.shop.id);
+        clearTimeSavedEvents(scope);
+        recordTimeSavedEvent({
+          scopeKey: scope,
+          workflow: 'voice_stock',
+          durationMs: 1200,
+          label: 'Test stock check',
+          source: 'voice',
+        });
+
+        const godownRes = await runJuryFreeTextCommand('Godown stock value kitna hai?', 'en');
+        assert.equal(godownRes.analyticsKind, 'analytics');
+        assert.ok(godownRes.assistantReply.includes('Godown'), `Expected Godown in reply: ${godownRes.assistantReply}`);
+        assert.ok(godownRes.assistantReply.includes('₹'), `Expected ₹ in owner branch valuation reply`);
+        assert.equal(godownRes.analyticsSnapshot?.branchInventoryValues.length, 1);
+        assert.equal(godownRes.analyticsSnapshot?.branchInventoryValues[0].locationName, 'Godown');
+
+        const timeRes = await runJuryFreeTextCommand('How much time saved?', 'en');
+        assert.equal(timeRes.analyticsKind, 'analytics');
+        assert.ok(timeRes.assistantReply.includes('1 tasks') || (timeRes.timeSavedSnapshot?.tasksTimed ?? 0) >= 1);
+        assert.ok((timeRes.timeSavedSnapshot?.totalSavedSec ?? 0) > 0);
+
+        const splitRes = await runJuryFreeTextCommand('Payment split batao', 'hi');
+        assert.equal(splitRes.analyticsKind, 'analytics');
+        assert.ok(splitRes.assistantReply.includes('UPI') && splitRes.assistantReply.includes('₹'));
+
+        const allRes = await runJuryFreeTextCommand('Show full analytics report', 'en');
+        assert.equal(allRes.analyticsKind, 'analytics');
+        assert.ok(allRes.assistantReply.includes('Store Analytics:'));
+        clearTimeSavedEvents(scope);
+        return `godown="${godownRes.assistantReply.slice(0, 48)}", savedSec=${timeRes.timeSavedSnapshot?.totalSavedSec}`;
+      }
+    );
+
+    await runCase(
+      'ANL-03',
+      'jurySandbox',
+      'Delegate Names-Only & Staff Full-Block on Analytics Queries',
+      'Verifies Staff gets FORBIDDEN_RBAC on all analytics queries and Delegate gets zero ₹/numeric values on trending/slow stock & denial on finance',
+      'switchJuryRole("staff") + createJuryDelegationGrant + dispatchJuryTool("get_analytics_report")',
+      'Staff rejected; Delegate replies contain product names with zero ₹/%/numbers on allowed sections and non-PIN error on finance',
+      async () => {
+        await resetJurySandbox();
+        await switchJuryRole('staff', '0000');
+        await assert.rejects(
+          () => dispatchJuryTool('get_analytics_report', { section: 'top_fast_moving' }, 'en'),
+          (e: unknown) => e instanceof ClientGuardrailError && e.toolError.code === ERROR_CODES.FORBIDDEN_RBAC
+        );
+        assert.throws(
+          () => enforceRbac('staff', 'get_analytics_report', 'en'),
+          (e: unknown) => e instanceof ClientGuardrailError && /Owner PIN/i.test(e.toolError.voiceHintHinglish)
+        );
+        await switchJuryRole('owner', '1234');
+
+        const grant = await createJuryDelegationGrant({
+          delegateName: 'Ramesh Branch Lead',
+          durationHours: 6,
+        });
+        await redeemJuryDelegationInvite(grant.inviteCode, 'ramesh@munimji.demo');
+
+        const topCmd = await runJuryFreeTextCommand('Top 5 fast moving items', 'en');
+        assert.equal(topCmd.analyticsKind, 'analytics');
+        assert.equal(topCmd.analyticsSnapshot?.isDelegateRedacted, true);
+        assert.ok(!topCmd.assistantReply.includes('₹'), `Delegate reply leaked currency: ${topCmd.assistantReply}`);
+        assert.ok(!/%/.test(topCmd.assistantReply), `Delegate reply leaked %: ${topCmd.assistantReply}`);
+
+        await assert.rejects(
+          () => dispatchJuryTool('get_analytics_report', { section: 'branch_valuation' }, 'en'),
+          (e: unknown) =>
+            e instanceof ClientGuardrailError &&
+            e.toolError.code === ERROR_CODES.FORBIDDEN_RBAC &&
+            !/PIN/i.test(e.toolError.voiceHintHinglish)
+        );
+
+        await switchJuryBackToOwner();
+        await resetJurySandbox();
+        return `delegateTop="${topCmd.assistantReply.slice(0, 65)}"`;
       }
     );
 
@@ -2805,6 +2955,43 @@ async function main() {
           const ttsBytes = Buffer.from(await ttsRes.arrayBuffer());
           assert.ok(ttsBytes.length > 200);
           return `singleTools=[${single.toolsCalled.join(',')}], lowTools=[${low.toolsCalled.join(',')}], ttsBytes=${ttsBytes.length}`;
+        }
+      );
+
+      await runCase(
+        'ANL-04',
+        'geminiOrchestrator',
+        'POST /api/jury-command (Analytics Query Routing)',
+        'Verifies /api/jury-command routes Analytics queries cleanly through fast_plan/tool_calls to get_analytics_report',
+        '"Show payment split and branch inventory value" -> get_analytics_report',
+        'Completes with get_analytics_report and formatted ₹ analytics reply',
+        async () => {
+          await resetJurySandbox();
+          const r = await fetch(`${baseHttp}/api/jury-command`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              role: 'owner',
+              preferredLanguage: 'en',
+              locations: sampleLocations,
+              contents: [{ role: 'user', parts: [{ text: 'Show branch inventory valuation' }] }],
+            }),
+          });
+          assert.equal(r.status, 200);
+          const j = (await r.json()) as {
+            status: string;
+            plan?: { steps: Array<{ name: string; args: Record<string, unknown> }> };
+            functionCalls?: Array<{ name: string; args: Record<string, unknown> }>;
+          };
+          const toolsCalled =
+            j.status === 'fast_plan' && j.plan?.steps
+              ? j.plan.steps.map((s) => s.name)
+              : (j.functionCalls || []).map((c) => c.name);
+          assert.ok(
+            toolsCalled.includes('get_analytics_report'),
+            `Expected get_analytics_report, got status=${j.status}, tools=[${toolsCalled.join(',')}]`
+          );
+          return `status=${j.status}, tools=[${toolsCalled.join(',')}]`;
         }
       );
     }

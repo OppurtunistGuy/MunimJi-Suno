@@ -18,13 +18,17 @@ import {
   type HumanVoiceName,
 } from '../../shared/voiceSafetyAndWake.ts';
 import {
+  DELEGATE_DENIED_ANALYTICS_FINANCE_BY_LANG,
   parseCounterIntentTier0,
+  STAFF_DENIED_ANALYTICS_BY_LANG,
   type FastQueryPlan,
   type FastToolStep,
 } from '../../shared/fastQueryRouter.ts';
 import {
+  ANALYTICS_SECTIONS,
   LANGUAGE_META_BY_CODE,
   normalizeAppLang,
+  type AnalyticsSection,
   type AppLang,
   type LocationDTO,
   type UserRole,
@@ -128,6 +132,26 @@ const FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
       type: Type.OBJECT,
       properties: {
         payableHorizonHours: { type: Type.NUMBER, description: 'Horizon in hours, default 48.' },
+      },
+    },
+  },
+  {
+    name: 'get_analytics_report',
+    description:
+      'Query Analytics charts and business ROI metrics: 4-week revenue trend (weekly_trend), UPI/Cash/Udhaar payment split (payment_split), Top 5 fast-moving items (top_fast_moving), slow/dead & low-stock alerts (slow_dead_stock), branch-wise ₹ inventory value (branch_valuation), Time Saved ROI (time_saved), or overall summary (all). Owners see full ₹ & numbers; Delegates get Top 5 / slow-stock names only; Staff is blocked.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        section: {
+          type: Type.STRING,
+          description:
+            "One of 'all', 'weekly_trend', 'payment_split', 'top_fast_moving', 'slow_dead_stock', 'branch_valuation', 'time_saved'.",
+        },
+        locationQuery: {
+          type: Type.STRING,
+          description:
+            "Optional branch filter for branch_valuation such as 'Main Store', 'Godown', or 'Branch 2'.",
+        },
       },
     },
   },
@@ -343,19 +367,20 @@ function buildStrictSystemInstruction(
   const foreignRefusal = FOREIGN_LANG_REFUSAL_BY_LANG[lang];
   const roleRule =
     role === 'delegate'
-      ? `\n# CURRENT USER ROLE: TEMPORARY DELEGATE (SCOPED & APPROVAL-GATED)\n- The active user is a TEMPORARY DELEGATE authorized by the owner for a finite time period.\n- Permanently Hidden (NEVER delegatable): NEVER reveal Udhaar/Hisab balances, receivables, payables, cashflow briefings, or numeric sales/₹ figures. Politely refuse \`get_cashflow_briefing\`, \`get_sales_summary\`, \`log_udhaar_transaction\`, \`schedule_reminder\`, and \`transfer_stock\` in ${scriptDesc} (never say an Owner PIN unlocks it).\n- Role-Based Reports: For Top 5 / trending / fast-moving / slow-stock reports, share PRODUCT NAMES & qualitative statuses ONLY — NEVER reveal numbers, unit counts, percentages, or ₹ figures.\n- Approval Queue: Stock updates (\`update_stock\`) and sale entries (\`propose_sale_entry\`) require read-back confirmation and go into the Owner Approval Queue as "Pending Owner Approval" without directly mutating official totals.\n`
+      ? `\n# CURRENT USER ROLE: TEMPORARY DELEGATE (SCOPED & APPROVAL-GATED)\n- The active user is a TEMPORARY DELEGATE authorized by the owner for a finite time period.\n- Permanently Hidden (NEVER delegatable): NEVER reveal Udhaar/Hisab balances, receivables, payables, cashflow briefings, numeric sales/₹ figures, 4-week revenue trends, payment mode splits, ₹ inventory valuations, or Time Saved ROI. Politely refuse \`get_cashflow_briefing\`, \`get_sales_summary\`, \`log_udhaar_transaction\`, \`schedule_reminder\`, \`transfer_stock\`, and financial analytics (\`weekly_trend\`, \`payment_split\`, \`branch_valuation\`, \`time_saved\`) in ${scriptDesc} (never say an Owner PIN unlocks it).\n- Role-Based Reports: For Top 5 / trending / fast-moving / slow-stock reports via \`get_analytics_report\` (section \`top_fast_moving\`, \`slow_dead_stock\`, or \`all\`), share PRODUCT NAMES & qualitative statuses ONLY — NEVER reveal numbers, unit counts, percentages, or ₹ figures.\n- Approval Queue: Stock updates (\`update_stock\`) and sale entries (\`propose_sale_entry\`) require read-back confirmation and go into the Owner Approval Queue as "Pending Owner Approval" without directly mutating official totals.\n`
       : role === 'staff'
-      ? `\n# CURRENT USER ROLE: STAFF (RESTRICTED)\n- The active user is SHOP STAFF, NOT the Owner.\n- Staff MAY check SKUs, check stock levels, update stock (add/deduct), and undo their own recent stock write.\n- Staff MUST NOT access sales totals/revenue (\`get_sales_summary\`), cashflow/udhaar ledgers (\`get_cashflow_briefing\`, \`log_udhaar_transaction\`, \`schedule_reminder\`), or inter-branch transfers (\`transfer_stock\`). Politely refuse in ${scriptDesc} saying Owner PIN (1234) is required.\n`
+      ? `\n# CURRENT USER ROLE: STAFF (RESTRICTED)\n- The active user is SHOP STAFF, NOT the Owner.\n- Staff MAY check SKUs, check stock levels, update stock (add/deduct), and undo their own recent stock write.\n- Staff MUST NOT access sales totals/revenue (\`get_sales_summary\`), Analytics charts or reports (\`get_analytics_report\`), cashflow/udhaar ledgers (\`get_cashflow_briefing\`, \`log_udhaar_transaction\`, \`schedule_reminder\`), or inter-branch transfers (\`transfer_stock\`). Politely refuse in ${scriptDesc} saying Owner PIN (1234) is required.\n`
       : '';
 
   return `# ROLE & HARD BOUNDARY
 You are Munim Ji (by Team Sakhi Speaks, a product by Thinkable & Co), a dedicated shop-operations voice assistant ONLY for this retail business.${roleRule}
 Your ONLY allowed topics are:
 1. Weekly and monthly sales summaries (Cash, UPI, customer credit, top movers).
-2. Inventory checks and on-the-go stock updates (add, remove, undo).
-3. Multi-location stock checks and branch transfers (Main Store, Godown, Branch 2).
-4. Cash flow routines, customer credit (udhaar) ledgers, payables, and payment reminders.
-5. Basic help on how to use this app.
+2. Store Analytics & ROI metrics (4-week revenue trend, UPI vs Cash vs Udhaar payment mode split, Top 5 fast-moving items, slow/dead & critical stock alerts, branch-wise ₹ inventory valuation, and Time Saved speedups).
+3. Inventory checks and on-the-go stock updates (add, remove, undo).
+4. Multi-location stock checks and branch transfers (Main Store, Godown, Branch 2).
+5. Cash flow routines, customer credit (udhaar) ledgers, payables, and payment reminders.
+6. Basic help on how to use this app.
 
 # ACTIVE SHOP LANGUAGE & ZERO-HINGLISH RULE
 - The shop owner's active language preference is: **${meta.englishName} (${meta.nativeName})** — output script: **${scriptDesc}**.
@@ -376,7 +401,7 @@ Your ONLY allowed topics are:
 - If multiple items or parties sound similarly close or audio was unclear, resolve via \`resolve_sku\` first or ask a short clarifying question rather than guessing.
 
 # STRICT OUT-OF-SCOPE REFUSAL
-- Refuse ANY question outside the 5 shop operations above (cricket, news, weather, jokes, recipes, coding, general knowledge, or personal advice).
+- Refuse ANY question outside the 6 shop operations above (cricket, news, weather, jokes, recipes, coding, general knowledge, or personal advice).
 - Never answer "just this once" or partially answer an off-topic request.
 - If a user mixes a valid shop command with an off-topic request, execute ONLY the shop command and decline the off-topic part.
 - Standard refusal in active language: "${outOfScopeSample}"
@@ -394,9 +419,17 @@ Your ONLY allowed topics are:
   * Highlight key item names or totals in **bold** and keep every currency amount in ₹ with standard digits (e.g. **₹18,500**).
   * Never squash multiple points into one long run-on wall of text.
 
-# STOCK QUERY ROUTING
+# STOCK & ANALYTICS QUERY ROUTING
 - For a specific product stock question (e.g. "Fortune Oil kitna hai?", "Atta stock check karo"), call \`resolve_sku\` and \`check_stock_all_locations\` with the returned \`skuId\` (never assume UUIDs—SKU IDs can be slugs like \`gupta_sku_fortune\`).
 - For broad store stock, branch stock ("Godown mein kya kya hai?"), or low-stock / out-of-stock / reorder questions ("Sabhi items ka stock batao", "Low stock items kaun se hain?"), call \`get_inventory_overview\` (use \`onlyLowStock: true\` for low/critical alerts and \`locationQuery\` for a branch filter). Never answer a stock question with sales numbers (\`get_sales_summary\`) or guess.
+- For Analytics questions, ALWAYS call \`get_analytics_report\` with the matching \`section\`:
+  * 4-week sales trend / week-over-week chart -> \`section: "weekly_trend"\`
+  * UPI vs Cash vs Udhaar payment split -> \`section: "payment_split"\`
+  * Top 5 fast-moving / trending / best-selling items -> \`section: "top_fast_moving"\`
+  * Slow-moving / dead stock / zero-sales / low-stock alerts -> \`section: "slow_dead_stock"\`
+  * Branch-wise inventory ₹ valuation (optionally pass \`locationQuery\`) -> \`section: "branch_valuation"\`
+  * Time Saved ROI / hours saved / speedup vs manual -> \`section: "time_saved"\`
+  * Broad analytics or full business report -> \`section: "all"\`
 
 # DATA INTEGRITY
 - Never guess numbers. Always use the app's data/tools.
@@ -622,20 +655,22 @@ async function classifyIntentWithFlashLite(
   latestUserText: string,
   role: UserRole,
   activeLang: AppLang
-): Promise<FastQueryPlan | null> {
+): Promise<{ plan?: FastQueryPlan; rbacDeniedMessage?: string } | null> {
   if (!latestUserText || latestUserText.length > 260) return null;
   const ai = getGeminiClient();
   const prompt = `Classify this Indian kirana shop query (${LANGUAGE_META_BY_CODE[activeLang].englishName}, role=${role}).
 Query: "${latestUserText}"
 Return JSON with:
-- intent: "get_sales_summary" | "check_stock" | "get_inventory_overview" | "get_cashflow_briefing" | "combined_sales_stock" | "mutation_or_complex"
+- intent: "get_sales_summary" | "check_stock" | "get_inventory_overview" | "get_cashflow_briefing" | "get_analytics_report" | "combined_sales_stock" | "mutation_or_complex"
 - confidence: number 0..1
+- analyticsSection: for get_analytics_report ONLY, one of "all" | "weekly_trend" | "payment_split" | "top_fast_moving" | "slow_dead_stock" | "branch_valuation" | "time_saved"
 - rangeUnit: "day" | "week" | "month"
 - rangeCount: integer 1..12 (e.g. "last 3 weeks" -> week, 3)
 - period: "today" | "this_week" | "this_month" | "custom"
 - skuQueries: array of short product names if checking specific item stock
 - locationQuery: branch name if specified ("Main Store", "Godown", "Branch 2") or ""
 - onlyLowStock: boolean
+Use "get_analytics_report" for 4-week sales trends, UPI vs Cash vs Udhaar payment split, Top 5 trending/fast movers, slow/dead stock reports, branch ₹ inventory valuations, Time Saved ROI, or full analytics summaries.
 Use "mutation_or_complex" for adding/deducting/transferring stock, logging udhaar payments, reminders, undo, or ambiguous requests.`;
 
   try {
@@ -651,6 +686,7 @@ Use "mutation_or_complex" for adding/deducting/transferring stock, logging udhaa
           properties: {
             intent: { type: Type.STRING },
             confidence: { type: Type.NUMBER },
+            analyticsSection: { type: Type.STRING },
             rangeUnit: { type: Type.STRING },
             rangeCount: { type: Type.NUMBER },
             period: { type: Type.STRING },
@@ -667,6 +703,7 @@ Use "mutation_or_complex" for adding/deducting/transferring stock, logging udhaa
     const parsed = JSON.parse(raw) as {
       intent?: string;
       confidence?: number;
+      analyticsSection?: string;
       rangeUnit?: string;
       rangeCount?: number;
       period?: string;
@@ -677,6 +714,41 @@ Use "mutation_or_complex" for adding/deducting/transferring stock, logging udhaa
     const conf = Number(parsed.confidence ?? 0);
     if (!parsed.intent || parsed.intent === 'mutation_or_complex' || conf < 0.72) {
       return null;
+    }
+
+    if (parsed.intent === 'get_analytics_report') {
+      const rawSection = String(parsed.analyticsSection || 'all');
+      const section: AnalyticsSection = (ANALYTICS_SECTIONS as readonly string[]).includes(rawSection)
+        ? (rawSection as AnalyticsSection)
+        : 'all';
+
+      if (role === 'staff') {
+        return { rbacDeniedMessage: STAFF_DENIED_ANALYTICS_BY_LANG[activeLang] };
+      }
+      if (
+        role === 'delegate' &&
+        section !== 'top_fast_moving' &&
+        section !== 'slow_dead_stock' &&
+        section !== 'all'
+      ) {
+        return { rbacDeniedMessage: DELEGATE_DENIED_ANALYTICS_FINANCE_BY_LANG[activeLang] };
+      }
+
+      return {
+        plan: {
+          tierUsed: 'tier1_flash_lite',
+          category: 'analytics',
+          steps: [
+            {
+              name: 'get_analytics_report',
+              args: {
+                section,
+                locationQuery: parsed.locationQuery ? String(parsed.locationQuery) : null,
+              },
+            },
+          ],
+        },
+      };
     }
 
     const steps: FastToolStep[] = [];
@@ -748,11 +820,13 @@ Use "mutation_or_complex" for adding/deducting/transferring stock, logging udhaa
         : 'stock';
 
     return {
-      tierUsed: 'tier1_flash_lite',
-      category,
-      steps,
-      rangeUnit: safeUnit === 'day' ? 'daily' : safeUnit === 'month' ? 'monthly' : 'weekly',
-      rangeCount: safeCount,
+      plan: {
+        tierUsed: 'tier1_flash_lite',
+        category,
+        steps,
+        rangeUnit: safeUnit === 'day' ? 'daily' : safeUnit === 'month' ? 'monthly' : 'weekly',
+        rangeCount: safeCount,
+      },
     };
   } catch {
     return null;
@@ -828,12 +902,19 @@ export async function runTextCommandTurn({
     }
 
     // Step 1 Tier 1: Lightweight intent + date-range parser (gemini-3.5-flash-lite MINIMAL)
-    const tier1Plan = await classifyIntentWithFlashLite(latestUserText, role, activeLang);
-    if (tier1Plan) {
+    const tier1Result = await classifyIntentWithFlashLite(latestUserText, role, activeLang);
+    if (tier1Result?.rbacDeniedMessage) {
+      return {
+        status: 'done' as const,
+        tierUsed: 'tier1_flash_lite' as const,
+        reply: tier1Result.rbacDeniedMessage,
+      };
+    }
+    if (tier1Result?.plan) {
       return {
         status: 'fast_plan' as const,
         tierUsed: 'tier1_flash_lite' as const,
-        plan: tier1Plan,
+        plan: tier1Result.plan,
       };
     }
   }

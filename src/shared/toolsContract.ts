@@ -220,6 +220,25 @@ export const ProposeSaleEntryInputSchema = z.object({
   forceDuplicate: z.boolean().default(false),
 });
 
+export const ANALYTICS_SECTIONS = [
+  'all',
+  'weekly_trend',
+  'payment_split',
+  'top_fast_moving',
+  'slow_dead_stock',
+  'branch_valuation',
+  'time_saved',
+] as const;
+export type AnalyticsSection = (typeof ANALYTICS_SECTIONS)[number];
+
+export const AnalyticsSectionSchema = z.enum(ANALYTICS_SECTIONS).default('all');
+
+export const GetAnalyticsReportInputSchema = z.object({
+  requestId: z.string().uuid().optional(),
+  section: AnalyticsSectionSchema,
+  locationQuery: z.string().trim().max(120).optional().nullable(),
+});
+
 export interface ToolSpec {
   name: string;
   executionMode: ExecutionMode;
@@ -237,6 +256,14 @@ export const TOOL_REGISTRY = {
     allowedRoles: ['owner'],
     requiresConfirmation: false,
     inputSchema: GetSalesSummaryInputSchema,
+  },
+  get_analytics_report: {
+    name: 'get_analytics_report',
+    executionMode: 'NON_BLOCKING',
+    schedulingPolicy: 'WHEN_IDLE',
+    allowedRoles: ['owner', 'delegate'],
+    requiresConfirmation: false,
+    inputSchema: GetAnalyticsReportInputSchema,
   },
   resolve_sku: {
     name: 'resolve_sku',
@@ -557,6 +584,27 @@ export interface AnalyticsReportDTO {
     critical: number;
     totalCells: number;
   };
+}
+
+export interface TimeSavedSnapshotDTO {
+  tasksTimed: number;
+  todaySavedSec: number;
+  totalSavedSec: number;
+  avgSpeedupX: number;
+  byWorkflow?: Array<{
+    workflow: string;
+    count: number;
+    totalSavedSec: number;
+    speedupX: number;
+  }>;
+}
+
+export interface AnalyticsReportToolResultDTO {
+  section: AnalyticsSection;
+  locationFilter: string | null;
+  isDelegateRedacted: boolean;
+  report: AnalyticsReportDTO;
+  timeSaved: TimeSavedSnapshotDTO | null;
 }
 
 export interface AdminShopDTO {

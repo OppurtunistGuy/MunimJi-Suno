@@ -18,6 +18,7 @@ import {
 } from '../shared/voiceSafetyAndWake';
 import {
   ADMIN_PLAN_CONFIG,
+  ANALYTICS_SECTIONS,
   CONFIRMATION_TTL_SECONDS,
   ERROR_CODES,
   TOOL_REGISTRY,
@@ -30,6 +31,9 @@ import {
   type AdminPlanTier,
   type AdminShopDTO,
   type AdminShopStatus,
+  type AnalyticsReportDTO,
+  type AnalyticsReportToolResultDTO,
+  type AnalyticsSection,
   type AppLang,
   type CashflowBriefingDTO,
   type DelegationActionKind,
@@ -47,6 +51,7 @@ import {
   type ShopInviteDTO,
   type StockSkuDTO,
   type StoreOptionDTO,
+  type TimeSavedSnapshotDTO,
   type ToolName,
   type UserRole,
   type VoiceLogRowDTO,
@@ -65,7 +70,13 @@ import {
   generatePeriodSeeds,
   type RollupPeriodType,
 } from '../shared/periodSummary';
-import { formatFastQueryResponse, parseCounterIntentTier0 } from '../shared/fastQueryRouter';
+import {
+  DELEGATE_DENIED_ANALYTICS_FINANCE_BY_LANG,
+  DELEGATE_DENIED_FINANCE_BY_LANG,
+  formatFastQueryResponse,
+  parseCounterIntentTier0,
+  STAFF_DENIED_ANALYTICS_BY_LANG,
+} from '../shared/fastQueryRouter';
 import {
   ClientGuardrailError,
   computeShopAnalyticsReport,
@@ -73,6 +84,7 @@ import {
   type ExcelImportResult,
 } from './firestoreStore';
 import { LEDGER_COPY } from './ledgerCopy';
+import { buildScopeKey, getTimeSavedSummary } from './timeSavedTracker';
 
 const STORAGE_KEY = 'munimji_jury_sandbox_v1';
 
@@ -1109,7 +1121,8 @@ function getActiveStore(state: JurySandboxState): JuryStoreState {
 }
 
 function enforceJuryRbac(role: UserRole, toolName: string, lang: AppLang): void {
-  const lc = LEDGER_COPY[normalizeAppLang(lang)];
+  const activeLang = normalizeAppLang(lang);
+  const lc = LEDGER_COPY[activeLang];
   const spec = TOOL_REGISTRY[toolName as ToolName];
   if (!spec) {
     throw new ClientGuardrailError({
@@ -1119,10 +1132,16 @@ function enforceJuryRbac(role: UserRole, toolName: string, lang: AppLang): void 
     });
   }
   if (!(spec.allowedRoles as readonly string[]).includes(role)) {
+    const voiceHint =
+      role === 'staff' && toolName === 'get_analytics_report'
+        ? STAFF_DENIED_ANALYTICS_BY_LANG[activeLang]
+        : role === 'delegate'
+        ? DELEGATE_DENIED_FINANCE_BY_LANG[activeLang]
+        : lc.ownerPinRequired;
     throw new ClientGuardrailError({
       code: ERROR_CODES.FORBIDDEN_RBAC,
       message: `Role '${role}' is not authorized to invoke '${toolName}'.`,
-      voiceHintHinglish: lc.ownerPinRequired,
+      voiceHintHinglish: voiceHint,
     });
   }
 }
@@ -1970,6 +1989,94 @@ export async function dispatchJuryTool(
     incrementAdminCounters(state, store.shopId, 1, 0);
     saveState(state);
     return computeCashflowFromStore(store) as unknown as Record<string, unknown>;
+  }
+
+  if (toolName === 'get_analytics_report') {
+    const activeLang = normalizeAppLang(lang);
+    const rawSection = String(rawArgs.section || 'all');
+    const section: AnalyticsSection = (ANALYTICS_SECTIONS as readonly string[]).includes(rawSection)
+      ? (rawSection as AnalyticsSection)
+      : 'all';
+
+    if (state.activeRole === 'delegate') {
+      if (!isDelegationEnabled()) {
+        throw new ClientGuardrailError({
+          code: ERROR_CODES.FORBIDDEN_RBAC,
+          message: 'Delegation is disabled in this environment.',
+          voiceHintHinglish: lc.unsupportedAction,
+        });
+      }
+      if (
+        section !== 'top_fast_moving' &&
+        section !== 'slow_dead_stock' &&
+        section !== 'all'
+      ) {
+        throw new ClientGuardrailError({
+          code: ERROR_CODES.FORBIDDEN_RBAC,
+          message: 'Financial analytics are restricted to the Store Owner.',
+          voiceHintHinglish: DELEGATE_DENIED_ANALYTICS_FINANCE_BY_LANG[activeLang],
+        });
+      }
+      const rawReport = computeShopAnalyticsReport(
+        store.locations,
+        store.skus,
+        store.balances,
+        store.sales
+      );
+      incrementAdminCounters(state, store.shopId, 1, 0);
+      saveState(state);
+      const out: AnalyticsReportToolResultDTO = {
+        section,
+        locationFilter: null,
+        isDelegateRedacted: true,
+        report: redactAnalyticsForDelegate(rawReport),
+        timeSaved: null,
+      };
+      return out as unknown as Record<string, unknown>;
+    }
+
+    const rawReport = computeShopAnalyticsReport(
+      store.locations,
+      store.skus,
+      store.balances,
+      store.sales
+    );
+    const locationQuery =
+      typeof rawArgs.locationQuery === 'string' ? rawArgs.locationQuery.trim() : '';
+    const matchedLoc = locationQuery ? resolveBranchPure(store.locations, locationQuery) : null;
+    const report: AnalyticsReportDTO = matchedLoc
+      ? {
+          ...rawReport,
+          branchInventoryValues: rawReport.branchInventoryValues.filter(
+            (b) => b.locationId === matchedLoc.id
+          ),
+        }
+      : rawReport;
+
+    const ts = getTimeSavedSummary(buildScopeKey('jury', store.shopId));
+    const timeSaved: TimeSavedSnapshotDTO = {
+      tasksTimed: ts.tasksTimed,
+      todaySavedSec: ts.todaySavedSec,
+      totalSavedSec: ts.totalSavedSec,
+      avgSpeedupX: ts.avgSpeedupX,
+      byWorkflow: ts.byWorkflow.map((w) => ({
+        workflow: w.workflow,
+        count: w.count,
+        totalSavedSec: w.totalSavedSec,
+        speedupX: w.speedupX,
+      })),
+    };
+
+    incrementAdminCounters(state, store.shopId, 1, 0);
+    saveState(state);
+    const out: AnalyticsReportToolResultDTO = {
+      section,
+      locationFilter: matchedLoc ? matchedLoc.name : null,
+      isDelegateRedacted: false,
+      report,
+      timeSaved,
+    };
+    return out as unknown as Record<string, unknown>;
   }
 
   if (toolName === 'resolve_sku') {
@@ -3049,7 +3156,7 @@ export async function runJurySamplePreset(
 ): Promise<{
   userPrompt: string;
   assistantReply: string;
-  analyticsKind: 'sales' | 'cashflow' | 'stock' | null;
+  analyticsKind: 'sales' | 'cashflow' | 'stock' | 'analytics' | null;
   stagedConfirmation: PendingConfirmationDTO | null;
   whatsappPreviewText?: string;
 }> {
@@ -3217,7 +3324,9 @@ export async function runJuryFreeTextCommand(
   lang: AppLang
 ): Promise<{
   assistantReply: string;
-  analyticsKind: 'sales' | 'cashflow' | 'stock' | null;
+  analyticsKind: 'sales' | 'cashflow' | 'stock' | 'analytics' | null;
+  analyticsSnapshot?: AnalyticsReportDTO;
+  timeSavedSnapshot?: TimeSavedSnapshotDTO | null;
   stagedConfirmation: PendingConfirmationDTO | null;
   blockedByAbuse?: boolean;
   periodBuckets?: SalesPeriodBucketDTO[];
@@ -3297,6 +3406,8 @@ export async function runJuryFreeTextCommand(
       return {
         assistantReply: formatted.reply || lc.genericToolError,
         analyticsKind: formatted.analyticsKind,
+        analyticsSnapshot: formatted.analyticsSnapshot,
+        timeSavedSnapshot: formatted.timeSavedSnapshot,
         stagedConfirmation: null,
         periodBuckets: formatted.periodBuckets,
         collapsedSummaryText: formatted.collapsedSummaryText,
@@ -3444,7 +3555,10 @@ export async function runJuryFreeTextCommand(
   ) {
     if (state.activeRole !== 'owner') {
       return {
-        assistantReply: lc.ownerPinRequired,
+        assistantReply:
+          state.activeRole === 'delegate'
+            ? DELEGATE_DENIED_FINANCE_BY_LANG[normalizeAppLang(lang)]
+            : lc.ownerPinRequired,
         analyticsKind: null,
         stagedConfirmation: null,
       };

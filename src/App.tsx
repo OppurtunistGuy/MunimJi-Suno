@@ -162,6 +162,7 @@ import {
   type AdminPlanTier,
   type AdminShopDTO,
   type AdminShopStatus,
+  type AnalyticsReportDTO,
   type DelegationGrantDTO,
   type DelegationProposalDTO,
   type IvrGuardrailStatus,
@@ -170,6 +171,7 @@ import {
   type SalesPeriodBucketDTO,
   type ShopBootstrapDTO,
   type ShopInviteDTO,
+  type TimeSavedSnapshotDTO,
   type ToolName,
   type UserRole,
 } from './shared/toolsContract';
@@ -241,9 +243,10 @@ function inferAnalyticsKindFromTool(
   toolName: string,
   current: InlineAnalyticsKind | null
 ): InlineAnalyticsKind | null {
-  if (toolName === 'get_sales_summary') return 'sales';
+  if (toolName === 'get_analytics_report') return 'analytics';
+  if (toolName === 'get_sales_summary') return current === 'analytics' ? 'analytics' : 'sales';
   if (toolName === 'get_cashflow_briefing') {
-    return current === 'sales' ? 'sales' : 'cashflow';
+    return current === 'analytics' || current === 'sales' ? current : 'cashflow';
   }
   if (toolName === 'check_stock_all_locations' || toolName === 'get_inventory_overview') {
     return current || 'stock';
@@ -406,6 +409,19 @@ export default function App() {
     (source: ClientExecContext['source'] = 'ui'): ClientExecContext => {
       const curr = bootstrapRef.current;
       const sess = curr?.delegationSession;
+      const ts = timeSavedSummaryRef.current;
+      const timeSavedSnapshot: TimeSavedSnapshotDTO = {
+        tasksTimed: ts.tasksTimed,
+        todaySavedSec: ts.todaySavedSec,
+        totalSavedSec: ts.totalSavedSec,
+        avgSpeedupX: ts.avgSpeedupX,
+        byWorkflow: ts.byWorkflow.map((w) => ({
+          workflow: w.workflow,
+          count: w.count,
+          totalSavedSec: w.totalSavedSec,
+          speedupX: w.speedupX,
+        })),
+      };
       return {
         shopId: curr?.shop.id || 'shop_gupta',
         uid: user!.uid,
@@ -416,6 +432,7 @@ export default function App() {
         delegateEmail: sess?.delegateEmail || user?.email || undefined,
         lang: langRef.current,
         source,
+        timeSavedSummary: timeSavedSnapshot,
       };
     },
     [user]
@@ -430,8 +447,12 @@ export default function App() {
   const activeUserBubbleIdRef = useRef<string | null>(null);
   const activeBotBubbleIdRef = useRef<string | null>(null);
   const liveAnalyticsKindRef = useRef<InlineAnalyticsKind | null>(null);
+  const liveAnalyticsSnapshotRef = useRef<AnalyticsReportDTO | null>(null);
+  const liveTimeSavedSnapshotRef = useRef<TimeSavedSnapshotDTO | null>(null);
   const liveAudioReceivedInTurnRef = useRef(false);
   const liveTurnOutTextRef = useRef('');
+  const timeSavedSummaryRef = useRef<TimeSavedSummary>(timeSavedSummary);
+  timeSavedSummaryRef.current = timeSavedSummary;
   const ttsSeqRef = useRef(0);
   const ttsAbortRef = useRef<AbortController | null>(null);
   const commandSeqRef = useRef(0);
@@ -1760,14 +1781,31 @@ export default function App() {
               liveTurnOutTextRef.current = '';
 
               const pendingKind = liveAnalyticsKindRef.current;
+              const pendingSnapshot = liveAnalyticsSnapshotRef.current;
+              const pendingTimeSaved = liveTimeSavedSnapshotRef.current;
               const targetBotId = activeBotBubbleIdRef.current;
               const currBootstrap = bootstrapRef.current;
               if (turnOutText.length > 0 || targetBotId !== null) {
-                if (pendingKind && currBootstrap?.analyticsReport) {
+                const cardAnalytics = pendingSnapshot || currBootstrap?.analyticsReport;
+                if (pendingKind && cardAnalytics) {
+                  const tsCurr = timeSavedSummaryRef.current;
+                  const fallbackTs: TimeSavedSnapshotDTO = {
+                    tasksTimed: tsCurr.tasksTimed,
+                    todaySavedSec: tsCurr.todaySavedSec,
+                    totalSavedSec: tsCurr.totalSavedSec,
+                    avgSpeedupX: tsCurr.avgSpeedupX,
+                    byWorkflow: tsCurr.byWorkflow.map((w) => ({
+                      workflow: w.workflow,
+                      count: w.count,
+                      totalSavedSec: w.totalSavedSec,
+                      speedupX: w.speedupX,
+                    })),
+                  };
                   const cardPayload: InlineAnalyticsPayload = {
                     kind: pendingKind,
-                    analytics: currBootstrap.analyticsReport,
-                    cashflow: currBootstrap.cashflowBriefing,
+                    analytics: cardAnalytics,
+                    cashflow: currBootstrap?.cashflowBriefing,
+                    timeSaved: pendingTimeSaved ?? fallbackTs,
                   };
                   setTranscripts((prev) => {
                     let idx = targetBotId ? prev.findIndex((t) => t.id === targetBotId) : -1;
@@ -1784,6 +1822,8 @@ export default function App() {
                   });
                 }
                 liveAnalyticsKindRef.current = null;
+                liveAnalyticsSnapshotRef.current = null;
+                liveTimeSavedSnapshotRef.current = null;
                 activeUserBubbleIdRef.current = null;
                 activeBotBubbleIdRef.current = null;
               }
@@ -1868,6 +1908,18 @@ export default function App() {
                     );
               if (queuedEvents.length > 0) {
                 void applyServerEvents(queuedEvents);
+              }
+              if (toolNameStr === 'get_analytics_report' && response && typeof response === 'object') {
+                const resObj = (response as { result?: Record<string, unknown> }).result;
+                if (resObj && typeof resObj === 'object') {
+                  if (resObj.report && typeof resObj.report === 'object') {
+                    liveAnalyticsSnapshotRef.current = resObj.report as AnalyticsReportDTO;
+                  }
+                  if ('timeSaved' in resObj) {
+                    liveTimeSavedSnapshotRef.current =
+                      (resObj.timeSaved as TimeSavedSnapshotDTO | null) ?? null;
+                  }
+                }
               }
               if (ws.readyState === WebSocket.OPEN && runId === liveRunIdRef.current) {
                 ws.send(
@@ -2221,12 +2273,14 @@ export default function App() {
           );
           const cardSource =
             juryModeRef.current && !user ? getJuryBootstrap(langRef.current) : bootstrapRef.current;
+          const tier0Analytics = formatted.analyticsSnapshot || cardSource?.analyticsReport;
           const analyticsCard: InlineAnalyticsPayload | undefined =
-            formatted.analyticsKind && cardSource?.analyticsReport
+            formatted.analyticsKind && tier0Analytics
               ? {
                   kind: formatted.analyticsKind,
-                  analytics: cardSource.analyticsReport,
-                  cashflow: cardSource.cashflowBriefing,
+                  analytics: tier0Analytics,
+                  cashflow: cardSource?.cashflowBriefing,
+                  timeSaved: formatted.timeSavedSnapshot ?? null,
                   periodBuckets: formatted.periodBuckets,
                   collapsedSummaryText: formatted.collapsedSummaryText,
                 }
@@ -2252,8 +2306,9 @@ export default function App() {
         const analyticsCard: InlineAnalyticsPayload | undefined = res.analyticsKind
           ? {
               kind: res.analyticsKind,
-              analytics: updated.analyticsReport,
+              analytics: res.analyticsSnapshot || updated.analyticsReport,
               cashflow: updated.cashflowBriefing,
+              timeSaved: res.timeSavedSnapshot ?? null,
               periodBuckets: res.periodBuckets,
               collapsedSummaryText: res.collapsedSummaryText,
             }
@@ -2301,6 +2356,8 @@ export default function App() {
       let finalReply = '';
       let lastStagedReadback = '';
       let inlineKind: InlineAnalyticsKind | null = null;
+      let inlineAnalyticsSnapshot: AnalyticsReportDTO | undefined;
+      let inlineTimeSavedSnapshot: TimeSavedSnapshotDTO | null | undefined;
       let inlinePeriodBuckets: SalesPeriodBucketDTO[] | undefined;
       let inlineCollapsedSummary: string | undefined;
 
@@ -2370,6 +2427,11 @@ export default function App() {
             fastPlan.rangeUnit || 'weekly'
           );
           inlineKind = formatted.analyticsKind || inlineKind;
+          inlineAnalyticsSnapshot = formatted.analyticsSnapshot || inlineAnalyticsSnapshot;
+          inlineTimeSavedSnapshot =
+            formatted.timeSavedSnapshot !== undefined
+              ? formatted.timeSavedSnapshot
+              : inlineTimeSavedSnapshot;
           inlinePeriodBuckets = formatted.periodBuckets;
           inlineCollapsedSummary = formatted.collapsedSummaryText;
           finalReply = formatted.reply;
@@ -2415,6 +2477,14 @@ export default function App() {
                   ? resultObj.collapsedSummaryText
                   : undefined;
             }
+            if (call.name === 'get_analytics_report' && resultObj) {
+              if (resultObj.report && typeof resultObj.report === 'object') {
+                inlineAnalyticsSnapshot = resultObj.report as AnalyticsReportDTO;
+              }
+              if ('timeSaved' in resultObj) {
+                inlineTimeSavedSnapshot = (resultObj.timeSaved as TimeSavedSnapshotDTO | null) ?? null;
+              }
+            }
             return {
               functionResponse: {
                 id: call.id,
@@ -2447,12 +2517,14 @@ export default function App() {
       if (finalReply) {
         const currAfter =
           juryModeRef.current && !user ? getJuryBootstrap(langRef.current) : bootstrapRef.current;
+        const cardAnalytics = inlineAnalyticsSnapshot || currAfter?.analyticsReport;
         const analyticsCard: InlineAnalyticsPayload | undefined =
-          inlineKind && currAfter?.analyticsReport
+          inlineKind && cardAnalytics
             ? {
                 kind: inlineKind,
-                analytics: currAfter.analyticsReport,
-                cashflow: currAfter.cashflowBriefing,
+                analytics: cardAnalytics,
+                cashflow: currAfter?.cashflowBriefing,
+                timeSaved: inlineTimeSavedSnapshot ?? null,
                 periodBuckets: inlinePeriodBuckets,
                 collapsedSummaryText: inlineCollapsedSummary,
               }
@@ -2486,8 +2558,9 @@ export default function App() {
           const analyticsCard: InlineAnalyticsPayload | undefined = fallback.analyticsKind
             ? {
                 kind: fallback.analyticsKind,
-                analytics: updated.analyticsReport,
+                analytics: fallback.analyticsSnapshot || updated.analyticsReport,
                 cashflow: updated.cashflowBriefing,
+                timeSaved: fallback.timeSavedSnapshot ?? null,
                 periodBuckets: fallback.periodBuckets,
                 collapsedSummaryText: fallback.collapsedSummaryText,
               }

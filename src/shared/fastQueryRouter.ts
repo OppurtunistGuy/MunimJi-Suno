@@ -4,10 +4,14 @@ import {
 } from './periodSummary.ts';
 import {
   normalizeAppLang,
+  type AnalyticsReportDTO,
+  type AnalyticsReportToolResultDTO,
+  type AnalyticsSection,
   type AppLang,
   type CashflowBriefingDTO,
   type SalesPeriodBucketDTO,
   type SalesSummaryDTO,
+  type TimeSavedSnapshotDTO,
   type UserRole,
 } from './toolsContract.ts';
 
@@ -27,13 +31,14 @@ export interface FastToolStep {
     | 'get_sales_summary'
     | 'check_stock_all_locations'
     | 'get_inventory_overview'
-    | 'get_cashflow_briefing';
+    | 'get_cashflow_briefing'
+    | 'get_analytics_report';
   args: Record<string, unknown>;
 }
 
 export interface FastQueryPlan {
   tierUsed: 'tier0_deterministic' | 'tier1_flash_lite';
-  category: 'sales' | 'stock' | 'cashflow' | 'combined';
+  category: 'sales' | 'stock' | 'cashflow' | 'analytics' | 'combined';
   steps: FastToolStep[];
   rangeUnit?: RollupPeriodType;
   rangeCount?: number;
@@ -46,7 +51,7 @@ export interface Tier0ParseResult {
   plan?: FastQueryPlan;
 }
 
-const STAFF_DENIED_SALES_BY_LANG: Record<AppLang, string> = {
+export const STAFF_DENIED_SALES_BY_LANG: Record<AppLang, string> = {
   hi: 'बिक्री और नकदी का पूरा हिसाब केवल मालिक के लिए है। कृपया Owner PIN अनलॉक करें।',
   mr: 'विक्री व पैशांचा हिशोब फक्त मालकासाठी आहे. कृपया Owner PIN अनलॉक करा.',
   gu: 'વેચાણ અને હિસાબ માત્ર માલિક માટે છે. કૃપા કરીને Owner PIN અનલૉક કરો.',
@@ -57,7 +62,18 @@ const STAFF_DENIED_SALES_BY_LANG: Record<AppLang, string> = {
   en: 'Sales totals and cashflow details are restricted to the Store Owner. Unlock Owner PIN to view.',
 };
 
-const DELEGATE_DENIED_FINANCE_BY_LANG: Record<AppLang, string> = {
+export const STAFF_DENIED_ANALYTICS_BY_LANG: Record<AppLang, string> = {
+  hi: 'एनालिटिक्स और बिज़नेस रिपोर्ट्स केवल दुकान मालिक के लिए हैं। कृपया Owner PIN अनलॉक करें।',
+  mr: 'अ‍ॅनालिटिक्स आणि व्यवसाय अहवाल फक्त मालकासाठी आहेत. कृपया Owner PIN अनलॉक करा.',
+  gu: 'એનાલિટિક્સ અને બિઝનેસ રિપોર્ટ માત્ર માલિક માટે છે. કૃપા કરીને Owner PIN અનલૉક કરો.',
+  te: 'అనలిటిక్స్ మరియు వ్యాపార నివేదికలు యజమానికి మాత్రమే అందుబాటులో ఉంటాయి. దయచేసి Owner PIN అన్‌లాక్ చేయండి.',
+  kn: 'ಅನಾಲಿಟಿಕ್ಸ್ ಮತ್ತು ವ್ಯಾಪಾರ ವರದಿಗಳು ಮಾಲೀಕರಿಗೆ ಮಾತ್ರ. ದಯವಿಟ್ಟು Owner PIN ಅನ್‌ಲಾಕ್ ಮಾಡಿ.',
+  bn: 'অ্যানালিটিক্স এবং ব্যবসার রিপোর্ট শুধুমাত্র মালিকের জন্য। অনুগ্রহ করে Owner PIN আনলক করুন।',
+  ta: 'அனலிட்டிக்ஸ் மற்றும் வணிக அறிக்கைகள் உரிமையாளருக்கு மட்டுமே. தயவுசெய்து Owner PIN திறக்கவும்.',
+  en: 'Analytics charts and business reports are restricted to the Store Owner. Unlock Owner PIN to view.',
+};
+
+export const DELEGATE_DENIED_FINANCE_BY_LANG: Record<AppLang, string> = {
   hi: 'उधार, हिसाब और बिक्री की रकम केवल दुकान मालिक के लिए है और डेलीगेट एक्सेस में स्थायी रूप से छिपी है। आप स्टॉक देख सकते हैं या बदलाव का प्रस्ताव भेज सकते हैं।',
   mr: 'उधार, हिशोब आणि विक्रीची रक्कम फक्त मालकासाठी आहे आणि डेलिगेट प्रवेशात कायमची लपवलेली आहे. तुम्ही स्टॉक पाहू शकता किंवा बदलाचा प्रस्ताव पाठवू शकता.',
   gu: 'ઉધાર, હિસાબ અને વેચાણની રકમ માત્ર દુકાન માલિક માટે છે અને ડેલિગેટ એક્સેસમાં કાયમ માટે છુપાયેલી છે. તમે સ્ટોક જોઈ શકો છો અથવા ફેરફારની વિનંતી મોકલી શકો છો.',
@@ -66,6 +82,17 @@ const DELEGATE_DENIED_FINANCE_BY_LANG: Record<AppLang, string> = {
   bn: 'উধার, হিসাব এবং বিক্রির অঙ্ক শুধুমাত্র মালিকের জন্য এবং ডেলিগেট অ্যাক্সেসে স্থায়ীভাবে গোপন রাখা হয়েছে। আপনি স্টক দেখতে পারেন বা পরিবর্তনের প্রস্তাব পাঠাতে পারেন।',
   ta: 'உதார், ஹிசாப் மற்றும் விற்பனைத் தொகை உரிமையாளருக்கு மட்டுமே; டெலிகேட் அணுகலில் நிரந்தரமாக மறைக்கப்பட்டுள்ளது. நீங்கள் சரக்கு பார்க்கலாம் அல்லது மாற்றக் கோரிக்கை அனுப்பலாம்.',
   en: 'Udhaar/Hisab balances and numeric sales totals are permanently hidden in temporary delegate access. You can check stock or submit changes for owner approval.',
+};
+
+export const DELEGATE_DENIED_ANALYTICS_FINANCE_BY_LANG: Record<AppLang, string> = {
+  hi: 'बिक्री ट्रेंड, पेमेंट स्प्लिट, स्टॉक वैल्यू (₹) और टाइम सेव्ड आंकड़े केवल मालिक के लिए हैं। डेलीगेट एक्सेस में आप केवल टॉप 5 और धीमे स्टॉक आइटम के नाम देख सकते हैं।',
+  mr: 'विक्री ट्रेंड, पेमेंट स्प्लिट, स्टॉक मूल्य (₹) आणि टाइम सेव्ह्ड आकडे फक्त मालकासाठी आहेत. डेलिगेट प्रवेशात तुम्ही फक्त टॉप 5 आणि धीम्या स्टॉकची नावे पाहू शकता.',
+  gu: 'વેચાણ ટ્રેન્ડ, પેમેન્ટ સ્પ્લિટ, સ્ટોક મૂલ્ય (₹) અને ટાઇમ સેવ્ડ આંકડા માત્ર માલિક માટે છે. ડેલિગેટ એક્સેસમાં તમે ફક્ત ટોપ 5 અને ધીમા સ્ટોકના નામ જોઈ શકો છો.',
+  te: 'అమ్మకాల ట్రెండ్, పేమెంట్ స్ప్లిట్, స్టాక్ విలువ (₹) మరియు టైమ్ సేవ్డ్ గణాంకాలు యజమానికి మాత్రమే పరిమితం. డెలిగేట్ యాక్సెస్‌లో మీరు టాప్ 5 మరియు స్లో స్టాక్ పేర్లు మాత్రమే చూడగలరు.',
+  kn: 'ಮಾರಾಟದ ಟ್ರೆಂಡ್, ಪೇಮೆಂಟ್ ಸ್ಪ್ಲಿಟ್, ಸ್ಟಾಕ್ ಮೌಲ್ಯ (₹) ಮತ್ತು ಸಮಯ ಉಳಿತಾಯ ಅಂಕಿಅಂಶಗಳು ಮಾಲೀಕರಿಗೆ ಮಾತ್ರ. ಡೆಲಿಗೇಟ್ ಪ್ರವೇಶದಲ್ಲಿ ನೀವು ಟಾಪ್ 5 ಮತ್ತು ನಿಧಾನ ಸ್ಟಾಕ್ ಹೆಸರುಗಳನ್ನು ಮಾತ್ರ ನೋಡಬಹುದು.',
+  bn: 'বিক্রির ট্রেন্ড, পেমেন্ট স্প্লিট, স্টক মূল্য (₹) এবং সময় সাশ্রয়ের হিসাব শুধুমাত্র মালিকের জন্য। ডেলিগেট অ্যাক্সেসে আপনি কেবল টপ 5 ও ধীর গতির আইটেমের নাম দেখতে পারবেন।',
+  ta: 'விற்பனை போக்கு, பணப்பிரிவு, சரக்கு மதிப்பு (₹) மற்றும் நேர சேமிப்பு விவரங்கள் உரிமையாளருக்கு மட்டுமே. டெலிகேட் அணுகலில் நீங்கள் டாப் 5 மற்றும் மெதுவான பொருட்களின் பெயர்களை மட்டுமே பார்க்க முடியும்.',
+  en: 'Sales trends, payment splits, ₹ inventory valuations, and Time Saved metrics are owner-only. In temporary delegate access, you can only ask for Top 5 trending or slow-stock product names.',
 };
 
 const WORD_NUM_MAP: Record<string, number> = {
@@ -206,10 +233,45 @@ function extractSkuQueries(rawText: string): string[] {
   return cleaned.length >= 2 ? [cleaned.replace(/\s+/g, ' ')] : [];
 }
 
+const ANALYTICS_WEEKLY_TREND_RE =
+  /\b(weekly\s*trend|4\s*weeks?|four\s*weeks?|char\s*hafte|chaar\s*hafte|week\s*over\s*week|sales\s*trend|revenue\s*trend)\b|साप्ताहिक ट्रेंड|4 हफ्ते|चार हफ्ते|आठवड्याचा ट्रेंड|અઠવાડિક ટ્રેન્ડ/i;
+
+const ANALYTICS_PAYMENT_SPLIT_RE =
+  /\b(payment\s*(?:mode\s*)?split|payment\s*modes?|upi\s*(?:vs|versus|aur|and)\s*cash|cash\s*(?:vs|versus|aur|and)\s*upi|upi\s*cash\s*(?:ratio|share|split|percent|pct))\b|पेमेंट स्प्लिट|पेमेंट मोड/i;
+
+const ANALYTICS_TOP_FAST_RE =
+  /\b(top\s*5|top\s*five|trending|fast\s*moving|fast\s*movers?|top\s*movers?|top\s*selling|best\s*selling|sabse\s*zyada\s*(?:bik|bikne|chalta|chalne))\b|टॉप 5|ट्रेंडिंग|तेज़ बिकने|जास्त विक्री/i;
+
+const ANALYTICS_SLOW_DEAD_RE =
+  /\b(slow\s*(?:moving|stock|items?)|dead\s*stock|top\s*losers?|zero\s*sales?|unmoving|nahi\s*bik\s*raha|bik\s*nahi|kam\s*bik|stock\s*alerts?|critical\s*stock\s*alerts?)\b|धीमा स्टॉक|डेड स्टॉक|नहीं बिक रहा|शून्य बिक्री/i;
+
+const ANALYTICS_BRANCH_VAL_RE =
+  /\b(branch\s*(?:wise\s*)?(?:inventory\s*)?valu(?:e|ation)|inventory\s*valu(?:e|ation)|stock\s*valu(?:e|ation)|maal\s*ki\s*(?:keemat|kimat|value)|godown\s*value|kitne\s*(?:rupaye|paise|rupees)\s*ka\s*maal|stock\s*worth)\b|इन्वेंटरी वैल्यू|माल की कीमत|स्टॉक वैल्यू|शाखा मूल्य/i;
+
+const ANALYTICS_TIME_SAVED_RE =
+  /\b(time\s*saved|hours?\s*saved|minutes?\s*saved|speed\s*up|speedup|kitna\s*(?:time|samay|waqt)\s*(?:bacha|bachaya)|time\s*roi|faster\s*than\s*manual|tasks?\s*timed)\b|समय बचा|टाइम बचा|कितना समय बचाया/i;
+
+const ANALYTICS_BROAD_RE =
+  /\b(analytics|analytics\s*report|business\s*report|full\s*report|performance\s*report|store\s*report)\b|एनालिटिक्स|विश्लेषण|अहवाल|અહેવાલ|విశ్లేషణ|ವಿಶ್ಲೇಷಣೆ|বিশ্লেষণ|பகுப்பாய்வு/i;
+
+export function detectAnalyticsSection(text: string): AnalyticsSection | null {
+  const hits: AnalyticsSection[] = [];
+  if (ANALYTICS_WEEKLY_TREND_RE.test(text)) hits.push('weekly_trend');
+  if (ANALYTICS_PAYMENT_SPLIT_RE.test(text)) hits.push('payment_split');
+  if (ANALYTICS_TOP_FAST_RE.test(text)) hits.push('top_fast_moving');
+  if (ANALYTICS_SLOW_DEAD_RE.test(text)) hits.push('slow_dead_stock');
+  if (ANALYTICS_BRANCH_VAL_RE.test(text)) hits.push('branch_valuation');
+  if (ANALYTICS_TIME_SAVED_RE.test(text)) hits.push('time_saved');
+  if (hits.length > 1) return 'all';
+  if (hits.length === 1) return hits[0];
+  if (ANALYTICS_BROAD_RE.test(text)) return 'all';
+  return null;
+}
+
 /**
  * Tier 0 deterministic intent + date-range parser (<5ms, 0 LLM tokens).
- * Handles single/multi-period sales, single/multi-SKU stock, low-stock overview,
- * cashflow briefing, and parallel combined lookups.
+ * Handles single/multi-period sales, full Analytics queries, single/multi-SKU stock,
+ * low-stock overview, cashflow briefing, and parallel combined lookups.
  */
 export function parseCounterIntentTier0(
   text: string,
@@ -226,11 +288,48 @@ export function parseCounterIntentTier0(
   }
 
   const lower = trimmed.toLowerCase();
-  const wantsTopReport =
-    /\b(top\s*5|trending|fast\s*moving|top\s*movers?|top\s*losers?|slow\s*moving|slow\s*stock)\b/i.test(
-      trimmed
-    );
-  const wantsSales = SALES_RE.test(trimmed) && !wantsTopReport;
+  const analyticsSection = detectAnalyticsSection(trimmed);
+  const branchHint = extractBranchHint(lower);
+
+  if (analyticsSection) {
+    if (role === 'staff') {
+      return {
+        matched: true,
+        rbacDenied: true,
+        rbacMessage: STAFF_DENIED_ANALYTICS_BY_LANG[activeLang],
+      };
+    }
+    if (
+      role === 'delegate' &&
+      analyticsSection !== 'top_fast_moving' &&
+      analyticsSection !== 'slow_dead_stock' &&
+      analyticsSection !== 'all'
+    ) {
+      return {
+        matched: true,
+        rbacDenied: true,
+        rbacMessage: DELEGATE_DENIED_ANALYTICS_FINANCE_BY_LANG[activeLang],
+      };
+    }
+    return {
+      matched: true,
+      plan: {
+        tierUsed: 'tier0_deterministic',
+        category: 'analytics',
+        steps: [
+          {
+            name: 'get_analytics_report',
+            args: {
+              section: analyticsSection,
+              locationQuery: branchHint,
+            },
+          },
+        ],
+      },
+    };
+  }
+
+  const wantsSales = SALES_RE.test(trimmed);
   const wantsCashflow = CASHFLOW_RE.test(trimmed);
   const wantsLowStock = LOW_STOCK_RE.test(trimmed);
   const wantsAllStock = ALL_STOCK_RE.test(trimmed);
@@ -350,7 +449,9 @@ export function parseCounterIntentTier0(
 
 export interface FastFormattedResult {
   reply: string;
-  analyticsKind: 'sales' | 'cashflow' | 'stock' | null;
+  analyticsKind: 'sales' | 'cashflow' | 'stock' | 'analytics' | null;
+  analyticsSnapshot?: AnalyticsReportDTO;
+  timeSavedSnapshot?: TimeSavedSnapshotDTO | null;
   periodBuckets?: SalesPeriodBucketDTO[];
   collapsedSummaryText?: string;
 }
@@ -365,6 +466,23 @@ const SHORT_PHRASES: Record<
     stockOverviewPrefix: string;
     itemNotFound: (q: string) => string;
     disambiguate: (q: string, names: string) => string;
+    analyticsNoSales: string;
+    analyticsNoSlowAlerts: string;
+    analyticsNoBranchData: string;
+    analyticsNoTimeSaved: string;
+    analyticsDelegateTrending: (names: string) => string;
+    analyticsDelegateSlow: (items: string) => string;
+    analyticsDelegateEmpty: string;
+    analyticsWeeklyHeader: (totalInr: number) => string;
+    analyticsPaymentSplit: (upi: number, upiPct: number, cash: number, cashPct: number, udhaar: number, udhaarPct: number, total: number) => string;
+    analyticsTopMoversHeader: string;
+    analyticsSlowHeader: string;
+    analyticsBranchHeader: (totalValueInr: number) => string;
+    analyticsTimeSaved: (today: string, total: string, speedup: number, tasks: number) => string;
+    analyticsAllDigest: (totalStockValueInr: number, fourWeekSalesInr: number, topItem: string | null, alertCount: number, totalSaved: string, tasks: number) => string;
+    tagCritical: string;
+    tagZeroSales: string;
+    tagLowStock: string;
   }
 > = {
   hi: {
@@ -377,6 +495,26 @@ const SHORT_PHRASES: Record<
     stockOverviewPrefix: 'स्टॉक ओवरव्यू:',
     itemNotFound: (q) => `${q} कैटलॉग में नहीं मिला।`,
     disambiguate: (q, names) => `${q} के लिए एक चुनें: ${names}।`,
+    analyticsNoSales: 'पिछले 4 हफ्तों में अभी तक कोई बिक्री दर्ज नहीं हुई है।',
+    analyticsNoSlowAlerts: 'सभी आइटम की बिक्री और स्टॉक स्तर सामान्य है।',
+    analyticsNoBranchData: 'ब्रांच स्टॉक वैल्यू का डेटा उपलब्ध नहीं है।',
+    analyticsNoTimeSaved: 'अभी कोई टाइम-सेव्ड टास्क रिकॉर्ड नहीं हुआ है — वॉइस या काउंटर कमांड चलाएं।',
+    analyticsDelegateTrending: (names) => `तेज़ बिकने वाले आइटम (सिर्फ़ नाम): ${names}।`,
+    analyticsDelegateSlow: (items) => `धीमे / कम स्टॉक आइटम (सिर्फ़ नाम): ${items}।`,
+    analyticsDelegateEmpty: 'डेलीगेट रिपोर्ट में अभी कोई ट्रेंडिंग या धीमा आइटम उपलब्ध नहीं है।',
+    analyticsWeeklyHeader: (total) => `पिछले 4 हफ्तों की बिक्री कुल **₹${Math.round(total).toLocaleString('en-IN')}** रही:`,
+    analyticsPaymentSplit: (upi, upiPct, cash, cashPct, udhaar, udhaarPct, total) =>
+      `पेमेंट स्प्लिट (कुल **₹${Math.round(total).toLocaleString('en-IN')}**): UPI **₹${Math.round(upi).toLocaleString('en-IN')}** (${upiPct}%), नकद **₹${Math.round(cash).toLocaleString('en-IN')}** (${cashPct}%), उधार **₹${Math.round(udhaar).toLocaleString('en-IN')}** (${udhaarPct}%)।`,
+    analyticsTopMoversHeader: 'टॉप 5 तेज़ बिकने वाले आइटम:',
+    analyticsSlowHeader: 'धीमी बिक्री / कम स्टॉक चेतावनी:',
+    analyticsBranchHeader: (totalVal) => `कुल ब्रांच स्टॉक वैल्यू **₹${Math.round(totalVal).toLocaleString('en-IN')}**:`,
+    analyticsTimeSaved: (today, total, speedup, tasks) =>
+      `समय की बचत: आज **${today}**, कुल **${total}** (${speedup}x तेज़ · ${tasks} टास्क)।`,
+    analyticsAllDigest: (stockVal, fourWeek, topItem, alerts, saved, tasks) =>
+      `बिज़नेस एनालिटिक्स: कुल स्टॉक वैल्यू **₹${Math.round(stockVal).toLocaleString('en-IN')}**, 4-हफ्ते बिक्री **₹${Math.round(fourWeek).toLocaleString('en-IN')}**${topItem ? `, टॉप मूवर **${topItem}**` : ''}, ${alerts} लो/स्लो अलर्ट, बचाया गया समय **${saved}** (${tasks} टास्क)।`,
+    tagCritical: 'क्रिटिकल स्टॉक',
+    tagZeroSales: 'शून्य बिक्री',
+    tagLowStock: 'कम स्टॉक',
   },
   mr: {
     salesSingle: (label, total, cash, upi) =>
@@ -388,6 +526,26 @@ const SHORT_PHRASES: Record<
     stockOverviewPrefix: 'स्टॉक सारांश:',
     itemNotFound: (q) => `${q} यादीत सापडले नाही.`,
     disambiguate: (q, names) => `${q} साठी यातील एक निवडा: ${names}.`,
+    analyticsNoSales: 'मागील 4 आठवड्यांत विक्रीची नोंद नाही.',
+    analyticsNoSlowAlerts: 'कोणतेही धीमे किंवा कमी स्टॉकचे अलर्ट नाहीत.',
+    analyticsNoBranchData: 'शाखा स्टॉक मूल्याचा डेटा उपलब्ध नाही.',
+    analyticsNoTimeSaved: 'अद्याप टाइम-सेव्ह्ड नोंदी नाहीत — व्हॉइस किंवा काउंटर कमांड वापरा.',
+    analyticsDelegateTrending: (names) => `वेगाने विकणारे आयटम (फक्त नावे): ${names}.`,
+    analyticsDelegateSlow: (items) => `धीमे / कमी स्टॉक आयटम (फक्त नावे): ${items}.`,
+    analyticsDelegateEmpty: 'डेलिगेट अहवालात सध्या कोणतेही आयटम उपलब्ध नाहीत.',
+    analyticsWeeklyHeader: (total) => `मागील 4 आठवड्यांची एकूण विक्री **₹${Math.round(total).toLocaleString('en-IN')}**:`,
+    analyticsPaymentSplit: (upi, upiPct, cash, cashPct, udhaar, udhaarPct, total) =>
+      `पेमेंट विभाजन (एकूण **₹${Math.round(total).toLocaleString('en-IN')}**): UPI **₹${Math.round(upi).toLocaleString('en-IN')}** (${upiPct}%), रोख **₹${Math.round(cash).toLocaleString('en-IN')}** (${cashPct}%), उधार **₹${Math.round(udhaar).toLocaleString('en-IN')}** (${udhaarPct}%).`,
+    analyticsTopMoversHeader: 'टॉप 5 वेगाने विकणारे आयटम:',
+    analyticsSlowHeader: 'धीमी विक्री / कमी स्टॉक सूचना:',
+    analyticsBranchHeader: (totalVal) => `एकूण शाखा स्टॉक मूल्य **₹${Math.round(totalVal).toLocaleString('en-IN')}**:`,
+    analyticsTimeSaved: (today, total, speedup, tasks) =>
+      `वेळ बचत: आज **${today}**, एकूण **${total}** (${speedup}x वेगवान · ${tasks} कामे).`,
+    analyticsAllDigest: (stockVal, fourWeek, topItem, alerts, saved, tasks) =>
+      `व्यवसाय अ‍ॅनालिटिक्स: एकूण स्टॉक मूल्य **₹${Math.round(stockVal).toLocaleString('en-IN')}**, 4 आठवडे विक्री **₹${Math.round(fourWeek).toLocaleString('en-IN')}**${topItem ? `, टॉप आयटम **${topItem}**` : ''}, ${alerts} अलर्ट, वाचवलेला वेळ **${saved}** (${tasks} कामे).`,
+    tagCritical: 'अत्यंत कमी',
+    tagZeroSales: 'शून्य विक्री',
+    tagLowStock: 'कमी स्टॉक',
   },
   gu: {
     salesSingle: (label, total, cash, upi) =>
@@ -399,6 +557,26 @@ const SHORT_PHRASES: Record<
     stockOverviewPrefix: 'સ્ટોક સારાંશ:',
     itemNotFound: (q) => `${q} કેટલોગમાં મળ્યું નથી.`,
     disambiguate: (q, names) => `${q} માટે પસંદ કરો: ${names}.`,
+    analyticsNoSales: 'છેલ્લા 4 અઠવાડિયામાં કોઈ વેચાણ નોંધાયું નથી.',
+    analyticsNoSlowAlerts: 'કોઈ ધીમું વેચાણ કે ઓછા સ્ટોકની ચેતવણી નથી.',
+    analyticsNoBranchData: 'શાખા મુજબ સ્ટોક મૂલ્ય ઉપલબ્ધ નથી.',
+    analyticsNoTimeSaved: 'હજુ સુધી ટાઇમ-સેવ્ડ ટાસ્ક નોંધાયા નથી.',
+    analyticsDelegateTrending: (names) => `ઝડપી વેચાતી વસ્તુઓ (ફક્ત નામ): ${names}.`,
+    analyticsDelegateSlow: (items) => `ધીમો / ઓછો સ્ટોક (ફક્ત નામ): ${items}.`,
+    analyticsDelegateEmpty: 'ડેલિગેટ રિપોર્ટમાં હાલ કોઈ વસ્તુ ઉપલબ્ધ નથી.',
+    analyticsWeeklyHeader: (total) => `છેલ્લા 4 અઠવાડિયાનું કુલ વેચાણ **₹${Math.round(total).toLocaleString('en-IN')}**:`,
+    analyticsPaymentSplit: (upi, upiPct, cash, cashPct, udhaar, udhaarPct, total) =>
+      `પેમેન્ટ સ્પ્લિટ (કુલ **₹${Math.round(total).toLocaleString('en-IN')}**): UPI **₹${Math.round(upi).toLocaleString('en-IN')}** (${upiPct}%), રોકડ **₹${Math.round(cash).toLocaleString('en-IN')}** (${cashPct}%), ઉધાર **₹${Math.round(udhaar).toLocaleString('en-IN')}** (${udhaarPct}%).`,
+    analyticsTopMoversHeader: 'ટોચની 5 ઝડપી વેચાતી વસ્તુઓ:',
+    analyticsSlowHeader: 'ધીમું વેચાણ / ઓછો સ્ટોક ચેતવણી:',
+    analyticsBranchHeader: (totalVal) => `કુલ શાખા સ્ટોક મૂલ્ય **₹${Math.round(totalVal).toLocaleString('en-IN')}**:`,
+    analyticsTimeSaved: (today, total, speedup, tasks) =>
+      `સમયની બચત: આજે **${today}**, કુલ **${total}** (${speedup}x ઝડપી · ${tasks} કાર્યો).`,
+    analyticsAllDigest: (stockVal, fourWeek, topItem, alerts, saved, tasks) =>
+      `એનાલિટિક્સ સારાંશ: કુલ સ્ટોક મૂલ્ય **₹${Math.round(stockVal).toLocaleString('en-IN')}**, 4-અઠવાડિયા વેચાણ **₹${Math.round(fourWeek).toLocaleString('en-IN')}**${topItem ? `, ટોપ આઇટમ **${topItem}**` : ''}, ${alerts} અલર્ટ, બચાવેલો સમય **${saved}** (${tasks} કાર્યો).`,
+    tagCritical: 'અત્યંત ઓછું',
+    tagZeroSales: 'શૂન્ય વેચાણ',
+    tagLowStock: 'ઓછો સ્ટોક',
   },
   te: {
     salesSingle: (label, total, cash, upi) =>
@@ -410,6 +588,26 @@ const SHORT_PHRASES: Record<
     stockOverviewPrefix: 'స్టాక్ వివరాలు:',
     itemNotFound: (q) => `${q} జాబితాలో కనబడలేదు.`,
     disambiguate: (q, names) => `${q} కోసం ఎంచుకోండి: ${names}.`,
+    analyticsNoSales: 'గత 4 వారాలలో అమ్మకాలు నమోదు కాలేదు.',
+    analyticsNoSlowAlerts: 'తక్కువ స్టాక్ లేదా నెమ్మదిగా అమ్ముడయ్యే హెచ్చరికలు లేవు.',
+    analyticsNoBranchData: 'బ్రాంచ్ స్టాక్ విలువ డేటా అందుబాటులో లేదు.',
+    analyticsNoTimeSaved: 'ఇంకా సమయం ఆదా గణాంకాలు నమోదు కాలేదు.',
+    analyticsDelegateTrending: (names) => `వేగంగా అమ్ముడయ్యే వస్తువులు (పేర్లు మాత్రమే): ${names}.`,
+    analyticsDelegateSlow: (items) => `తక్కువ / నెమ్మది స్టాక్ (పేర్లు మాత్రమే): ${items}.`,
+    analyticsDelegateEmpty: 'డెలిగేట్ నివేదికలో వస్తువులు ఇంకా అందుబాటులో లేవు.',
+    analyticsWeeklyHeader: (total) => `గత 4 వారాల మొత్తం అమ్మకాలు **₹${Math.round(total).toLocaleString('en-IN')}**:`,
+    analyticsPaymentSplit: (upi, upiPct, cash, cashPct, udhaar, udhaarPct, total) =>
+      `చెల్లింపు వివరాలు (మొత్తం **₹${Math.round(total).toLocaleString('en-IN')}**): UPI **₹${Math.round(upi).toLocaleString('en-IN')}** (${upiPct}%), నగదు **₹${Math.round(cash).toLocaleString('en-IN')}** (${cashPct}%), ఉధార్ **₹${Math.round(udhaar).toLocaleString('en-IN')}** (${udhaarPct}%).`,
+    analyticsTopMoversHeader: 'టాప్ 5 వేగంగా అమ్ముడయ్యే వస్తువులు:',
+    analyticsSlowHeader: 'నెమ్మదిగా అమ్మకం / తక్కువ స్టాక్ హెచ్చరికలు:',
+    analyticsBranchHeader: (totalVal) => `మొత్తం బ్రాంచ్ స్టాక్ విలువ **₹${Math.round(totalVal).toLocaleString('en-IN')}**:`,
+    analyticsTimeSaved: (today, total, speedup, tasks) =>
+      `ఆదా చేసిన సమయం: ఈరోజు **${today}**, మొత్తం **${total}** (${speedup}x వేగం · ${tasks} పనులు).`,
+    analyticsAllDigest: (stockVal, fourWeek, topItem, alerts, saved, tasks) =>
+      `వ్యాపార అనలిటిక్స్: మొత్తం స్టాక్ విలువ **₹${Math.round(stockVal).toLocaleString('en-IN')}**, 4-వారాల అమ్మకాలు **₹${Math.round(fourWeek).toLocaleString('en-IN')}**${topItem ? `, టాప్ ఐటమ్ **${topItem}**` : ''}, ${alerts} హెచ్చరికలు, ఆదా చేసిన సమయం **${saved}** (${tasks} పనులు).`,
+    tagCritical: 'అతి తక్కువ',
+    tagZeroSales: 'సున్నా అమ్మకం',
+    tagLowStock: 'తక్కువ స్టాక్',
   },
   kn: {
     salesSingle: (label, total, cash, upi) =>
@@ -421,6 +619,26 @@ const SHORT_PHRASES: Record<
     stockOverviewPrefix: 'ಸ್ಟಾಕ್ ವಿವರ:',
     itemNotFound: (q) => `${q} ಪಟ್ಟಿಯಲ್ಲಿ ಸಿಗಲಿಲ್ಲ.`,
     disambiguate: (q, names) => `${q} ಗಾಗಿ ಆಯ್ಕೆ ಮಾಡಿ: ${names}.`,
+    analyticsNoSales: 'ಕಳೆದ 4 ವಾರಗಳಲ್ಲಿ ಮಾರಾಟ ದಾಖಲಾಗಿಲ್ಲ.',
+    analyticsNoSlowAlerts: 'ನಿಧಾನ ಮಾರಾಟ ಅಥವಾ ಕಡಿಮೆ ಸ್ಟಾಕ್ ಎಚ್ಚರಿಕೆಗಳಿಲ್ಲ.',
+    analyticsNoBranchData: 'ಶಾಖೆಯ ಸ್ಟಾಕ್ ಮೌಲ್ಯ ಲಭ್ಯವಿಲ್ಲ.',
+    analyticsNoTimeSaved: 'ಇನ್ನೂ ಸಮಯ ಉಳಿತಾಯ ವಿವರಗಳು ದಾಖಲಾಗಿಲ್ಲ.',
+    analyticsDelegateTrending: (names) => `ವೇಗವಾಗಿ ಮಾರಾಟವಾಗುವ ವಸ್ತುಗಳು (ಹೆಸರು ಮಾತ್ರ): ${names}.`,
+    analyticsDelegateSlow: (items) => `ಕಡಿಮೆ / ನಿಧಾನ ಸ್ಟಾಕ್ (ಹೆಸರು ಮಾತ್ರ): ${items}.`,
+    analyticsDelegateEmpty: 'ಡೆಲಿಗೇಟ್ ವರದಿಯಲ್ಲಿ ಸದ್ಯಕ್ಕೆ ಯಾವುದೇ ವಸ್ತುಗಳಿಲ್ಲ.',
+    analyticsWeeklyHeader: (total) => `ಕಳೆದ 4 ವಾರಗಳ ಒಟ್ಟು ಮಾರಾಟ **₹${Math.round(total).toLocaleString('en-IN')}**:`,
+    analyticsPaymentSplit: (upi, upiPct, cash, cashPct, udhaar, udhaarPct, total) =>
+      `ಪಾವತಿ ವಿಭಾಗ (ಒಟ್ಟು **₹${Math.round(total).toLocaleString('en-IN')}**): UPI **₹${Math.round(upi).toLocaleString('en-IN')}** (${upiPct}%), ನಗದು **₹${Math.round(cash).toLocaleString('en-IN')}** (${cashPct}%), ಉಧಾರ್ **₹${Math.round(udhaar).toLocaleString('en-IN')}** (${udhaarPct}%).`,
+    analyticsTopMoversHeader: 'ಟಾಪ್ 5 ವೇಗವಾಗಿ ಮಾರಾಟವಾಗುವ ವಸ್ತುಗಳು:',
+    analyticsSlowHeader: 'ನಿಧಾನ ಮಾರಾಟ / ಕಡಿಮೆ ಸ್ಟಾಕ್ ಎಚ್ಚರಿಕೆಗಳು:',
+    analyticsBranchHeader: (totalVal) => `ಒಟ್ಟು ಶಾಖಾ ಸ್ಟಾಕ್ ಮೌಲ್ಯ **₹${Math.round(totalVal).toLocaleString('en-IN')}**:`,
+    analyticsTimeSaved: (today, total, speedup, tasks) =>
+      `ಉಳಿಸಿದ ಸಮಯ: ಇಂದು **${today}**, ಒಟ್ಟು **${total}** (${speedup}x ವೇಗ · ${tasks} ಕಾರ್ಯಗಳು).`,
+    analyticsAllDigest: (stockVal, fourWeek, topItem, alerts, saved, tasks) =>
+      `ವ್ಯಾಪಾರ ಅನಾಲಿಟಿಕ್ಸ್: ಒಟ್ಟು ಸ್ಟಾಕ್ ಮೌಲ್ಯ **₹${Math.round(stockVal).toLocaleString('en-IN')}**, 4-ವಾರ ಮಾರಾಟ **₹${Math.round(fourWeek).toLocaleString('en-IN')}**${topItem ? `, ಟಾಪ್ ಐಟಂ **${topItem}**` : ''}, ${alerts} ಎಚ್ಚರಿಕೆಗಳು, ಉಳಿಸಿದ ಸಮಯ **${saved}** (${tasks} ಕಾರ್ಯಗಳು).`,
+    tagCritical: 'ಅತಿ ಕಡಿಮೆ',
+    tagZeroSales: 'ಶೂನ್ಯ ಮಾರಾಟ',
+    tagLowStock: 'ಕಡಿಮೆ ಸ್ಟಾಕ್',
   },
   bn: {
     salesSingle: (label, total, cash, upi) =>
@@ -432,6 +650,26 @@ const SHORT_PHRASES: Record<
     stockOverviewPrefix: 'স্টক সারসংক্ষেপ:',
     itemNotFound: (q) => `${q} ক্যাটালগে পাওয়া যায়নি।`,
     disambiguate: (q, names) => `${q} এর জন্য বেছে নিন: ${names}।`,
+    analyticsNoSales: 'গত 4 সপ্তাহে কোনো বিক্রি নথিভুক্ত হয়নি।',
+    analyticsNoSlowAlerts: 'কোনো ধীর বিক্রি বা কম স্টকের সতর্কতা নেই।',
+    analyticsNoBranchData: 'শাখা অনুযায়ী স্টক মূল্যের তথ্য নেই।',
+    analyticsNoTimeSaved: 'এখনো কোনো সময় সাশ্রয়ের হিসাব রেকর্ড হয়নি।',
+    analyticsDelegateTrending: (names) => `দ্রুত বিক্রি হওয়া জিনিস (শুধু নাম): ${names}।`,
+    analyticsDelegateSlow: (items) => `ধীর / কম স্টক জিনিস (শুধু নাম): ${items}।`,
+    analyticsDelegateEmpty: 'ডেলিগেট রিপোর্টে এখনো কোনো আইটেম নেই।',
+    analyticsWeeklyHeader: (total) => `গত 4 সপ্তাহের মোট বিক্রি **₹${Math.round(total).toLocaleString('en-IN')}**:`,
+    analyticsPaymentSplit: (upi, upiPct, cash, cashPct, udhaar, udhaarPct, total) =>
+      `পেমেন্ট ভাগ (মোট **₹${Math.round(total).toLocaleString('en-IN')}**): UPI **₹${Math.round(upi).toLocaleString('en-IN')}** (${upiPct}%), নগদ **₹${Math.round(cash).toLocaleString('en-IN')}** (${cashPct}%), বাকি **₹${Math.round(udhaar).toLocaleString('en-IN')}** (${udhaarPct}%)।`,
+    analyticsTopMoversHeader: 'সেরা 5 দ্রুত বিক্রি হওয়া জিনিস:',
+    analyticsSlowHeader: 'ধীর বিক্রি / কম স্টক সতর্কতা:',
+    analyticsBranchHeader: (totalVal) => `মোট শাখা স্টক মূল্য **₹${Math.round(totalVal).toLocaleString('en-IN')}**:`,
+    analyticsTimeSaved: (today, total, speedup, tasks) =>
+      `সময় সাশ্রয়: আজ **${today}**, মোট **${total}** (${speedup}x দ্রুত · ${tasks} কাজ)।`,
+    analyticsAllDigest: (stockVal, fourWeek, topItem, alerts, saved, tasks) =>
+      `ব্যবসার অ্যানালিটিক্স: মোট স্টক মূল্য **₹${Math.round(stockVal).toLocaleString('en-IN')}**, 4-সপ্তাহ বিক্রি **₹${Math.round(fourWeek).toLocaleString('en-IN')}**${topItem ? `, সেরা আইটেম **${topItem}**` : ''}, ${alerts} সতর্কতা, সময় বেঁচেছে **${saved}** (${tasks} কাজ)।`,
+    tagCritical: 'অতি কম স্টক',
+    tagZeroSales: 'শূন্য বিক্রি',
+    tagLowStock: 'কম স্টক',
   },
   ta: {
     salesSingle: (label, total, cash, upi) =>
@@ -443,6 +681,26 @@ const SHORT_PHRASES: Record<
     stockOverviewPrefix: 'ஸ்டாக் விவரம்:',
     itemNotFound: (q) => `${q} பட்டியலில் இல்லை.`,
     disambiguate: (q, names) => `${q} க்கு ஒன்றைத் தேர்ந்தெடுக்கவும்: ${names}.`,
+    analyticsNoSales: 'கடந்த 4 வாரங்களில் விற்பனை பதிவு இல்லை.',
+    analyticsNoSlowAlerts: 'மெதுவான விற்பனை அல்லது குறைந்த ஸ்டாக் எச்சரிக்கைகள் இல்லை.',
+    analyticsNoBranchData: 'கிளை வாரியான சரக்கு மதிப்பு இல்லை.',
+    analyticsNoTimeSaved: 'நேர சேமிப்பு பதிவுகள் இன்னும் இல்லை.',
+    analyticsDelegateTrending: (names) => `வேகமாக விற்கும் பொருட்கள் (பெயர்கள் மட்டும்): ${names}.`,
+    analyticsDelegateSlow: (items) => `குறைந்த / மெதுவான ஸ்டாக் (பெயர்கள் மட்டும்): ${items}.`,
+    analyticsDelegateEmpty: 'டெலிகேட் அறிக்கையில் தற்போது பொருட்கள் எதுவும் இல்லை.',
+    analyticsWeeklyHeader: (total) => `கடந்த 4 வார மொத்த விற்பனை **₹${Math.round(total).toLocaleString('en-IN')}**:`,
+    analyticsPaymentSplit: (upi, upiPct, cash, cashPct, udhaar, udhaarPct, total) =>
+      `பணப்பிரிவு (மொத்தம் **₹${Math.round(total).toLocaleString('en-IN')}**): UPI **₹${Math.round(upi).toLocaleString('en-IN')}** (${upiPct}%), ரொக்கம் **₹${Math.round(cash).toLocaleString('en-IN')}** (${cashPct}%), கடன் **₹${Math.round(udhaar).toLocaleString('en-IN')}** (${udhaarPct}%).`,
+    analyticsTopMoversHeader: 'டாப் 5 வேகமாக விற்கும் பொருட்கள்:',
+    analyticsSlowHeader: 'மெதுவான விற்பனை / குறைந்த ஸ்டாக் எச்சரிக்கை:',
+    analyticsBranchHeader: (totalVal) => `மொத்த கிளை சரக்கு மதிப்பு **₹${Math.round(totalVal).toLocaleString('en-IN')}**:`,
+    analyticsTimeSaved: (today, total, speedup, tasks) =>
+      `சேமித்த நேரம்: இன்று **${today}**, மொத்தம் **${total}** (${speedup}x வேகம் · ${tasks} பணிகள்).`,
+    analyticsAllDigest: (stockVal, fourWeek, topItem, alerts, saved, tasks) =>
+      `வணிக பகுப்பாய்வு: மொத்த சரக்கு மதிப்பு **₹${Math.round(stockVal).toLocaleString('en-IN')}**, 4-வார விற்பனை **₹${Math.round(fourWeek).toLocaleString('en-IN')}**${topItem ? `, டாப் பொருள் **${topItem}**` : ''}, ${alerts} எச்சரிக்கைகள், சேமித்த நேரம் **${saved}** (${tasks} பணிகள்).`,
+    tagCritical: 'மிகக் குறைவு',
+    tagZeroSales: 'விற்பனை இல்லை',
+    tagLowStock: 'குறைந்த ஸ்டாக்',
   },
   en: {
     salesSingle: (label, total, cash, upi) =>
@@ -454,8 +712,150 @@ const SHORT_PHRASES: Record<
     stockOverviewPrefix: 'Stock summary:',
     itemNotFound: (q) => `Could not find ${q} in catalog.`,
     disambiguate: (q, names) => `Multiple matches for ${q}: ${names}.`,
+    analyticsNoSales: 'No sales recorded across the last 4 weeks yet.',
+    analyticsNoSlowAlerts: 'No slow-moving or low-stock alerts right now.',
+    analyticsNoBranchData: 'No branch inventory valuation data available.',
+    analyticsNoTimeSaved: 'No timed workflows recorded yet — run a voice or counter command to track Time Saved.',
+    analyticsDelegateTrending: (names) => `Trending items (names only): ${names}.`,
+    analyticsDelegateSlow: (items) => `Slow / low-stock items (names only): ${items}.`,
+    analyticsDelegateEmpty: 'No trending or slow-stock item names available in delegate view.',
+    analyticsWeeklyHeader: (total) => `Last 4 weeks sales trend (Total **₹${Math.round(total).toLocaleString('en-IN')}**):`,
+    analyticsPaymentSplit: (upi, upiPct, cash, cashPct, udhaar, udhaarPct, total) =>
+      `Payment mode split (Total **₹${Math.round(total).toLocaleString('en-IN')}**): UPI **₹${Math.round(upi).toLocaleString('en-IN')}** (${upiPct}%), Cash **₹${Math.round(cash).toLocaleString('en-IN')}** (${cashPct}%), Udhaar **₹${Math.round(udhaar).toLocaleString('en-IN')}** (${udhaarPct}%).`,
+    analyticsTopMoversHeader: 'Top 5 Fast-Moving Items:',
+    analyticsSlowHeader: 'Slow / Dead & Low Stock Alerts:',
+    analyticsBranchHeader: (totalVal) => `Total branch inventory value **₹${Math.round(totalVal).toLocaleString('en-IN')}**:`,
+    analyticsTimeSaved: (today, total, speedup, tasks) =>
+      `Time Saved ROI: Today **${today}**, Total **${total}** (${speedup}x faster · ${tasks} tasks timed).`,
+    analyticsAllDigest: (stockVal, fourWeek, topItem, alerts, saved, tasks) =>
+      `Store Analytics: Total inventory value **₹${Math.round(stockVal).toLocaleString('en-IN')}**, 4-week sales **₹${Math.round(fourWeek).toLocaleString('en-IN')}**${topItem ? `, top mover **${topItem}**` : ''}, ${alerts} slow/low alerts, Time Saved **${saved}** (${tasks} tasks).`,
+    tagCritical: 'Critical stock',
+    tagZeroSales: 'Zero sales',
+    tagLowStock: 'Low stock',
   },
 };
+
+function fmtSecHuman(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return r === 0 ? `${m}m` : `${m}m ${r}s`;
+}
+
+function formatAnalyticsToolReply(
+  res: AnalyticsReportToolResultDTO,
+  sp: (typeof SHORT_PHRASES)[AppLang]
+): string {
+  const report = res.report;
+  const tagForReason = (r: 'zero_sales' | 'low_stock' | 'critical_stock') =>
+    r === 'critical_stock' ? sp.tagCritical : r === 'zero_sales' ? sp.tagZeroSales : sp.tagLowStock;
+
+  if (res.isDelegateRedacted || report.isDelegateRedacted) {
+    const parts: string[] = [];
+    const wantTop = res.section === 'top_fast_moving' || res.section === 'all';
+    const wantSlow = res.section === 'slow_dead_stock' || res.section === 'all';
+    if (wantTop && report.topFastMoving.length > 0) {
+      parts.push(sp.analyticsDelegateTrending(report.topFastMoving.map((t) => t.canonicalName).join(', ')));
+    }
+    if (wantSlow && report.slowOrDeadStock.length > 0) {
+      parts.push(
+        sp.analyticsDelegateSlow(
+          report.slowOrDeadStock.map((s) => `${s.canonicalName} (${tagForReason(s.reason)})`).join(', ')
+        )
+      );
+    }
+    if (parts.length === 0) {
+      return sp.analyticsDelegateEmpty;
+    }
+    return parts.join(' ');
+  }
+
+  switch (res.section) {
+    case 'weekly_trend': {
+      const total = report.paymentModeSplit.totalInr || report.weeklyTrend.reduce((s, w) => s + w.totalSalesInr, 0);
+      if (total <= 0) return sp.analyticsNoSales;
+      const lines = report.weeklyTrend.map(
+        (w) => `- **${w.weekLabel}**: ₹${Math.round(w.totalSalesInr).toLocaleString('en-IN')}`
+      );
+      return [sp.analyticsWeeklyHeader(total), ...lines].join('\n');
+    }
+    case 'payment_split': {
+      const p = report.paymentModeSplit;
+      if (p.totalInr <= 0) return sp.analyticsNoSales;
+      const upiPct = Math.round((p.upiInr / p.totalInr) * 100);
+      const cashPct = Math.round((p.cashInr / p.totalInr) * 100);
+      const udhaarPct = Math.max(0, 100 - upiPct - cashPct);
+      return sp.analyticsPaymentSplit(
+        p.upiInr,
+        upiPct,
+        p.cashInr,
+        cashPct,
+        p.creditInr,
+        udhaarPct,
+        p.totalInr
+      );
+    }
+    case 'top_fast_moving': {
+      if (report.topFastMoving.length === 0) return sp.analyticsNoSales;
+      const lines = report.topFastMoving.map(
+        (t, idx) =>
+          `- **${idx + 1}. ${t.canonicalName}**: ${t.unitsSold ?? 0} ${t.unitLabel} (₹${Math.round(t.revenueInr ?? 0).toLocaleString('en-IN')})`
+      );
+      return [sp.analyticsTopMoversHeader, ...lines].join('\n');
+    }
+    case 'slow_dead_stock': {
+      if (report.slowOrDeadStock.length === 0) return sp.analyticsNoSlowAlerts;
+      const lines = report.slowOrDeadStock.map(
+        (s) =>
+          `- **${s.canonicalName}**: ${s.totalBaseQty ?? 0} ${s.baseUnit} (${tagForReason(s.reason)})`
+      );
+      return [sp.analyticsSlowHeader, ...lines].join('\n');
+    }
+    case 'branch_valuation': {
+      const branches = report.branchInventoryValues;
+      if (branches.length === 0) return sp.analyticsNoBranchData;
+      const totalVal = branches.reduce((s, b) => s + b.totalValueInr, 0);
+      const lines = branches.map(
+        (b) =>
+          `- **${b.locationName}**: ₹${Math.round(b.totalValueInr).toLocaleString('en-IN')} (${b.totalUnits.toLocaleString('en-IN')} units · ${b.skuCount} SKUs)`
+      );
+      return [sp.analyticsBranchHeader(totalVal), ...lines].join('\n');
+    }
+    case 'time_saved': {
+      const ts = res.timeSaved;
+      if (!ts || ts.tasksTimed === 0) return sp.analyticsNoTimeSaved;
+      return sp.analyticsTimeSaved(
+        fmtSecHuman(ts.todaySavedSec),
+        fmtSecHuman(ts.totalSavedSec),
+        ts.avgSpeedupX,
+        ts.tasksTimed
+      );
+    }
+    case 'all':
+    default: {
+      const totalStockValue = report.branchInventoryValues.reduce((s, b) => s + b.totalValueInr, 0);
+      const fourWeekSales = report.paymentModeSplit.totalInr;
+      const topItem = report.topFastMoving[0]?.canonicalName || null;
+      const alertsCount = report.slowOrDeadStock.length;
+      const ts = res.timeSaved;
+      const savedStr = ts ? fmtSecHuman(ts.totalSavedSec) : '0s';
+      const tasks = ts ? ts.tasksTimed : 0;
+      const summaryLine = sp.analyticsAllDigest(
+        totalStockValue,
+        fourWeekSales,
+        topItem,
+        alertsCount,
+        savedStr,
+        tasks
+      );
+      const branchBullets = report.branchInventoryValues.map(
+        (b) => `- **${b.locationName}**: ₹${Math.round(b.totalValueInr).toLocaleString('en-IN')}`
+      );
+      return [summaryLine, ...branchBullets].join('\n');
+    }
+  }
+}
 
 export function formatFastQueryResponse(
   stepResults: Array<{ name: string; args: Record<string, unknown>; out: Record<string, unknown> }>,
@@ -465,7 +865,9 @@ export function formatFastQueryResponse(
   const activeLang = normalizeAppLang(lang);
   const sp = SHORT_PHRASES[activeLang];
   const lines: string[] = [];
-  let analyticsKind: 'sales' | 'cashflow' | 'stock' | null = null;
+  let analyticsKind: 'sales' | 'cashflow' | 'stock' | 'analytics' | null = null;
+  let analyticsSnapshot: AnalyticsReportDTO | undefined;
+  let timeSavedSnapshot: TimeSavedSnapshotDTO | null | undefined;
   let periodBuckets: SalesPeriodBucketDTO[] | undefined;
   let collapsedSummaryText: string | undefined;
 
@@ -482,6 +884,15 @@ export function formatFastQueryResponse(
       string,
       unknown
     >;
+
+    if (item.name === 'get_analytics_report') {
+      const res = payload as unknown as AnalyticsReportToolResultDTO;
+      analyticsKind = 'analytics';
+      analyticsSnapshot = res.report;
+      timeSavedSnapshot = res.timeSaved ?? null;
+      lines.push(formatAnalyticsToolReply(res, sp));
+      continue;
+    }
 
     if (item.name === 'get_sales_summary') {
       analyticsKind = analyticsKind || 'sales';
@@ -566,6 +977,8 @@ export function formatFastQueryResponse(
   return {
     reply: lines.join(' '),
     analyticsKind,
+    analyticsSnapshot,
+    timeSavedSnapshot,
     periodBuckets,
     collapsedSummaryText,
   };

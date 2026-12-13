@@ -1,19 +1,23 @@
 import React from 'react';
-import { ArrowRight, BarChart3, IndianRupee, PackageCheck } from 'lucide-react';
+import { ArrowRight, BarChart3, Clock, IndianRupee, PackageCheck } from 'lucide-react';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts';
 import { UI_COPY, type AppLang } from '../lib/i18n';
+import { OWNER_UX_COPY } from '../lib/ownerUxCopy';
+import { formatSavedDurationHuman } from '../lib/timeSavedTracker';
 import type {
   AnalyticsReportDTO,
   CashflowBriefingDTO,
   SalesPeriodBucketDTO,
+  TimeSavedSnapshotDTO,
 } from '../shared/toolsContract';
 
-export type InlineAnalyticsKind = 'sales' | 'cashflow' | 'stock';
+export type InlineAnalyticsKind = 'sales' | 'cashflow' | 'stock' | 'analytics';
 
 export interface InlineAnalyticsPayload {
   kind: InlineAnalyticsKind;
   analytics: AnalyticsReportDTO;
   cashflow?: CashflowBriefingDTO | null;
+  timeSaved?: TimeSavedSnapshotDTO | null;
   periodBuckets?: SalesPeriodBucketDTO[];
   collapsedSummaryText?: string;
 }
@@ -30,16 +34,26 @@ export const InlineAnalyticsCard: React.FC<InlineAnalyticsCardProps> = ({
   onOpenAnalytics,
 }) => {
   const copy = UI_COPY[lang].counter;
-  const weekLabels = UI_COPY[lang].analytics.weekLabels;
-  const { kind, analytics, cashflow, periodBuckets, collapsedSummaryText } = payload;
+  const analyticsCopy = UI_COPY[lang].analytics;
+  const uxCopy = OWNER_UX_COPY[lang];
+  const weekLabels = analyticsCopy.weekLabels;
+  const { kind, analytics, cashflow, timeSaved, periodBuckets, collapsedSummaryText } = payload;
   if (analytics.isDelegateRedacted) {
+    const hasTop = analytics.topFastMoving.length > 0;
+    const hasSlow = analytics.slowOrDeadStock.length > 0;
+    const slowTag = (reason: 'zero_sales' | 'low_stock' | 'critical_stock') =>
+      reason === 'critical_stock'
+        ? analyticsCopy.criticalStockTag
+        : reason === 'zero_sales'
+        ? analyticsCopy.zeroSalesTag
+        : analyticsCopy.lowStockTag;
     return (
       <div className="mt-2.5 rounded-xl border border-[#E5E7EB] bg-[#FAF9F6] p-3">
         <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-800">
           <BarChart3 className="h-3.5 w-3.5 text-[#F97316]" />
-          <span>Trending Items (Names Only · Delegate Scope)</span>
+          <span>{analyticsCopy.fastMovingTitle} (Names Only · Delegate Scope)</span>
         </div>
-        {analytics.topFastMoving.length > 0 ? (
+        {hasTop && (
           <ul className="mt-2 space-y-1 text-xs text-slate-800">
             {analytics.topFastMoving.map((item) => (
               <li key={item.skuId} className="truncate font-semibold">
@@ -47,7 +61,22 @@ export const InlineAnalyticsCard: React.FC<InlineAnalyticsCardProps> = ({
               </li>
             ))}
           </ul>
-        ) : (
+        )}
+        {hasSlow && (
+          <div className="mt-2 border-t border-[#E5E7EB] pt-2">
+            <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+              {analyticsCopy.slowDeadTitle}
+            </p>
+            <ul className="mt-1 space-y-1 text-xs text-slate-700">
+              {analytics.slowOrDeadStock.map((item) => (
+                <li key={item.skuId} className="truncate">
+                  • {item.canonicalName} ({slowTag(item.reason)})
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {!hasTop && !hasSlow && (
           <p className="mt-1.5 text-[11px] text-slate-500">
             Numeric sales, counts, and Hisab totals remain owner-only.
           </p>
@@ -250,6 +279,70 @@ export const InlineAnalyticsCard: React.FC<InlineAnalyticsCardProps> = ({
               </div>
             );
           })()}
+        </div>
+      )}
+
+      {kind === 'analytics' && (
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-800">
+              <BarChart3 className="h-3.5 w-3.5 text-[#F97316]" />
+              {analyticsCopy.title}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 tabular-nums">
+            <div className="rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-2">
+              <span className="block text-[10px] font-medium text-slate-500">
+                {analyticsCopy.branchValueTitle}
+              </span>
+              <span className="font-mono text-sm font-bold text-slate-900">
+                ₹
+                {Math.round(
+                  analytics.branchInventoryValues.reduce((s, b) => s + b.totalValueInr, 0)
+                ).toLocaleString('en-IN')}
+              </span>
+            </div>
+            <div className="rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-2">
+              <span className="block text-[10px] font-medium text-slate-500">
+                {copy.inlineSalesTitle}
+              </span>
+              <span className="font-mono text-sm font-bold text-[#F97316]">
+                ₹{Math.round(analytics.paymentModeSplit.totalInr).toLocaleString('en-IN')}
+              </span>
+            </div>
+          </div>
+
+          {analytics.branchInventoryValues.length > 0 && (
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+              {analytics.branchInventoryValues.map((b) => (
+                <div
+                  key={b.locationId}
+                  className="rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-[11px] tabular-nums"
+                >
+                  <span className="block truncate font-semibold text-slate-700">
+                    {b.locationName}
+                  </span>
+                  <span className="font-mono font-bold text-slate-900">
+                    ₹{Math.round(b.totalValueInr).toLocaleString('en-IN')}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {timeSaved && timeSaved.tasksTimed > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-orange-200 bg-orange-50/70 px-2.5 py-1.5 text-[11px] text-slate-800 tabular-nums">
+              <span className="inline-flex items-center gap-1 font-semibold">
+                <Clock className="h-3 w-3 text-[#F97316]" />
+                {uxCopy.timeSavedTitle}:
+              </span>
+              <span className="font-mono font-bold text-slate-900">
+                {uxCopy.totalSavedLabel} {formatSavedDurationHuman(timeSaved.totalSavedSec)} ·{' '}
+                {timeSaved.avgSpeedupX}x
+              </span>
+            </div>
+          )}
         </div>
       )}
 
