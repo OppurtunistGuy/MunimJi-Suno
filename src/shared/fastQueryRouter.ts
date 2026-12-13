@@ -240,13 +240,13 @@ const ANALYTICS_PAYMENT_SPLIT_RE =
   /\b(payment\s*(?:mode\s*)?split|payment\s*modes?|upi\s*(?:vs|versus|aur|and)\s*cash|cash\s*(?:vs|versus|aur|and)\s*upi|upi\s*cash\s*(?:ratio|share|split|percent|pct))\b|पेमेंट स्प्लिट|पेमेंट मोड/i;
 
 const ANALYTICS_TOP_FAST_RE =
-  /\b(top\s*5|top\s*five|trending|fast\s*moving|fast\s*movers?|top\s*movers?|top\s*selling|best\s*selling|sabse\s*zyada\s*(?:bik|bikne|chalta|chalne))\b|टॉप 5|ट्रेंडिंग|तेज़ बिकने|जास्त विक्री/i;
+  /\b(top\s*5|top\s*five|trending|fast\s*moving|fast\s*movers?|top\s*movers?|top\s*selling|best\s*selling|most\s*revenue|highest\s*revenue|sabse\s*zyada\s*(?:bik\w*|chal\w*))\b|टॉप 5|ट्रेंडिंग|तेज़ बिकने|जास्त विक्री/i;
 
 const ANALYTICS_SLOW_DEAD_RE =
   /\b(slow\s*(?:moving|stock|items?)|dead\s*stock|top\s*losers?|zero\s*sales?|unmoving|nahi\s*bik\s*raha|bik\s*nahi|kam\s*bik|stock\s*alerts?|critical\s*stock\s*alerts?)\b|धीमा स्टॉक|डेड स्टॉक|नहीं बिक रहा|शून्य बिक्री/i;
 
 const ANALYTICS_BRANCH_VAL_RE =
-  /\b(branch\s*(?:wise\s*)?(?:inventory\s*)?valu(?:e|ation)|inventory\s*valu(?:e|ation)|stock\s*valu(?:e|ation)|maal\s*ki\s*(?:keemat|kimat|value)|godown\s*value|kitne\s*(?:rupaye|paise|rupees)\s*ka\s*maal|stock\s*worth)\b|इन्वेंटरी वैल्यू|माल की कीमत|स्टॉक वैल्यू|शाखा मूल्य/i;
+  /\b(branch\s*(?:wise\s*)?(?:inventory\s*)?valu(?:e|ation)|inventory\s*valu(?:e|ation)|stock\s*valu(?:e|ation)|(?:stock|inventory|maal)\s*(?:money|worth|keemat|kimat|value)|(?:worth|value|money)\s*(?:sitting\s*)?(?:in|at|across)\s*(?:each|every|all)\s*branch(?:es)?|godown\s*value|kitne\s*(?:rupaye|paise|rupees)\s*ka\s*maal)\b|इन्वेंटरी वैल्यू|माल की कीमत|स्टॉक वैल्यू|शाखा मूल्य/i;
 
 const ANALYTICS_TIME_SAVED_RE =
   /\b(time\s*saved|hours?\s*saved|minutes?\s*saved|speed\s*up|speedup|kitna\s*(?:time|samay|waqt)\s*(?:bacha|bachaya)|time\s*roi|faster\s*than\s*manual|tasks?\s*timed)\b|समय बचा|टाइम बचा|कितना समय बचाया/i;
