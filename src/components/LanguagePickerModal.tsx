@@ -62,15 +62,20 @@ export const LanguagePickerModal: React.FC<LanguagePickerModalProps> = ({
               )}
             </div>
 
-            {isFirstLaunch && (
-              <div className="mt-3 rounded-xl bg-orange-50 border border-orange-200 px-3 py-2 text-xs font-medium text-orange-800">
-                {copy.firstLaunchNote}
-              </div>
-            )}
+            <div className="mt-3 rounded-xl border border-orange-200 bg-orange-50/80 px-3 py-2 text-xs leading-relaxed text-slate-700">
+              <span className="font-bold text-[#F97316]">Output Language:</span>{' '}
+              {isFirstLaunch
+                ? copy.firstLaunchNote
+                : 'Ask by voice or text in any Indian language — Munim Ji always answers & speaks in the output language you pick below.'}
+            </div>
 
             <div className="mt-4 grid grid-cols-2 gap-3">
               {LANGUAGE_META.map((meta) => {
                 const isSelected = meta.code === currentLang;
+                const subLabel =
+                  meta.code === 'en'
+                    ? 'Optional · English'
+                    : `${meta.regionHint} · ${meta.englishName}`;
                 return (
                   <button
                     key={meta.code}
@@ -87,7 +92,7 @@ export const LanguagePickerModal: React.FC<LanguagePickerModalProps> = ({
                         {meta.nativeName}
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5 truncate">
-                        {meta.regionHint} · {meta.englishName}
+                        {subLabel}
                       </div>
                     </div>
                     {isSelected && (

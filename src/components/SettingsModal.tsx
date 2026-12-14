@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Database,
   ExternalLink,
   FileSpreadsheet,
@@ -65,6 +67,8 @@ interface SettingsModalProps {
   onOpenLegalTerms: () => void;
   isSuperUser?: boolean;
   superUserEmail?: string | null;
+  showSuperUserBanner?: boolean;
+  onToggleSuperUserBanner?: () => void;
   sampleLoadBusy?: boolean;
   onLoadSampleData?: () => Promise<void>;
   onOpenAdminDirect?: () => void;
@@ -105,6 +109,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenLegalTerms,
   isSuperUser = false,
   superUserEmail = null,
+  showSuperUserBanner = false,
+  onToggleSuperUserBanner,
   sampleLoadBusy = false,
   onLoadSampleData,
   onOpenAdminDirect,
@@ -121,6 +127,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [manualSheetId, setManualSheetId] = useState('');
   const [confirmSyncStep, setConfirmSyncStep] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
   const [testingNoise, setTestingNoise] = useState(false);
   const [noiseResult, setNoiseResult] = useState<{
     avgRms: number;
@@ -674,7 +681,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Super User Testing Workspace (only verified nik.patil4696@gmail.com in Live Mode) */}
           {isSuperUser && !isJuryMode && (
-            <section className="rounded-xl border border-orange-200 bg-orange-50/60 p-4">
+            <section className="rounded-xl border border-orange-200 bg-orange-50/60 p-4 space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -690,7 +697,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <Database className="h-5 w-5 shrink-0 text-[#F97316]" />
               </div>
 
-              <div className="mt-3 flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {onLoadSampleData && (
                   <button
                     type="button"
@@ -716,6 +723,96 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <span>Open Admin Console</span>
                   </button>
                 )}
+              </div>
+
+              {onToggleSuperUserBanner && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-orange-200 bg-white px-3 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900">
+                      Main-Screen Super User Bar &amp; Test Presets
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Keep OFF during Business Owner / Investor demos for a clean screen.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onToggleSuperUserBanner}
+                    className={`min-h-[32px] shrink-0 rounded-lg px-3 text-xs font-bold transition cursor-pointer ${
+                      showSuperUserBanner
+                        ? 'bg-[#F97316] text-white'
+                        : 'border border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {showSuperUserBanner ? 'Visible (ON)' : 'Hidden (Demo Safe)'}
+                  </button>
+                </div>
+              )}
+
+              {/* Dedicated Shareable Environment Links */}
+              <div className="rounded-xl border border-orange-200 bg-white p-3 space-y-2">
+                <p className="text-xs font-bold text-slate-900">
+                  Separate Demo &amp; Testing Links
+                </p>
+                {(
+                  [
+                    {
+                      id: 'demo',
+                      label: 'Owner / Investor Demo (Clean Live UI, no Super User tag)',
+                      path: '/?demo=1',
+                    },
+                    {
+                      id: 'jury',
+                      label: 'No-Login Jury / Investor Sandbox (No Google Sign-In needed)',
+                      path: '/?jury=1',
+                    },
+                    {
+                      id: 'super',
+                      label: 'Super User Testing Mode (Shows top toolbar & test presets)',
+                      path: '/?superuser=1',
+                    },
+                  ] as const
+                ).map((linkItem) => {
+                  const fullUrl =
+                    typeof window !== 'undefined'
+                      ? `${window.location.origin}${linkItem.path}`
+                      : linkItem.path;
+                  return (
+                    <div
+                      key={linkItem.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-[#FAF9F6] px-2.5 py-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-bold text-slate-800">{linkItem.label}</p>
+                        <p className="truncate font-mono text-[10px] text-slate-500">{fullUrl}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                            void navigator.clipboard.writeText(fullUrl).then(() => {
+                              setCopiedLinkId(linkItem.id);
+                              setTimeout(() => setCopiedLinkId(null), 1800);
+                            });
+                          }
+                        }}
+                        className="inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:border-[#F97316] hover:text-[#F97316] cursor-pointer"
+                      >
+                        {copiedLinkId === linkItem.id ? (
+                          <>
+                            <Check className="h-3 w-3 text-[#16A34A]" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </section>
           )}

@@ -204,6 +204,9 @@ export class LiveAudioController {
   private activeStreamAbort: AbortController | null = null;
   private pendingPcmQueue: string[] = [];
   private drainingPcmQueue = false;
+  private playbackEpoch = 0;
+  private ackEpoch = 0;
+  private activePlaybackKind: 'none' | 'live_ws' | 'tts_stream' | 'tts_wav' = 'none';
   private sessionSeq = 0;
   private speaking = false;
   private capturing = false;
@@ -211,6 +214,7 @@ export class LiveAudioController {
   private onPlaybackBlocked?: () => void;
   private onRmsLevel?: (rms: number) => void;
   private onSpeechBargeIn?: () => void;
+  private onLiveAudioTakeover?: () => void;
   private playbackBlockedNotified = false;
   private frameHandler: ((base64Pcm: string, rmsLevel: number) => void) | null = null;
   private vadThreshold = 0.008;
@@ -257,6 +261,22 @@ export class LiveAudioController {
 
   public setOnSpeechBargeIn(cb?: () => void): void {
     this.onSpeechBargeIn = cb;
+  }
+
+  public setOnLiveAudioTakeover(cb?: () => void): void {
+    this.onLiveAudioTakeover = cb;
+  }
+
+  public getPlaybackEpoch(): number {
+    return this.playbackEpoch;
+  }
+
+  public getActivePlaybackKind(): 'none' | 'live_ws' | 'tts_stream' | 'tts_wav' {
+    return this.activePlaybackKind;
+  }
+
+  public isSpeaking(): boolean {
+    return this.speaking || this.activeSources.size > 0 || Boolean(this.activeHtmlAudio);
   }
 
   private ensureOutputPipeline(): AudioContext {
@@ -838,6 +858,23 @@ export class LiveAudioController {
   }
 
   public playPcm24kChunk(base64Pcm: string): void {
+    if (!base64Pcm) return;
+    this.cancelInstantAck();
+    // Strict single-voice takeover: if Gemini TTS / WAV / HTML audio was playing, stop it before Live WS speaks
+    if (this.activePlaybackKind !== 'live_ws') {
+      if (
+        this.activePlaybackKind !== 'none' ||
+        this.activeSources.size > 0 ||
+        Boolean(this.activeHtmlAudio) ||
+        Boolean(this.activeStreamAbort)
+      ) {
+        this.stopPlayback();
+      }
+      this.activePlaybackKind = 'live_ws';
+      this.onLiveAudioTakeover?.();
+    }
+
+    const myEpoch = this.playbackEpoch;
     const outCtx = this.ensureOutputPipeline();
     if (outCtx.state !== 'running') {
       if (this.pendingPcmQueue.length < 180) {
@@ -846,6 +883,7 @@ export class LiveAudioController {
       void outCtx
         .resume()
         .then(() => {
+          if (myEpoch !== this.playbackEpoch || this.activePlaybackKind !== 'live_ws') return;
           this.playbackBlockedNotified = false;
           this.flushPendingPcmQueue();
         })
@@ -853,7 +891,12 @@ export class LiveAudioController {
       if (!this.playbackBlockedNotified) {
         this.playbackBlockedNotified = true;
         window.setTimeout(() => {
-          if (this.outputCtx && this.outputCtx.state !== 'running' && this.pendingPcmQueue.length > 0) {
+          if (
+            myEpoch === this.playbackEpoch &&
+            this.outputCtx &&
+            this.outputCtx.state !== 'running' &&
+            this.pendingPcmQueue.length > 0
+          ) {
             this.onPlaybackBlocked?.();
           }
         }, 350);
@@ -877,6 +920,7 @@ export class LiveAudioController {
   };
 
   public cancelInstantAck(): void {
+    this.ackEpoch += 1;
     try {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -886,37 +930,21 @@ export class LiveAudioController {
     }
   }
 
-  public playInstantAck(text: string, langCode: string): void {
-    const clean = text.trim();
-    if (!clean) return;
-    try {
-      if (
-        typeof window === 'undefined' ||
-        !('speechSynthesis' in window) ||
-        typeof SpeechSynthesisUtterance === 'undefined'
-      ) {
-        return;
-      }
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(clean);
-      utter.lang = LiveAudioController.ACK_LOCALE_BY_LANG[langCode] || 'hi-IN';
-      utter.rate = 1.08;
-      utter.volume = 0.85;
-      window.speechSynthesis.speak(utter);
-    } catch {
-      // ignore Web Speech API errors
-    }
+  public playInstantAck(_text: string, _langCode: string): void {
+    this.cancelInstantAck();
   }
 
   public async playWavBase64(base64Wav: string, mimeType = 'audio/wav'): Promise<boolean> {
     if (!base64Wav) return false;
-    this.cancelInstantAck();
     this.stopPlayback();
+    const myEpoch = this.playbackEpoch;
+    this.activePlaybackKind = 'tts_wav';
     const outCtx = this.ensureOutputPipeline();
     try {
       if (outCtx.state === 'suspended') {
         await outCtx.resume().catch(() => {});
       }
+      if (myEpoch !== this.playbackEpoch) return false;
       if (outCtx.state === 'running') {
         const normalized = base64Wav.replace(/-/g, '+').replace(/_/g, '/').replace(/\s+/g, '');
         const binary = atob(normalized);
@@ -925,6 +953,7 @@ export class LiveAudioController {
           bytes[i] = binary.charCodeAt(i);
         }
         const audioBuf = await outCtx.decodeAudioData(bytes.buffer.slice(0));
+        if (myEpoch !== this.playbackEpoch) return false;
         const src = outCtx.createBufferSource();
         src.buffer = audioBuf;
         src.connect(this.outputGain || outCtx.destination);
@@ -937,17 +966,22 @@ export class LiveAudioController {
         return await new Promise<boolean>((resolve) => {
           src.onended = () => {
             this.activeSources.delete(src);
+            if (myEpoch === this.playbackEpoch && this.activeSources.size === 0 && !this.activeHtmlAudio) {
+              this.activePlaybackKind = 'none';
+            }
             this.updateSpeakingState();
-            resolve(true);
+            resolve(myEpoch === this.playbackEpoch);
           };
           src.start(startAt);
           this.nextStartTime = startAt + audioBuf.duration;
         });
       }
     } catch {
+      if (myEpoch !== this.playbackEpoch) return false;
       // Fall back to <audio> element below
     }
 
+    if (myEpoch !== this.playbackEpoch) return false;
     return await new Promise<boolean>((resolve) => {
       try {
         const audioEl = new Audio(`data:${mimeType};base64,${base64Wav}`);
@@ -956,9 +990,12 @@ export class LiveAudioController {
         const cleanup = (ok: boolean) => {
           if (this.activeHtmlAudio === audioEl) {
             this.activeHtmlAudio = null;
+            if (myEpoch === this.playbackEpoch && this.activeSources.size === 0) {
+              this.activePlaybackKind = 'none';
+            }
             this.updateSpeakingState();
           }
-          resolve(ok);
+          resolve(ok && myEpoch === this.playbackEpoch);
         };
         audioEl.onended = () => cleanup(true);
         audioEl.onerror = () => cleanup(false);
@@ -1055,24 +1092,33 @@ export class LiveAudioController {
     isStillCurrent?: () => boolean
   ): Promise<boolean> {
     if (!response.body) return false;
-    this.cancelInstantAck();
     this.stopPlayback();
+    const myEpoch = this.playbackEpoch;
+    this.activePlaybackKind = 'tts_stream';
     if (abortController) {
       this.activeStreamAbort = abortController;
     }
+    const stillActive = () =>
+      myEpoch === this.playbackEpoch && (!isStillCurrent || isStillCurrent());
+
     const outCtx = this.ensureOutputPipeline();
     if (outCtx.state === 'suspended') {
       await outCtx.resume().catch(() => {});
     }
 
     const reader = response.body.getReader();
+    if (!stillActive()) {
+      await reader.cancel().catch(() => {});
+      return false;
+    }
+
     let leftoverByte: number | null = null;
     let pendingBytes: Uint8Array[] = [];
     let pendingLength = 0;
     const drainWaits: Promise<void>[] = [];
 
     const flushPending = (force = false) => {
-      if (isStillCurrent && !isStillCurrent()) return;
+      if (!stillActive()) return;
       if (pendingLength === 0) return;
       if (!force && pendingLength < 4800) return; // ~100ms chunks for low-latency smooth scheduling
 
@@ -1091,7 +1137,7 @@ export class LiveAudioController {
 
     try {
       while (true) {
-        if (isStillCurrent && !isStillCurrent()) {
+        if (!stillActive()) {
           await reader.cancel().catch(() => {});
           return false;
         }
@@ -1120,10 +1166,20 @@ export class LiveAudioController {
         }
       }
 
+      if (!stillActive()) {
+        return false;
+      }
       flushPending(true);
       await Promise.all(drainWaits);
-      return !(isStillCurrent && !isStillCurrent());
+      const completed = stillActive();
+      if (completed && this.activeSources.size === 0 && !this.activeHtmlAudio) {
+        this.activePlaybackKind = 'none';
+      }
+      return completed;
     } catch {
+      if (myEpoch === this.playbackEpoch) {
+        this.stopPlayback();
+      }
       return false;
     } finally {
       if (this.activeStreamAbort === abortController) {
@@ -1134,6 +1190,8 @@ export class LiveAudioController {
 
   // Immediate <100ms barge-in queue flush
   public stopPlayback(): void {
+    this.playbackEpoch += 1;
+    this.activePlaybackKind = 'none';
     this.cancelInstantAck();
     this.pendingPcmQueue = [];
     this.bargeInConsecutiveFrames = 0;

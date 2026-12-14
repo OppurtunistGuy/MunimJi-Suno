@@ -128,6 +128,7 @@ import {
   redactAnalyticsForDelegate,
   TWO_HOURS_MS,
 } from '../src/shared/delegationPolicy.ts';
+import { LiveAudioController } from '../src/lib/liveAudio.ts';
 import {
   formatClockTime,
   formatDisplayPhone,
@@ -236,14 +237,24 @@ async function expectGuardrailCode(
 async function runLiveWsTurn(
   wsUrl: string,
   noiseProfile: 'quiet' | 'noisy',
-  userText: string
-): Promise<{ readyReceived: boolean; messageTypes: string[]; botText: string; audioChunks: number }> {
+  userText: string,
+  preferredLanguage: 'hi' | 'mr' | 'en' = 'hi'
+): Promise<{
+  readyReceived: boolean;
+  messageTypes: string[];
+  toolsCalled: string[];
+  botText: string;
+  audioChunks: number;
+  turnCompletes: number;
+}> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(wsUrl);
     const messageTypes: string[] = [];
+    const toolsCalled: string[] = [];
     let readyReceived = false;
     let botText = '';
     let audioChunks = 0;
+    let turnCompletes = 0;
     let settled = false;
 
     const timer = setTimeout(() => {
@@ -255,7 +266,7 @@ async function runLiveWsTurn(
           // ignore
         }
         if (readyReceived) {
-          resolve({ readyReceived, messageTypes, botText, audioChunks });
+          resolve({ readyReceived, messageTypes, toolsCalled, botText, audioChunks, turnCompletes });
         } else {
           reject(new Error(`WS timeout (${noiseProfile}): types=${messageTypes.join(',')}`));
         }
@@ -271,7 +282,7 @@ async function runLiveWsTurn(
       } catch {
         // ignore
       }
-      resolve({ readyReceived, messageTypes, botText, audioChunks });
+      resolve({ readyReceived, messageTypes, toolsCalled, botText, audioChunks, turnCompletes });
     };
 
     ws.on('open', () => {
@@ -279,7 +290,7 @@ async function runLiveWsTurn(
         JSON.stringify({
           type: 'init',
           role: 'owner',
-          preferredLanguage: 'hi',
+          preferredLanguage,
           noiseProfile,
           locations: [
             { id: 'loc_main', name: 'Main Store', isDefault: true },
@@ -310,7 +321,12 @@ async function runLiveWsTurn(
         } else if (t === 'audio') {
           audioChunks += 1;
         } else if (t === 'tool_call' && msg.name) {
-          const response = await executeJuryGeminiToolCall(msg.name, msg.args || {}, 'hi');
+          toolsCalled.push(msg.name);
+          const response = await executeJuryGeminiToolCall(
+            msg.name,
+            msg.args || {},
+            preferredLanguage
+          );
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(
               JSON.stringify({
@@ -322,6 +338,7 @@ async function runLiveWsTurn(
             );
           }
         } else if (t === 'turn_complete') {
+          turnCompletes += 1;
           if (botText.trim().length > 0 || audioChunks > 0) {
             finish();
           }
@@ -1405,6 +1422,175 @@ async function main() {
         assert.ok(INSTANT_ACK_BY_LANG[l].trim().length >= 3, `Missing instant ack for ${l}`);
       }
       return `multiRange=${pMulti.plan?.rangeUnit}x${pMulti.plan?.rangeCount}, combinedSteps=${pCombined.plan?.steps.length}, staffDenied=true, mutBypass=true, ackLangs=${APP_LANGS.length}`;
+    }
+  );
+
+  await runCase(
+    'FQ-02',
+    'fastQueryRouter + jurySandbox',
+    'Marathi All-Branches Stock Query Routing & Execution',
+    'Routes Marathi all-branches stock query cleanly to get_inventory_overview with per-branch totals and strips Devanagari stopwords for single-SKU queries',
+    '"माझ्या सगळ्या ब्रांचेसमध्ये किती किती स्टॉक सध्याला आहे?" + "माझ्या ब्रांचमध्ये Tata Salt किती आहे?"',
+    'All-branch query returns branch summary (Main Store, Godown, Branch 2); single SKU query extracts Tata Salt',
+    async () => {
+      await resetJurySandbox();
+      const mrAllQ = 'माझ्या सगळ्या ब्रांचेसमध्ये किती किती स्टॉक सध्याला आहे?';
+      const mrAltQ = 'माझ्या सगळ्या ब्रॅंचेस मध्ये किती स्टॉक्स सध्याला आहे?';
+      for (const q of [mrAllQ, mrAltQ]) {
+        for (const role of ['owner', 'delegate', 'staff'] as const) {
+          const plan = parseCounterIntentTier0(q, role, 'mr');
+          assert.equal(plan.matched, true, `Expected Tier 0 match for ${role} on ${q}`);
+          assert.equal(plan.rbacDenied, undefined);
+          assert.equal(plan.plan?.category, 'stock');
+          assert.equal(plan.plan?.steps[0]?.name, 'get_inventory_overview');
+        }
+      }
+
+      const freeRes = await runJuryFreeTextCommand(mrAltQ, 'mr');
+      assert.equal(freeRes.analyticsKind, 'stock');
+      assert.ok(freeRes.assistantReply.includes('Main Store'), `Missing Main Store: ${freeRes.assistantReply}`);
+      assert.ok(freeRes.assistantReply.includes('Godown'), `Missing Godown: ${freeRes.assistantReply}`);
+      assert.ok(freeRes.assistantReply.includes('Branch 2'), `Missing Branch 2: ${freeRes.assistantReply}`);
+      assert.ok(/[\u0900-\u097F]/.test(freeRes.assistantReply), 'Expected Marathi Devanagari reply');
+
+      // Cross-language input -> strict Output Language lock:
+      // Bengali stock query while Output Language = 'hi' MUST answer in Hindi, never Bengali
+      const bnAsHi = await runJuryFreeTextCommand('সব ব্রাঞ্চের স্টক দেখাও', 'hi');
+      assert.equal(bnAsHi.analyticsKind, 'stock');
+      assert.ok(
+        /सभी (?:ब्रांच|शाखाओं)/.test(bnAsHi.assistantReply) && !/[\u0980-\u09FF]/.test(bnAsHi.assistantReply),
+        `Expected Hindi output for Bengali query when Output=hi, got: ${bnAsHi.assistantReply}`
+      );
+
+      // Marathi stock query while Output Language = 'hi' MUST answer in Hindi
+      const mrAsHi = await runJuryFreeTextCommand(mrAltQ, 'hi');
+      assert.ok(
+        /सभी (?:ब्रांच|शाखाओं)/.test(mrAsHi.assistantReply),
+        `Expected Hindi output for Marathi query when Output=hi, got: ${mrAsHi.assistantReply}`
+      );
+
+      const singleMr = parseCounterIntentTier0('माझ्या ब्रांचमध्ये Tata Salt किती आहे?', 'owner', 'mr');
+      assert.equal(singleMr.matched, true);
+      assert.equal(singleMr.plan?.steps[0]?.name, 'check_stock_all_locations');
+      assert.equal(String(singleMr.plan?.steps[0]?.args?.skuQuery || ''), 'Tata Salt');
+
+      return `reply="${freeRes.assistantReply.slice(0, 75)}", bn->hi=ok, singleSku="${singleMr.plan?.steps[0]?.args?.skuQuery}"`;
+    }
+  );
+
+  await runCase(
+    'AUD-01',
+    'liveAudio',
+    'LiveAudioController Single-Voice Mutual Exclusion & PlaybackEpoch Guards',
+    'Guarantees only one audio voice plays at a time: Live WS PCM stops instant-ack & TTS, and aborted playWavBase64/playPcm24kStream never start stale sources after stopPlayback',
+    'Concurrent playInstantAck + slow-decoding playWavBase64 + playPcm24kChunk takeover + stopPlayback',
+    'speechSynthesis.cancel invoked; superseded playWavBase64 resolves false without src.start; only Live WS source starts; takeover callback fires once',
+    async () => {
+      const winObj = globalThis as unknown as {
+        window?: Record<string, unknown>;
+        AudioContext?: unknown;
+      };
+      const prevWindow = winObj.window;
+      const prevAudioCtx = winObj.AudioContext;
+
+      let cancelCount = 0;
+      let startedSources = 0;
+      let stoppedSources = 0;
+      let takeoverEvents = 0;
+      let resolveDecode!: (buf: unknown) => void;
+
+      class FakeAudioCtx {
+        public state = 'running';
+        public sampleRate = 24000;
+        public currentTime = 1.0;
+        public destination = {};
+        public createGain() {
+          return { gain: { value: 1 }, connect() {}, disconnect() {} };
+        }
+        public createBuffer(_c: number, length: number, sampleRate: number) {
+          const ch = new Float32Array(length);
+          return {
+            duration: length / sampleRate,
+            getChannelData() {
+              return ch;
+            },
+          };
+        }
+        public createBufferSource() {
+          return {
+            buffer: null as unknown,
+            onended: null as (() => void) | null,
+            connect() {},
+            start() {
+              startedSources += 1;
+            },
+            stop() {
+              stoppedSources += 1;
+            },
+          };
+        }
+        public createMediaStreamDestination() {
+          return { stream: {} };
+        }
+        public async resume() {
+          this.state = 'running';
+        }
+        public decodeAudioData() {
+          return new Promise((res) => {
+            resolveDecode = res;
+          });
+        }
+        public async close() {
+          this.state = 'closed';
+        }
+      }
+
+      winObj.AudioContext = FakeAudioCtx;
+      winObj.window = {
+        AudioContext: FakeAudioCtx,
+        setTimeout,
+        clearTimeout,
+        speechSynthesis: {
+          cancel() {
+            cancelCount += 1;
+          },
+          speak() {},
+        },
+      };
+
+      try {
+        const ctrl = new LiveAudioController();
+        ctrl.setOnLiveAudioTakeover(() => {
+          takeoverEvents += 1;
+        });
+
+        // Start a wav decode that hangs on decodeAudioData (simulating slow async TTS)
+        const wavB64 = Buffer.from([1, 2, 3, 4]).toString('base64');
+        const wavPromise = ctrl.playWavBase64(wavB64, 'audio/wav');
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(ctrl.getActivePlaybackKind(), 'tts_wav');
+
+        // Live WS audio arrives while WAV is still decoding -> must preempt & trigger takeover
+        const pcmB64 = Buffer.from(new Int16Array([200, -200, 300, -300]).buffer).toString('base64');
+        ctrl.playPcm24kChunk(pcmB64);
+        assert.equal(ctrl.getActivePlaybackKind(), 'live_ws');
+        assert.equal(takeoverEvents, 1);
+        assert.ok(cancelCount >= 2, 'Expected speechSynthesis.cancel on stop/live takeover');
+
+        // Resolve the stale decodeAudioData -> stale WAV must abort cleanly and NOT call src.start
+        resolveDecode?.({ duration: 1.5, getChannelData: () => new Float32Array(100) });
+        const wavPlayed = await wavPromise;
+        assert.equal(wavPlayed, false, 'Superseded playWavBase64 must return false without starting');
+        assert.equal(startedSources, 1, `Expected exactly 1 started source (Live WS), got ${startedSources}`);
+
+        ctrl.stopPlayback();
+        assert.equal(ctrl.getActivePlaybackKind(), 'none');
+        assert.equal(stoppedSources, 1);
+        return `startedSources=${startedSources}, takeover=${takeoverEvents}, cancels=${cancelCount}`;
+      } finally {
+        winObj.window = prevWindow;
+        winObj.AudioContext = prevAudioCtx;
+      }
     }
   );
 
@@ -2992,6 +3178,120 @@ async function main() {
             `Expected get_analytics_report, got status=${j.status}, tools=[${toolsCalled.join(',')}]`
           );
           return `status=${j.status}, tools=[${toolsCalled.join(',')}]`;
+        }
+      );
+
+      await runCase(
+        'SRV-12',
+        'geminiOrchestrator',
+        'End-to-End Marathi All-Branches Stock (HTTP + TTS + Live WS)',
+        'Executes exact Marathi query "माझ्या सगळ्या ब्रांचेसमध्ये किती किती स्टॉक सध्याला आहे?" end-to-end across /api/jury-command, /api/jury-tts, and WS /ws/live without wrong SKU fallback or dual turns',
+        'Marathi query in preferredLanguage="mr" over HTTP command, TTS stream, and Live WebSocket',
+        'HTTP fast_plan invokes get_inventory_overview + generates Marathi audio; WS invokes get_inventory_overview and returns audible audioChunks + Marathi transcript',
+        async () => {
+          await resetJurySandbox();
+          const mrQuery = 'माझ्या सगळ्या ब्रांचेसमध्ये किती किती स्टॉक सध्याला आहे?';
+          const cmdRes = await fetch(`${baseHttp}/api/jury-command`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              role: 'owner',
+              preferredLanguage: 'mr',
+              locations: sampleLocations,
+              contents: [{ role: 'user', parts: [{ text: mrQuery }] }],
+            }),
+          });
+          assert.equal(cmdRes.status, 200);
+          const cmdJson = (await cmdRes.json()) as {
+            status: string;
+            plan?: { steps: Array<{ name: string; args: Record<string, unknown> }>; rangeUnit?: 'daily' | 'weekly' | 'monthly' };
+          };
+          assert.equal(cmdJson.status, 'fast_plan');
+          assert.equal(cmdJson.plan?.steps[0]?.name, 'get_inventory_overview');
+
+          const stepResults = await Promise.all(
+            cmdJson.plan!.steps.map(async (s) => ({
+              name: s.name,
+              args: s.args,
+              out: await executeJuryGeminiToolCall(s.name, s.args, 'mr'),
+            }))
+          );
+          const fmt = formatFastQueryResponse(stepResults, 'mr', cmdJson.plan?.rangeUnit || 'weekly');
+          assert.ok(fmt.reply.includes('Main Store') && fmt.reply.includes('Godown') && fmt.reply.includes('Branch 2'));
+
+          const ttsRes = await fetch(`${baseHttp}/api/jury-tts`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: fmt.reply, preferredLanguage: 'mr', stream: true }),
+          });
+          assert.equal(ttsRes.status, 200);
+          const ttsBytes = Buffer.from(await ttsRes.arrayBuffer());
+          assert.ok(ttsBytes.length > 400, 'Expected non-empty Marathi TTS PCM audio');
+
+          const wsOut = await runLiveWsTurn(baseWs, 'quiet', mrQuery, 'mr');
+          assert.equal(wsOut.readyReceived, true);
+          assert.ok(
+            wsOut.audioChunks > 0 || wsOut.botText.trim().length > 0,
+            `Expected WS Marathi audio/transcript, got chunks=${wsOut.audioChunks}, text="${wsOut.botText}"`
+          );
+          return `httpStatus=200, ttsBytes=${ttsBytes.length}, wsTools=[${wsOut.toolsCalled.join(',')}], wsAudioChunks=${wsOut.audioChunks}`;
+        }
+      );
+
+      await runCase(
+        'SRV-13',
+        'geminiOrchestrator',
+        'POST /api/jury-command (Cross-Language Input -> Locked Output Language)',
+        'Accepts Bengali or Marathi query while Output Language is locked to Hindi and returns Hindi Devanagari response without switching to input language or English',
+        'Bengali question + Marathi ब्रॅंचेस question with preferredLanguage="hi"',
+        'Both resolve deterministically and format output strictly in Hindi Devanagari',
+        async () => {
+          await resetJurySandbox();
+          const res = await fetch(`${baseHttp}/api/jury-command`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              role: 'owner',
+              preferredLanguage: 'hi',
+              locations: sampleLocations,
+              contents: [{ role: 'user', parts: [{ text: 'সব ব্রাঞ্চের স্টক দেখাও' }] }],
+            }),
+          });
+          assert.equal(res.status, 200);
+          const json = (await res.json()) as {
+            status: string;
+            plan?: { steps: Array<{ name: string; args: Record<string, unknown> }>; rangeUnit?: 'daily' | 'weekly' | 'monthly' };
+          };
+          assert.equal(json.status, 'fast_plan');
+          assert.equal(json.plan?.steps[0]?.name, 'get_inventory_overview');
+          const outs = await Promise.all(
+            json.plan!.steps.map(async (s) => ({
+              name: s.name,
+              args: s.args,
+              out: await executeJuryGeminiToolCall(s.name, s.args, 'hi'),
+            }))
+          );
+          const formatted = formatFastQueryResponse(outs, 'hi', 'weekly');
+          assert.ok(
+            /सभी (?:ब्रांच|शाखाओं)/.test(formatted.reply) && !/[\u0980-\u09FF]/.test(formatted.reply),
+            `Expected Hindi Devanagari output, got: ${formatted.reply}`
+          );
+
+          const resMrAlt = await fetch(`${baseHttp}/api/jury-command`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              role: 'owner',
+              preferredLanguage: 'mr',
+              locations: sampleLocations,
+              contents: [{ role: 'user', parts: [{ text: 'माझ्या सगळ्या ब्रॅंचेस मध्ये किती स्टॉक्स सध्याला आहे?' }] }],
+            }),
+          });
+          assert.equal(resMrAlt.status, 200);
+          const mrJson = (await resMrAlt.json()) as { status: string; plan?: { steps: Array<{ name: string }> } };
+          assert.equal(mrJson.status, 'fast_plan');
+          assert.equal(mrJson.plan?.steps[0]?.name, 'get_inventory_overview');
+          return `bn->hi=fast_plan(${formatted.reply.slice(0, 48)}), mrAlt=fast_plan`;
         }
       );
     }

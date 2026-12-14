@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { CheckCircle2, Clock, History, RotateCcw, ShieldAlert } from 'lucide-react';
 import { formatClockTime } from '../lib/formatters';
 import { UI_COPY, type AppLang } from '../lib/i18n';
+import { getRuntimeMessages } from '../shared/localizedRuntimeMessages';
 import type { AbuseAuditEventDTO, ShopBootstrapDTO, VoiceLogRowDTO } from '../shared/toolsContract';
 
 interface VoiceLogsViewProps {
@@ -95,6 +96,7 @@ export const VoiceLogsView: React.FC<VoiceLogsViewProps> = ({
 }) => {
   const isDelegate = data.user.activeRole === 'delegate';
   const copy = UI_COPY[lang].logs;
+  const rm = getRuntimeMessages(lang);
   const timeline = useMemo(() => buildTimelineEntries(data.voiceLogs), [data.voiceLogs]);
 
   return (
@@ -207,7 +209,7 @@ export const VoiceLogsView: React.FC<VoiceLogsViewProps> = ({
 
         {abuseAuditLogs.length === 0 ? (
           <p className="py-5 text-center text-xs text-slate-500">
-            No abusive or profane language incidents recorded. Multilingual guardrail protection is active.
+            {rm.logsNoAbuseRecorded}
           </p>
         ) : (
           <ul className="mt-3 space-y-2.5">

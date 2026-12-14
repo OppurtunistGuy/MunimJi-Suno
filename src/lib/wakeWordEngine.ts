@@ -51,6 +51,10 @@ const BCP47_BY_LANG: Record<AppLang, string> = {
   en: 'en-IN',
 };
 
+export function getSpeechRecognitionLocale(lang: AppLang): string {
+  return BCP47_BY_LANG[lang] || 'hi-IN';
+}
+
 function getSpeechRecCtor(): BrowserSpeechRecCtor | null {
   if (typeof window === 'undefined') return null;
   const win = window as unknown as {
@@ -92,6 +96,10 @@ export class WakeWordEngine {
 
   public isRunning(): boolean {
     return this.active;
+  }
+
+  public getActiveLocale(): string {
+    return getSpeechRecognitionLocale(this.options?.lang || 'hi');
   }
 
   public updateConfig(patch: Partial<Pick<WakeEngineOptions, 'lang' | 'wakeWord' | 'stopKeywords'>>): void {

@@ -2,6 +2,7 @@ import {
   formatStructuredPeriodSummary,
   type RollupPeriodType,
 } from './periodSummary.ts';
+import { getRuntimeMessages } from './localizedRuntimeMessages.ts';
 import {
   normalizeAppLang,
   type AnalyticsReportDTO,
@@ -137,22 +138,25 @@ const MUTATION_GUARD_RE =
   /\b(add|deduct|remove|sell|sold|transfer|move|shift|undo|revert|cancel|confirm|remind|reminder|whatsapp|mila|mile|diya|diye|becha|bechi|nikala|aaya|aayi|ghatao|badhao|jodo|bhejo|entry|log|collect|settle)\b|(\+\d|-\d)|जोड़|जोडा|बढ़ा|वाढवा|बेच|कमी|घटा|निकाल|ट्रांसफर|ट्रान्सफर|पाठवा|हलवा|उमेरो|વધારો|યાદ/i;
 
 const SALES_RE =
-  /\b(sale|sales|kamai|bikri|revenue|earning|turnover|galla|becha|collection)\b|बिक्री|सेल|कमाई|विक्री|વેચાણ|వెచ్చా|అమ్మకాలు|ಮಾರಾಟ|বিক্রি|விற்பனை/i;
+  /\b(sale|sales|kamai|bikri|revenue|earning|turnover|galla|becha|collection)\b|(?:is|iss|aaj|is\s+hafte|is\s+mahine|mahine|hafte|this\s+month|this\s+week|today)\s+(?:ka|ki|ke|chi|cha|che)?\s*(?:total|kul|hisab|ekun)\b|बिक्री|सेल|कमाई|विक्री|વેચાણ|వెచ్చా|అమ్మకాలు|ಮಾರಾಟ|বিক্রি|விற்பனை|(?:इस|या|આ|ఈ|ಈ|এই|இந்த)\s*(?:महीने|माह|महिन्या|महिना|हफ्ते|आज)[^\n]*(?:कुल|टोटल|एकूण|કુલ|మొత్తం|ಒಟ್ಟು|মোট|மொத்த)/i;
 
 const CASHFLOW_RE =
-  /\b(udhaar|udhar|credit|dues|pending|receivable|receivables|payable|payables|cashflow|cash flow|baaki|baki|hisaab|hisab|vasooli|dena|lena)\b|उधार|बाकी|हिसाब|ઉધાર|బాకీ|ಬಾಕಿ|বাকি|கடன்/i;
+  /\b(udhaar|udhar|credit|dues|pending|receivable|receivables|payable|payables|cashflow|cash flow|baaki|baki|hisaab|hisab|vasooli|dena|lena|overdue)\b|उधार|बाकी|हिसाब|हिशोब|ઉધાર|బాకీ|ಬಾಕಿ|বাকি|கடன்/i;
+
+const AGGREGATE_CASHFLOW_RE =
+  /\b(sabse|zyada|jyada|jasta|highest|most|top|total|kul|ekun|all|sab|sarv|sagle|briefing|summary|cashflow|cash flow|payable|payables|receivable|receivables|hisab|hisaab|vasooli|morning|evening|routine|9:30)\b|सबसे|ज्यादा|जास्त|सगळ्यात|कुल|एकूण|सभी|सर्व|हिसाब|हिशोब/i;
 
 const LOW_STOCK_RE =
-  /\b(low stock|low|critical|shortage|reorder|khatam|kam|empty|out of stock|alert|alerts)\b|कम|खत्म|कम स्टॉक/i;
+  /\b(low stock|low|critical|shortage|reorder|khatam|kam|empty|out of stock|alert|alerts)\b|कम|कमी|खत्म|कम स्टॉक|कमी स्टॉक|ओछो/i;
 
 const ALL_STOCK_RE =
-  /\b(inventory overview|all stock|sabhi stock|sab stock|saara stock|pure dukan ka stock|godown stock|branch stock|list stock)\b/i;
+  /\b(inventory overview|all stock|all branch(?:es)?|every branch|each branch|branch[- ]?wise stock|all locations|sabhi stock|sab stock|saara stock|sara stock|pura stock|poora stock|pure dukan ka stock|sabhi branch(?:es)?|har branch|godown stock|branch stock|list stock|total stock|overall stock|store stock|all items)\b|(?:सगळ्या|सर्व|सारे|सभी|हर|प्रत्येक)\s+(?:ब्रांचेस|ब्रांच|ब्रॅंचेस|ब्रॅंच|ब्रँचेस|ब्रँच|शाखां|शाखा|दुकानां|दुकान|ठिकाण|जगह|स्टोर)\s*(?:मध्ये|वर|तील|चा|चे|ची|के|में|पर)?[^\n]*(?:स्टॉक्स|स्टॉक|स्टाॅक्स|स्टाॅक|माल|इन्व्हेंटरी|इन्वेंटरी)|(?:सगळा|सारा|पूर्ण|सर्व|सभी|एकूण|कुल)\s+(?:स्टॉक्स|स्टॉक|स्टाॅक्स|स्टाॅक|माल)|(?:स्टॉक्स|स्टॉक|स्टाॅक्स|स्टाॅक|माल)[^\n]*(?:सगळ्या|सर्व|सभी)\s+(?:ब्रांचेस|ब्रांच|ब्रॅंचेस|ब्रॅंच|ब्रँचेस|ब्रँच|शाखां|शाखा|दुकानां|दुकान)|બધી\s*(?:શાખા|બ્રાંચ)|બધો\s*સ્ટોક|అన్ని\s*(?:బ్రాంచ్|శాఖ)|మొత్తం\s*స్టాక్|ಎಲ್ಲಾ\s*(?:ಶಾಖೆ|ಬ್ರಾಂಚ್)|ಒಟ್ಟು\s*ಸ್ಟಾಕ್|সব\s*(?:ব্রাঞ্চ|শাখা|স্টক)|அனைத்து\s*கிளை|மொத்த\s*ஸ்டாக்/i;
 
 const STOCK_INTENT_RE =
-  /\b(stock|qty|quantity|kitna|kitni|kitne|bacha|bachi|bache|available|avail|remaining|left|inventory)\b|स्टॉक|कितना|बचा|स्टाक|સામાન|స్టాక్|ಸ್ಟಾಕ್|স্টক|இருப்பு/i;
+  /\b(stock|qty|quantity|kitna|kitni|kitne|bacha|bachi|bache|available|avail|remaining|left|inventory|maal|item|items)\b|स्टॉक्स|स्टॉक|स्टाॅक्स|स्टाॅक|कितना|किती|किति|बचा|शिल्लक|स्टाक|माल|सामान|સામાન|સ્ટોક|స్టాక్|ಸ್ಟಾಕ್|স্টক|இருப்பு/i;
 
 const EXPLICIT_STOCK_WORD_RE =
-  /\b(stock|inventory|bacha|bachi|bache|available|avail|remaining|left)\b|स्टॉक|बचा|स्टाक|સામાન|స్టాక్|ಸ್ಟಾಕ್|স্টক|இருப்பு/i;
+  /\b(stock|inventory|bacha|bachi|bache|available|avail|remaining|left)\b|स्टॉक्स|स्टॉक|स्टाॅक्स|स्टाॅक|बचा|शिल्लक|स्टाक|સામાન|સ્ટોક|స్టాక్|ಸ್ಟಾಕ್|স্টক|இருப்பு/i;
 
 function extractSalesArgs(lower: string): {
   period: 'today' | 'this_week' | 'this_month' | 'custom';
@@ -203,34 +207,35 @@ function extractBranchHint(lower: string): string | null {
   return null;
 }
 
+const DEVANAGARI_STOPWORDS_RE =
+  /(?:^|\s)(?:माझ्या|माझा|माझी|आमच्या|सगळ्या|सर्व|सारे|सारा|सगळा|सभी|सब|हर|ब्रांचेसमध्ये|ब्रॅंचेसमध्ये|ब्रँचेसमध्ये|ब्रांचेस|ब्रॅंचेस|ब्रँचेस|ब्रांचमध्ये|ब्रॅंचमध्ये|ब्रांच|ब्रॅंच|शाखांमध्ये|शाखा|दुकानात|दुकान|मध्ये|स्टॉक्स|स्टॉक|स्टाॅक्स|स्टाॅक|माल|किती|किति|सध्याला|सध्या|आत्ता|आज|आहे|आहेत|सांगा|दाखवा|बघा|तपासा|चेक|करा|का|क्या|कितना|कितने|कितनी|कहाँ|अभी|फिलहाल|है|हैं|बताओ|बताइए|दिखाओ|देखो|में|मे)(?=\s|$)/g;
+
 function extractSkuQueries(rawText: string): string[] {
-  const cleaned = rawText
-    .replace(
-      /\b(what|is|are|the|current|check|show|tell|me|please|plz|can|you|do|we|have|stock|qty|quantity|in|at|of|for|left|remaining|available|overview|today|aaj|kal|kitna|kitni|kitne|bacha|bachi|bache|hai|hain|batao|bataiye|dekho|dekhna|kya|kahan|ka|ki|ke|mein|me|pe|par|aur|and|plus|with|main store|godown|branch 2|sales|sale|udhaar|udhar|low|items|item)\b/gi,
-      ' '
-    )
-    .replace(/[?।!]/g, ' ')
-    .trim();
+  const stripStopwords = (input: string) =>
+    input
+      .replace(
+        /\b(what|is|are|the|current|check|show|tell|me|please|plz|can|you|do|we|have|stock|qty|quantity|in|at|of|for|left|remaining|available|overview|today|aaj|kal|kitna|kitni|kitne|bacha|bachi|bache|hai|hain|batao|bataiye|dekho|dekhna|kya|kahan|ka|ki|ke|mein|me|pe|par|aur|and|plus|with|main store|godown|branch 2|sales|sale|udhaar|udhar|low|items|item|all|branches|branch|each|every)\b/gi,
+        ' '
+      )
+      .replace(/[?।!]/g, ' ')
+      .replace(DEVANAGARI_STOPWORDS_RE, ' ')
+      .replace(DEVANAGARI_STOPWORDS_RE, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const cleaned = stripStopwords(rawText);
 
   // Split by common separators if original had "aur" / "and" / ","
   const rawSegments = rawText
     .replace(/[?।!]/g, '')
-    .split(/\s*(?:,|\baur\b|\band\b|\+|&)\s*/i)
-    .map((seg) =>
-      seg
-        .replace(
-          /\b(what|is|are|the|current|check|show|tell|me|please|plz|stock|qty|quantity|in|at|of|for|left|remaining|available|today|aaj|kitna|kitni|kitne|bacha|bachi|bache|hai|hain|batao|bataiye|dekho|ka|ki|ke|mein|me|main store|godown|branch 2|sales|sale|udhaar|udhar|low)\b/gi,
-          ' '
-        )
-        .replace(/\s+/g, ' ')
-        .trim()
-    )
+    .split(/\s*(?:,|\baur\b|\band\b|\+|&|आणि|और)\s*/i)
+    .map((seg) => stripStopwords(seg))
     .filter((s) => s.length >= 2);
 
   if (rawSegments.length > 0) {
     return Array.from(new Set(rawSegments)).slice(0, 4);
   }
-  return cleaned.length >= 2 ? [cleaned.replace(/\s+/g, ' ')] : [];
+  return cleaned.length >= 2 ? [cleaned] : [];
 }
 
 const ANALYTICS_WEEKLY_TREND_RE =
@@ -330,13 +335,17 @@ export function parseCounterIntentTier0(
   }
 
   const wantsSales = SALES_RE.test(trimmed);
-  const wantsCashflow = CASHFLOW_RE.test(trimmed);
+  const rawWantsCashflow = CASHFLOW_RE.test(trimmed);
+  const wantsCashflow =
+    rawWantsCashflow &&
+    (AGGREGATE_CASHFLOW_RE.test(trimmed) ||
+      /\b(who|whom|kiska|kiski|konacha|koni|whose|kaun)\b|किसका|किसकी|कोणाचे|कोणाकडे/i.test(trimmed));
   const wantsLowStock = LOW_STOCK_RE.test(trimmed);
   const wantsAllStock = ALL_STOCK_RE.test(trimmed);
   const hasExplicitStockIntent =
     EXPLICIT_STOCK_WORD_RE.test(trimmed) || wantsLowStock || wantsAllStock;
   const wantsStock =
-    hasExplicitStockIntent || (!wantsSales && !wantsCashflow && STOCK_INTENT_RE.test(trimmed));
+    hasExplicitStockIntent || (!wantsSales && !wantsCashflow && !rawWantsCashflow && STOCK_INTENT_RE.test(trimmed));
 
   if (!wantsSales && !wantsCashflow && !wantsStock) {
     return { matched: false };
@@ -464,6 +473,8 @@ const SHORT_PHRASES: Record<
     stockAllLowEmpty: string;
     stockLowPrefix: string;
     stockOverviewPrefix: string;
+    stockAllBranchesLine: (branchSummary: string, itemSummary: string, more: string) => string;
+    unitLabel: string;
     itemNotFound: (q: string) => string;
     disambiguate: (q: string, names: string) => string;
     analyticsNoSales: string;
@@ -487,14 +498,17 @@ const SHORT_PHRASES: Record<
 > = {
   hi: {
     salesSingle: (label, total, cash, upi) =>
-      `${label} कुल बिक्री ₹${Math.round(total).toLocaleString('en-IN')} (Cash ₹${Math.round(cash).toLocaleString('en-IN')}, UPI ₹${Math.round(upi).toLocaleString('en-IN')})।`,
+      `${label} कुल बिक्री ₹${Math.round(total).toLocaleString('en-IN')} (नकद ₹${Math.round(cash).toLocaleString('en-IN')}, UPI ₹${Math.round(upi).toLocaleString('en-IN')})।`,
     cashflowLine: (rec, pay, top) =>
-      `बाकी उधार ₹${Math.round(rec).toLocaleString('en-IN')}${top ? ` (${top.name}: ₹${Math.round(top.amt).toLocaleString('en-IN')})` : ''}, 48h देनदारी ₹${Math.round(pay).toLocaleString('en-IN')}।`,
+      `बाकी उधार ₹${Math.round(rec).toLocaleString('en-IN')}${top ? ` (सबसे ज़्यादा: ${top.name} ₹${Math.round(top.amt).toLocaleString('en-IN')})` : ''}, 48h देनदारी ₹${Math.round(pay).toLocaleString('en-IN')}।`,
     stockAllLowEmpty: 'कोई भी आइटम कम स्टॉक में नहीं है, सभी ब्रांच में स्टॉक ठीक है।',
     stockLowPrefix: 'कम स्टॉक:',
     stockOverviewPrefix: 'स्टॉक ओवरव्यू:',
+    stockAllBranchesLine: (branchSummary, itemSummary, more) =>
+      `सभी ब्रांच में कुल स्टॉक (${branchSummary}): ${itemSummary}${more}।`,
+    unitLabel: 'यूनिट',
     itemNotFound: (q) => `${q} कैटलॉग में नहीं मिला।`,
-    disambiguate: (q, names) => `${q} के लिए एक चुनें: ${names}।`,
+    disambiguate: (q, names) => `${q} के कई विकल्प मिले — इनमें से कौन-सा देखना है: ${names}?`,
     analyticsNoSales: 'पिछले 4 हफ्तों में अभी तक कोई बिक्री दर्ज नहीं हुई है।',
     analyticsNoSlowAlerts: 'सभी आइटम की बिक्री और स्टॉक स्तर सामान्य है।',
     analyticsNoBranchData: 'ब्रांच स्टॉक वैल्यू का डेटा उपलब्ध नहीं है।',
@@ -518,14 +532,17 @@ const SHORT_PHRASES: Record<
   },
   mr: {
     salesSingle: (label, total, cash, upi) =>
-      `${label} एकूण विक्री ₹${Math.round(total).toLocaleString('en-IN')} (Cash ₹${Math.round(cash).toLocaleString('en-IN')}, UPI ₹${Math.round(upi).toLocaleString('en-IN')}).`,
+      `${label} एकूण विक्री ₹${Math.round(total).toLocaleString('en-IN')} (रोख ₹${Math.round(cash).toLocaleString('en-IN')}, UPI ₹${Math.round(upi).toLocaleString('en-IN')}).`,
     cashflowLine: (rec, pay, top) =>
-      `येणे बाकी ₹${Math.round(rec).toLocaleString('en-IN')}${top ? ` (${top.name}: ₹${Math.round(top.amt).toLocaleString('en-IN')})` : ''}, 48h देणे ₹${Math.round(pay).toLocaleString('en-IN')}.`,
+      `येणे बाकी ₹${Math.round(rec).toLocaleString('en-IN')}${top ? ` (सर्वाधिक: ${top.name} ₹${Math.round(top.amt).toLocaleString('en-IN')})` : ''}, 48h देणे ₹${Math.round(pay).toLocaleString('en-IN')}.`,
     stockAllLowEmpty: 'कोणताही माल कमी नाही, सर्व स्टॉक ठीक आहे.',
     stockLowPrefix: 'कमी स्टॉक:',
     stockOverviewPrefix: 'स्टॉक सारांश:',
+    stockAllBranchesLine: (branchSummary, itemSummary, more) =>
+      `सर्व शाखांमधील सध्याचा स्टॉक (${branchSummary}): ${itemSummary}${more}.`,
+    unitLabel: 'युनिट',
     itemNotFound: (q) => `${q} यादीत सापडले नाही.`,
-    disambiguate: (q, names) => `${q} साठी यातील एक निवडा: ${names}.`,
+    disambiguate: (q, names) => `${q} साठी अनेक पर्याय सापडले — कोणते तपासायचे: ${names}?`,
     analyticsNoSales: 'मागील 4 आठवड्यांत विक्रीची नोंद नाही.',
     analyticsNoSlowAlerts: 'कोणतेही धीमे किंवा कमी स्टॉकचे अलर्ट नाहीत.',
     analyticsNoBranchData: 'शाखा स्टॉक मूल्याचा डेटा उपलब्ध नाही.',
@@ -549,12 +566,15 @@ const SHORT_PHRASES: Record<
   },
   gu: {
     salesSingle: (label, total, cash, upi) =>
-      `${label} કુલ વેચાણ ₹${Math.round(total).toLocaleString('en-IN')} (Cash ₹${Math.round(cash).toLocaleString('en-IN')}, UPI ₹${Math.round(upi).toLocaleString('en-IN')}).`,
+      `${label} કુલ વેચાણ ₹${Math.round(total).toLocaleString('en-IN')} (રોકડ ₹${Math.round(cash).toLocaleString('en-IN')}, UPI ₹${Math.round(upi).toLocaleString('en-IN')}).`,
     cashflowLine: (rec, pay, top) =>
       `બાકી ઉધાર ₹${Math.round(rec).toLocaleString('en-IN')}${top ? ` (${top.name}: ₹${Math.round(top.amt).toLocaleString('en-IN')})` : ''}, 48h ચૂકવવાનું ₹${Math.round(pay).toLocaleString('en-IN')}.`,
     stockAllLowEmpty: 'કોઈ વસ્તુ ઓછા સ્ટોકમાં નથી, બધો સ્ટોક બરાબર છે.',
     stockLowPrefix: 'ઓછો સ્ટોક:',
     stockOverviewPrefix: 'સ્ટોક સારાંશ:',
+    stockAllBranchesLine: (branchSummary, itemSummary, more) =>
+      `બધી શાખાઓમાં હાલનો સ્ટોક (${branchSummary}): ${itemSummary}${more}.`,
+    unitLabel: 'યુનિટ',
     itemNotFound: (q) => `${q} કેટલોગમાં મળ્યું નથી.`,
     disambiguate: (q, names) => `${q} માટે પસંદ કરો: ${names}.`,
     analyticsNoSales: 'છેલ્લા 4 અઠવાડિયામાં કોઈ વેચાણ નોંધાયું નથી.',
@@ -580,12 +600,15 @@ const SHORT_PHRASES: Record<
   },
   te: {
     salesSingle: (label, total, cash, upi) =>
-      `${label} మొత్తం అమ్మకాలు ₹${Math.round(total).toLocaleString('en-IN')} (Cash ₹${Math.round(cash).toLocaleString('en-IN')}, UPI ₹${Math.round(upi).toLocaleString('en-IN')}).`,
+      `${label} మొత్తం అమ్మకాలు ₹${Math.round(total).toLocaleString('en-IN')} (నగదు ₹${Math.round(cash).toLocaleString('en-IN')}, UPI ₹${Math.round(upi).toLocaleString('en-IN')}).`,
     cashflowLine: (rec, pay, top) =>
       `రావాల్సిన బాకీ ₹${Math.round(rec).toLocaleString('en-IN')}${top ? ` (${top.name}: ₹${Math.round(top.amt).toLocaleString('en-IN')})` : ''}, 48h చెల్లింపులు ₹${Math.round(pay).toLocaleString('en-IN')}.`,
     stockAllLowEmpty: 'తక్కువ స్టాక్ వస్తువులు ఏవీ లేవు.',
     stockLowPrefix: 'తక్కువ స్టాక్:',
     stockOverviewPrefix: 'స్టాక్ వివరాలు:',
+    stockAllBranchesLine: (branchSummary, itemSummary, more) =>
+      `అన్ని బ్రాంచ్‌లలో ప్రస్తుత స్టాక్ (${branchSummary}): ${itemSummary}${more}.`,
+    unitLabel: 'యూనిట్లు',
     itemNotFound: (q) => `${q} జాబితాలో కనబడలేదు.`,
     disambiguate: (q, names) => `${q} కోసం ఎంచుకోండి: ${names}.`,
     analyticsNoSales: 'గత 4 వారాలలో అమ్మకాలు నమోదు కాలేదు.',
@@ -611,12 +634,15 @@ const SHORT_PHRASES: Record<
   },
   kn: {
     salesSingle: (label, total, cash, upi) =>
-      `${label} ಒಟ್ಟು ಮಾರಾಟ ₹${Math.round(total).toLocaleString('en-IN')} (Cash ₹${Math.round(cash).toLocaleString('en-IN')}, UPI ₹${Math.round(upi).toLocaleString('en-IN')}).`,
+      `${label} ಒಟ್ಟು ಮಾರಾಟ ₹${Math.round(total).toLocaleString('en-IN')} (ನಗದು ₹${Math.round(cash).toLocaleString('en-IN')}, UPI ₹${Math.round(upi).toLocaleString('en-IN')}).`,
     cashflowLine: (rec, pay, top) =>
       `ಬಾಕಿ ಉಧಾರ್ ₹${Math.round(rec).toLocaleString('en-IN')}${top ? ` (${top.name}: ₹${Math.round(top.amt).toLocaleString('en-IN')})` : ''}, 48h ಪಾವತಿ ₹${Math.round(pay).toLocaleString('en-IN')}.`,
     stockAllLowEmpty: 'ಕಡಿಮೆ ಸ್ಟಾಕ್ ವಸ್ತುಗಳು ಯಾವುವೂ ಇಲ್ಲ.',
     stockLowPrefix: 'ಕಡಿಮೆ ಸ್ಟಾಕ್:',
     stockOverviewPrefix: 'ಸ್ಟಾಕ್ ವಿವರ:',
+    stockAllBranchesLine: (branchSummary, itemSummary, more) =>
+      `ಎಲ್ಲಾ ಶಾಖೆಗಳಲ್ಲಿ ಪ್ರಸ್ತುತ ಸ್ಟಾಕ್ (${branchSummary}): ${itemSummary}${more}.`,
+    unitLabel: 'ಯೂನಿಟ್',
     itemNotFound: (q) => `${q} ಪಟ್ಟಿಯಲ್ಲಿ ಸಿಗಲಿಲ್ಲ.`,
     disambiguate: (q, names) => `${q} ಗಾಗಿ ಆಯ್ಕೆ ಮಾಡಿ: ${names}.`,
     analyticsNoSales: 'ಕಳೆದ 4 ವಾರಗಳಲ್ಲಿ ಮಾರಾಟ ದಾಖಲಾಗಿಲ್ಲ.',
@@ -642,12 +668,15 @@ const SHORT_PHRASES: Record<
   },
   bn: {
     salesSingle: (label, total, cash, upi) =>
-      `${label} মোট বিক্রি ₹${Math.round(total).toLocaleString('en-IN')} (Cash ₹${Math.round(cash).toLocaleString('en-IN')}, UPI ₹${Math.round(upi).toLocaleString('en-IN')})।`,
+      `${label} মোট বিক্রি ₹${Math.round(total).toLocaleString('en-IN')} (নগদ ₹${Math.round(cash).toLocaleString('en-IN')}, UPI ₹${Math.round(upi).toLocaleString('en-IN')})।`,
     cashflowLine: (rec, pay, top) =>
       `বাকি পাওনা ₹${Math.round(rec).toLocaleString('en-IN')}${top ? ` (${top.name}: ₹${Math.round(top.amt).toLocaleString('en-IN')})` : ''}, 48h দেনা ₹${Math.round(pay).toLocaleString('en-IN')}।`,
     stockAllLowEmpty: 'কোনো কম স্টকের আইটেম নেই, সব স্টক ঠিক আছে।',
     stockLowPrefix: 'কম স্টক:',
     stockOverviewPrefix: 'স্টক সারসংক্ষেপ:',
+    stockAllBranchesLine: (branchSummary, itemSummary, more) =>
+      `সব ব্রাঞ্চে বর্তমান স্টক (${branchSummary}): ${itemSummary}${more}।`,
+    unitLabel: 'ইউনিট',
     itemNotFound: (q) => `${q} ক্যাটালগে পাওয়া যায়নি।`,
     disambiguate: (q, names) => `${q} এর জন্য বেছে নিন: ${names}।`,
     analyticsNoSales: 'গত 4 সপ্তাহে কোনো বিক্রি নথিভুক্ত হয়নি।',
@@ -673,12 +702,15 @@ const SHORT_PHRASES: Record<
   },
   ta: {
     salesSingle: (label, total, cash, upi) =>
-      `${label} மொத்த விற்பனை ₹${Math.round(total).toLocaleString('en-IN')} (Cash ₹${Math.round(cash).toLocaleString('en-IN')}, UPI ₹${Math.round(upi).toLocaleString('en-IN')}).`,
+      `${label} மொத்த விற்பனை ₹${Math.round(total).toLocaleString('en-IN')} (ரொக்கம் ₹${Math.round(cash).toLocaleString('en-IN')}, UPI ₹${Math.round(upi).toLocaleString('en-IN')}).`,
     cashflowLine: (rec, pay, top) =>
       `வரவேண்டிய கடன் ₹${Math.round(rec).toLocaleString('en-IN')}${top ? ` (${top.name}: ₹${Math.round(top.amt).toLocaleString('en-IN')})` : ''}, 48h செலுத்த வேண்டியது ₹${Math.round(pay).toLocaleString('en-IN')}.`,
     stockAllLowEmpty: 'குறைந்த ஸ்டாக் பொருட்கள் எதுவும் இல்லை.',
     stockLowPrefix: 'குறைந்த ஸ்டாக்:',
     stockOverviewPrefix: 'ஸ்டாக் விவரம்:',
+    stockAllBranchesLine: (branchSummary, itemSummary, more) =>
+      `அனைத்து கிளைகளிலும் தற்போதைய சரக்கு (${branchSummary}): ${itemSummary}${more}.`,
+    unitLabel: 'யூனிட்',
     itemNotFound: (q) => `${q} பட்டியலில் இல்லை.`,
     disambiguate: (q, names) => `${q} க்கு ஒன்றைத் தேர்ந்தெடுக்கவும்: ${names}.`,
     analyticsNoSales: 'கடந்த 4 வாரங்களில் விற்பனை பதிவு இல்லை.',
@@ -710,6 +742,9 @@ const SHORT_PHRASES: Record<
     stockAllLowEmpty: 'No low-stock alerts right now across branches.',
     stockLowPrefix: 'Low stock:',
     stockOverviewPrefix: 'Stock summary:',
+    stockAllBranchesLine: (branchSummary, itemSummary, more) =>
+      `Current stock across all branches (${branchSummary}): ${itemSummary}${more}.`,
+    unitLabel: 'units',
     itemNotFound: (q) => `Could not find ${q} in catalog.`,
     disambiguate: (q, names) => `Multiple matches for ${q}: ${names}.`,
     analyticsNoSales: 'No sales recorded across the last 4 weeks yet.',
@@ -818,7 +853,7 @@ function formatAnalyticsToolReply(
       const totalVal = branches.reduce((s, b) => s + b.totalValueInr, 0);
       const lines = branches.map(
         (b) =>
-          `- **${b.locationName}**: ₹${Math.round(b.totalValueInr).toLocaleString('en-IN')} (${b.totalUnits.toLocaleString('en-IN')} units · ${b.skuCount} SKUs)`
+          `- **${b.locationName}**: ₹${Math.round(b.totalValueInr).toLocaleString('en-IN')} (${b.totalUnits.toLocaleString('en-IN')} ${sp.unitLabel} · ${b.skuCount})`
       );
       return [sp.analyticsBranchHeader(totalVal), ...lines].join('\n');
     }
@@ -876,7 +911,8 @@ export function formatFastQueryResponse(
     if (out.ok === false && out.error && typeof out.error === 'object') {
       const errObj = out.error as { voiceHintHinglish?: string; message?: string };
       const q = String(item.args?.skuQuery || '');
-      lines.push(errObj.voiceHintHinglish || (q ? sp.itemNotFound(q) : errObj.message || 'Lookup failed'));
+      const rm = getRuntimeMessages(activeLang);
+      lines.push(errObj.voiceHintHinglish || (q ? sp.itemNotFound(q) : errObj.message || rm.lookupFailed));
       continue;
     }
 
@@ -931,7 +967,9 @@ export function formatFastQueryResponse(
 
     if (item.name === 'check_stock_all_locations') {
       analyticsKind = analyticsKind || 'stock';
-      if (payload.requiresDisambiguation && Array.isArray(payload.candidates)) {
+      if (typeof payload.customSearchReply === 'string' && payload.customSearchReply) {
+        lines.push(payload.customSearchReply);
+      } else if (payload.requiresDisambiguation && Array.isArray(payload.candidates)) {
         const names = (payload.candidates as Array<{ canonicalName: string }>)
           .slice(0, 3)
           .map((c) => c.canonicalName)
@@ -958,18 +996,38 @@ export function formatFastQueryResponse(
             canonicalName: string;
             totalBaseQty: number;
             baseUnit: string;
+            locations?: Array<{ locationName: string; baseQty: number }>;
           }>)
         : [];
       const onlyLow = Boolean(item.args?.onlyLowStock);
+      const filteredBranch = item.args?.locationQuery ? String(item.args.locationQuery) : '';
       if (items.length === 0) {
         lines.push(sp.stockAllLowEmpty);
       } else {
+        const branchTotals = new Map<string, number>();
+        if (!onlyLow && !filteredBranch) {
+          for (const it of items) {
+            for (const loc of it.locations || []) {
+              branchTotals.set(
+                loc.locationName,
+                (branchTotals.get(loc.locationName) ?? 0) + Number(loc.baseQty ?? 0)
+              );
+            }
+          }
+        }
         const summaryItems = items
           .slice(0, 4)
           .map((it) => `${it.canonicalName} ${it.totalBaseQty} ${it.baseUnit}`)
           .join(', ');
         const more = items.length > 4 ? ` (+${items.length - 4})` : '';
-        lines.push(`${onlyLow ? sp.stockLowPrefix : sp.stockOverviewPrefix} ${summaryItems}${more}.`);
+        if (branchTotals.size > 1) {
+          const branchSummary = Array.from(branchTotals.entries())
+            .map(([name, qty]) => `${name} ${qty} ${sp.unitLabel}`)
+            .join(', ');
+          lines.push(sp.stockAllBranchesLine(branchSummary, summaryItems, more));
+        } else {
+          lines.push(`${onlyLow ? sp.stockLowPrefix : sp.stockOverviewPrefix} ${summaryItems}${more}.`);
+        }
       }
     }
   }

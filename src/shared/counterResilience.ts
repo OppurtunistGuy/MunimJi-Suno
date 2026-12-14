@@ -84,9 +84,9 @@ const TOKEN_SYNONYMS: Record<string, string> = {
   thail: 'tel',
   thell: 'tel',
   teel: 'tel',
-  oil: 'oil',
+  oil: 'tel',
   तेल: 'tel',
-  ऑइल: 'oil',
+  ऑइल: 'tel',
   गोडेतेल: 'tel',
   गोडतेल: 'tel',
   रिफाइंड: 'refined',
@@ -101,6 +101,7 @@ const TOKEN_SYNONYMS: Record<string, string> = {
   पीला: 'peela',
   forchun: 'fortune',
   farchun: 'fortune',
+  farchoon: 'fortune',
   fortun: 'fortune',
   forchune: 'fortune',
   फॉर्च्यून: 'fortune',
@@ -126,6 +127,7 @@ const TOKEN_SYNONYMS: Record<string, string> = {
   ashirvad: 'aashirvaad',
   ashirwaad: 'aashirvaad',
   ashirvaad: 'aashirvaad',
+  ashirwad: 'aashirvaad',
   आशीर्वाद: 'aashirvaad',
 
   // Biscuit / Parle variants
@@ -155,9 +157,11 @@ const TOKEN_SYNONYMS: Record<string, string> = {
   टाटा: 'tata',
   tata: 'tata',
 
-  // Rice / Dal / Kirana staples
+  // Rice / Dal / Sugar / Tea / Milk staples
+  rice: 'chawal',
   chawal: 'chawal',
   chaval: 'chawal',
+  chawla: 'chawal',
   चावल: 'chawal',
   tandul: 'chawal',
   tandool: 'chawal',
@@ -165,11 +169,28 @@ const TOKEN_SYNONYMS: Record<string, string> = {
   तंदूळ: 'chawal',
   basmati: 'basmati',
   basmathi: 'basmati',
+  basmti: 'basmati',
   बासमती: 'basmati',
   daal: 'dal',
   dal: 'dal',
   डाळ: 'dal',
   दाल: 'dal',
+  cheeni: 'sugar',
+  chini: 'sugar',
+  shakkar: 'sugar',
+  sakhar: 'sugar',
+  sugar: 'sugar',
+  चीनी: 'sugar',
+  साखर: 'sugar',
+  doodh: 'milk',
+  dudh: 'milk',
+  milk: 'milk',
+  दूध: 'milk',
+  chai: 'tea',
+  chaha: 'tea',
+  tea: 'tea',
+  चाय: 'tea',
+  चहा: 'tea',
   gud: 'jaggery',
   gul: 'jaggery',
   गूळ: 'jaggery',
@@ -426,9 +447,20 @@ export function resolveSkuCandidates(
         }
       }
 
-      // Phonetic / Kirana cross-token boost against combined SKU corpus (name + aliases)
+      // Phonetic / Kirana cross-token & typo-tolerant boost against combined SKU corpus (name + aliases)
       if (normalizedQuery) {
-        const queryTokens = normalizedQuery.split(/\s+/).filter((t) => t.length >= 2);
+        const COMMAND_NOISE = new Set([
+          'godown', 'godaam', 'godam', 'गोदाम', 'गोडाऊन', 'गोडाउन', 'main', 'store', 'dukaan', 'dukan',
+          'branch', 'shakha', 'dusri', 'doosri', 'ब्रांच', 'शाखा', 'दुसरी', 'मेन', 'मुख्य', 'दुकान',
+          'peti', 'carton', 'box', 'bag', 'katta', 'pouch', 'pack', 'tin', 'kg', 'kilo', 'litre', 'liter',
+          'पेटी', 'पेट्या', 'कार्टन', 'कट्टा', 'कट्टे', 'गोणी', 'बॅग', 'बैग', 'पाऊच', 'पैक', 'पॅक', 'किलो',
+          'add', 'plus', 'restock', 'deduct', 'sold', 'sale', 'transfer', 'shift', 'move', 'send',
+          'jod', 'joda', 'badha', 'bech', 'vikri', 'kam', 'kami', 'ghata', 'bhej', 'halav', 'la', 'madhun',
+          'जोड़', 'जोडा', 'बढ़ा', 'वाढवा', 'बेच', 'कमी', 'घटा', 'ट्रांसफर', 'ट्रान्सफर', 'पाठवा', 'हलवा', 'ला', 'मधून',
+        ]);
+        const rawQueryTokens = normalizedQuery.split(/\s+/).filter((t) => t.length >= 2);
+        const nonNoiseTokens = rawQueryTokens.filter((t) => !/^\d+$/.test(t) && !COMMAND_NOISE.has(t));
+        const queryTokens = nonNoiseTokens.length > 0 ? nonNoiseTokens : rawQueryTokens;
         const corpusNorm = normalizeSpokenQuery([sku.canonicalName, ...(sku.aliases || [])].join(' '));
         const corpusTokens = new Set(corpusNorm.split(/\s+/).filter(Boolean));
         if (queryTokens.length > 0 && corpusTokens.size > 0) {
@@ -437,16 +469,41 @@ export function resolveSkuCandidates(
             if (corpusTokens.has(qt)) {
               hits += 1;
             } else {
+              let bestTokHit = 0;
               for (const ct of corpusTokens) {
-                if (diceBigramsScore(qt, ct) >= 0.8) {
-                  hits += 0.88;
-                  break;
+                if (ct.includes(qt) || qt.includes(ct)) {
+                  bestTokHit = Math.max(bestTokHit, 0.9);
+                  continue;
+                }
+                if (diceBigramsScore(qt, ct) >= 0.72) {
+                  bestTokHit = Math.max(bestTokHit, 0.88);
+                  continue;
+                }
+                if (qt.length >= 4 && ct.length >= 4 && Math.abs(qt.length - ct.length) <= 2) {
+                  let m = qt.length;
+                  let n = ct.length;
+                  const row = Array.from({ length: n + 1 }, (_, k) => k);
+                  for (let i = 1; i <= m; i++) {
+                    let prev = row[0];
+                    row[0] = i;
+                    for (let j = 1; j <= n; j++) {
+                      const tmp = row[j];
+                      row[j] = qt[i - 1] === ct[j - 1] ? prev : 1 + Math.min(prev, row[j], row[j - 1]);
+                      prev = tmp;
+                    }
+                  }
+                  const dist = row[n];
+                  const maxAllowed = Math.max(m, n) >= 7 ? 2 : 1;
+                  if (dist <= maxAllowed) {
+                    bestTokHit = Math.max(bestTokHit, 0.85);
+                  }
                 }
               }
+              hits += bestTokHit;
             }
           }
           const combinedScore = hits / queryTokens.length;
-          if (combinedScore >= 0.8 && combinedScore * 0.94 > bestScore) {
+          if (combinedScore >= 0.72 && combinedScore * 0.94 > bestScore) {
             bestScore = Math.min(0.95, combinedScore * 0.94);
             matchedAlias = matchedAlias || sku.canonicalName;
           }

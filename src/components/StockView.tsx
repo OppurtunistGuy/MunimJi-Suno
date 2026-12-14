@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { UI_COPY, type AppLang } from '../lib/i18n';
 import { OWNER_UX_COPY } from '../lib/ownerUxCopy';
+import { getRuntimeMessages } from '../shared/localizedRuntimeMessages';
 import { computeTransferPreview } from '../shared/counterResilience';
 import type { ShopBootstrapDTO, StockSkuDTO } from '../shared/toolsContract';
 
@@ -70,6 +71,7 @@ export const StockView: React.FC<StockViewProps> = ({
   const isDelegate = data.user.activeRole === 'delegate';
   const copy = UI_COPY[lang].stock;
   const uxCopy = OWNER_UX_COPY[lang];
+  const rm = getRuntimeMessages(lang);
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'alerts'>('all');
   const [adjustTarget, setAdjustTarget] = useState<StockSkuDTO | null>(null);
@@ -202,8 +204,7 @@ export const StockView: React.FC<StockViewProps> = ({
       {isDelegate && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-orange-200 bg-orange-50/70 px-4 py-3 text-xs text-slate-800">
           <p className="font-semibold">
-            {delegateNoticeText ||
-              'Delegate Scope: Stock updates are submitted to the Owner Approval Queue and only update inventory after approval.'}
+            {delegateNoticeText || rm.stockDelegateScopeBanner}
           </p>
           {onOpenPendingRequests && (
             <button
@@ -211,7 +212,7 @@ export const StockView: React.FC<StockViewProps> = ({
               onClick={onOpenPendingRequests}
               className="min-h-[36px] rounded-xl border border-[#F97316] bg-white px-3 text-xs font-bold text-[#F97316] hover:bg-orange-50 shrink-0"
             >
-              My Pending Requests
+              {rm.stockMyPendingRequests}
             </button>
           )}
         </div>
@@ -271,7 +272,7 @@ export const StockView: React.FC<StockViewProps> = ({
                 >
                   <Plus className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
                   <span className="truncate">
-                    {isDelegate ? 'Propose Stock Update' : copy.adjustBtn}
+                    {isDelegate ? rm.stockProposeUpdateBtn : copy.adjustBtn}
                   </span>
                 </button>
                 {!isDelegate && (
@@ -298,12 +299,10 @@ export const StockView: React.FC<StockViewProps> = ({
             className="w-full max-w-md rounded-2xl border border-[#E5E7EB] bg-white p-6 shadow-xl"
           >
             <h3 className="text-base font-bold text-slate-900">
-              {isDelegate ? 'Propose Stock Change' : copy.adjustBtn} · {adjustTarget.canonicalName}
+              {isDelegate ? rm.stockProposeChangeTitle : copy.adjustBtn} · {adjustTarget.canonicalName}
             </h3>
             <p className="mt-1 text-xs text-slate-500">
-              {isDelegate
-                ? 'This proposal goes to the owner approval queue before updating official stock.'
-                : copy.stageSubtitle}
+              {isDelegate ? rm.stockDelegateStageSub : copy.stageSubtitle}
             </p>
             <div className="mt-4 space-y-3">
               <div className="grid grid-cols-2 gap-2">
@@ -389,7 +388,7 @@ export const StockView: React.FC<StockViewProps> = ({
                 type="submit"
                 className="min-h-[44px] flex-1 rounded-xl bg-[#F97316] px-2 text-sm font-semibold text-white hover:bg-orange-600"
               >
-                {isDelegate ? 'Submit for Owner Approval' : copy.stageReadbackBtn}
+                {isDelegate ? rm.stockSubmitApprovalBtn : copy.stageReadbackBtn}
               </button>
             </div>
           </form>

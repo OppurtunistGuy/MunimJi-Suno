@@ -24,6 +24,7 @@ import {
   type FastQueryPlan,
   type FastToolStep,
 } from '../../shared/fastQueryRouter.ts';
+import { detectExplicitLanguageSwitchCommand } from '../../shared/languageSwitch.ts';
 import {
   ANALYTICS_SECTIONS,
   LANGUAGE_META_BY_CODE,
@@ -382,13 +383,13 @@ Your ONLY allowed topics are:
 5. Cash flow routines, customer credit (udhaar) ledgers, payables, and payment reminders.
 6. Basic help on how to use this app.
 
-# ACTIVE SHOP LANGUAGE & ZERO-HINGLISH RULE
-- The shop owner's active language preference is: **${meta.englishName} (${meta.nativeName})** — output script: **${scriptDesc}**.
-- You MUST speak AND write ALL replies, transcripts, read-backs, analytics summaries, and error hints strictly in **${scriptDesc}**.
-- NEVER output Hinglish or Romanized Indian text (e.g., never write "Aapka stock update ho gaya" or "Is hafte ki bikri" in Latin letters). Always use genuine native script for Indian languages, or clear simple English if the active preference is English.
+# ACTIVE OUTPUT LANGUAGE & ZERO-HINGLISH RULE (STRICT)
+- The owner's selected **Output Language** is: **${meta.englishName} (${meta.nativeName})** — required output script: **${scriptDesc}**.
+- You MUST speak AND write ALL replies, transcripts, read-backs, analytics summaries, and error hints strictly in **${meta.englishName} (${scriptDesc})** — NEVER switch your reply language automatically just because the user asked in another language.
+- CROSS-LANGUAGE INPUT RULE: Understand questions spoken or typed in ANY supported Indian language (Hindi, Marathi, Gujarati, Telugu, Kannada, Bengali, Tamil, Malayalam, Punjabi, Odia, Hinglish, or English). No matter which language the user asks in, ALWAYS respond and speak 100% in the owner's set Output Language **${meta.englishName} (${scriptDesc})** (for example, if Output Language is set to Hindi and the user asks in Bengali or Marathi or English, understand it cleanly and reply ONLY in Hindi Devanagari).
+- NEVER output Hinglish or Romanized Indian text (e.g., never write "Aapka stock update ho gaya" or "Is hafte ki bikri" in Latin letters). Always use genuine native script for Indian languages, or clear simple English ONLY when the owner explicitly chose English as their Output Language.
 - Keep all numbers, quantities, and currency amounts in standard ASCII digits 0-9 with ₹ (for example: ₹18,000, 10, 48h).
 - Keep familiar retail brand names (e.g., Fortune Sunlite Refined Oil 1L, Parle-G, Tata Salt) and canonical branch names/IDs normalized in standard English inside ALL backend function-call arguments (skuId, locationId, sourceLocationId, destinationLocationId, unit, actionType, entryType, paymentMode, numbers) so deterministic ledger and Google Sheets sync remain exact.
-- If the user unexpectedly speaks another supported Indian language mid-call (Hindi, Marathi, Gujarati, Telugu, Kannada, Bengali, Tamil, Malayalam, Punjabi, Odia), understand it naturally and respond in that language's native script (never Romanized Hinglish).
 - If the user speaks a non-Indian foreign language (Spanish, French, German, Arabic, Mandarin, Japanese, Korean, Russian, Portuguese, etc.) or asks you to switch to one, refuse in ${meta.englishName} using: "${foreignRefusal}"
 
 # NOISY COUNTER PHONETIC & UNIT RESILIENCE (${noiseProfile.toUpperCase()} PROFILE)
@@ -882,6 +883,16 @@ export async function runTextCommandTurn({
       };
     }
 
+    const langSwitch = detectExplicitLanguageSwitchCommand(latestUserText);
+    if (langSwitch) {
+      return {
+        status: 'done' as const,
+        tierUsed: 'tier0_deterministic' as const,
+        switchedToLang: langSwitch.targetLang,
+        reply: langSwitch.confirmation,
+      };
+    }
+
     // Step 1 Tier 0: Zero-LLM deterministic routing (<5ms)
     const tier0 = parseCounterIntentTier0(latestUserText, role, activeLang);
     if (tier0.matched) {
@@ -1250,8 +1261,9 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
         const ai = getGeminiLiveClient();
 
         let readySent = false;
+        let setupCompleted = false;
         const emitReadyOnce = () => {
-          if (readySent || closed || clientWs.readyState !== clientWs.OPEN) return;
+          if (readySent || closed || clientWs.readyState !== clientWs.OPEN || !liveSession) return;
           readySent = true;
           clientWs.send(
             JSON.stringify({
@@ -1297,6 +1309,7 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
               if (clientWs.readyState !== clientWs.OPEN) return;
 
               if (message.setupComplete) {
+                setupCompleted = true;
                 emitReadyOnce();
               }
 
@@ -1333,6 +1346,20 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
                       matchedPhrase: stopMatch.matchedPhrase,
                     })
                   );
+                }
+
+                const langSwitch = detectExplicitLanguageSwitchCommand(activeTurnInputBuffer);
+                if (langSwitch) {
+                  activeLang = langSwitch.targetLang;
+                  activeTurnInputBuffer = '';
+                  clientWs.send(
+                    JSON.stringify({
+                      type: 'language_switched',
+                      lang: langSwitch.targetLang,
+                      confirmation: langSwitch.confirmation,
+                    })
+                  );
+                  return;
                 }
 
                 clientWs.send(
@@ -1399,6 +1426,9 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
             },
           },
         });
+        if (setupCompleted) {
+          emitReadyOnce();
+        }
       };
 
       clientWs.on('message', async (raw) => {
@@ -1439,6 +1469,18 @@ export function attachLiveWebSocketServer(httpServer: import('node:http').Server
                   warningMessage: abuse.warningMessage,
                   matchedCategory: abuse.matchedCategory || 'abusive_language',
                   maskedSnippet: abuse.maskedSnippet || '***',
+                })
+              );
+              return;
+            }
+            const langSwitch = detectExplicitLanguageSwitchCommand(cleanText);
+            if (langSwitch) {
+              activeLang = langSwitch.targetLang;
+              clientWs.send(
+                JSON.stringify({
+                  type: 'language_switched',
+                  lang: langSwitch.targetLang,
+                  confirmation: langSwitch.confirmation,
                 })
               );
               return;

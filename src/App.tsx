@@ -151,10 +151,11 @@ import { isDelegationCompiled, isDelegationEnabled } from './shared/delegationFl
 import { formatRemainingGrantTime, isGrantExpired } from './shared/delegationPolicy';
 import {
   formatFastQueryResponse,
-  INSTANT_ACK_BY_LANG,
   parseCounterIntentTier0,
   type FastQueryPlan,
 } from './shared/fastQueryRouter';
+import { detectExplicitLanguageSwitchCommand } from './shared/languageSwitch';
+import { getRuntimeMessages } from './shared/localizedRuntimeMessages';
 import {
   ERROR_CODES,
   isSuperUserEmail,
@@ -305,15 +306,80 @@ function detectGuardrailRefusal(lines: string[]): IvrGuardrailStatus {
   return refusalPatterns.some((p) => botText.includes(p)) ? 'out_of_scope_refused' : 'normal';
 }
 
+const LANG_PICKED_KEY = 'voicemunim_lang_picked_v1';
+
+function hasPickedLanguageInStorage(): boolean {
+  try {
+    return localStorage.getItem(LANG_PICKED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function getPickedLanguageFromStorage(): AppLang | null {
+  try {
+    if (localStorage.getItem(LANG_PICKED_KEY) !== '1') return null;
+    const saved = localStorage.getItem('voicemunim_last_lang');
+    return isValidAppLang(saved) ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePickedLanguageToStorage(nextLang: AppLang, shopId?: string): void {
+  try {
+    localStorage.setItem(LANG_PICKED_KEY, '1');
+    localStorage.setItem('voicemunim_last_lang', nextLang);
+    if (shopId) {
+      localStorage.setItem(`voicemunim_lang_${shopId}`, nextLang);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function detectDefaultNativeLang(): AppLang {
+  try {
+    const saved = localStorage.getItem('voicemunim_last_lang');
+    if (isValidAppLang(saved)) return saved;
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof navigator !== 'undefined') {
+    const locales = [navigator.language, ...(navigator.languages || [])].filter(Boolean);
+    for (const loc of locales) {
+      const code = loc.toLowerCase().split(/[-_]/)[0];
+      if (code === 'mr' || code === 'gu' || code === 'te' || code === 'kn' || code === 'bn' || code === 'ta' || code === 'hi') {
+        return code;
+      }
+    }
+  }
+  return 'hi';
+}
+
+function getIsAdminRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.pathname.replace(/\/+$/, '') === '/admin';
+}
+
 export default function App() {
+  const isAdminRoute = getIsAdminRoute();
   const isOnline = useOnlineStatus();
   const [user, setUser] = useState<User | null>(null);
   const [juryMode, setJuryMode] = useState<boolean>(() => {
+    if (getIsAdminRoute()) return false;
     const hasJuryParam =
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('jury') === '1';
-    return !isFirebaseConfigured || hasJuryParam;
+    return hasJuryParam;
   });
+  const [showSuperUserBanner, setShowSuperUserBanner] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('demo') === '1') return false;
+    return params.get('superuser') === '1';
+  });
+  const [authErrorHint, setAuthErrorHint] = useState<string | null>(null);
   const [serverKeys, setServerKeys] = useState<{
     geminiConfigured: boolean;
     firebaseConfigured: boolean;
@@ -329,16 +395,15 @@ export default function App() {
   const [bootstrap, setBootstrap] = useState<ShopBootstrapDTO | null>(null);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>('counter');
-  const [lang, setLang] = useState<AppLang>(() => {
-    try {
-      const saved = localStorage.getItem('voicemunim_last_lang');
-      return isValidAppLang(saved) ? saved : 'hi';
-    } catch {
-      return 'hi';
-    }
+  const [lang, setLang] = useState<AppLang>(() => detectDefaultNativeLang());
+  const [languagePickerOpen, setLanguagePickerOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || getIsAdminRoute()) return false;
+    return !hasPickedLanguageInStorage();
   });
-  const [languagePickerOpen, setLanguagePickerOpen] = useState(false);
-  const [languagePickerFirstLaunch, setLanguagePickerFirstLaunch] = useState(false);
+  const [languagePickerFirstLaunch, setLanguagePickerFirstLaunch] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || getIsAdminRoute()) return false;
+    return !hasPickedLanguageInStorage();
+  });
 
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [adminPinModalOpen, setAdminPinModalOpen] = useState(false);
@@ -443,6 +508,7 @@ export default function App() {
   const orbPulseRef = useRef<HTMLSpanElement | null>(null);
   const wakeEngineRef = useRef<WakeWordEngine | null>(null);
   const pendingWakeCommandRef = useRef<string | null>(null);
+  const wakeCooldownUntilRef = useRef<number>(0);
   const audioPreBufferRef = useRef<string[]>([]);
   const activeUserBubbleIdRef = useRef<string | null>(null);
   const activeBotBubbleIdRef = useRef<string | null>(null);
@@ -478,7 +544,8 @@ export default function App() {
   const liveToolTimerRef = useRef<(() => number) | null>(null);
   const openAdminAfterAuthRef = useRef<boolean>(
     typeof window !== 'undefined' &&
-      new URLSearchParams(window.location.search).get('mode') === 'admin'
+      (new URLSearchParams(window.location.search).get('mode') === 'admin' ||
+        getIsAdminRoute())
   );
   const handleSendTextCommandRef = useRef<((text: string) => Promise<void>) | null>(null);
   const speakMunimTextRef = useRef<
@@ -714,7 +781,7 @@ export default function App() {
     });
     ctrl.setOnPlaybackBlocked(() => {
       setAudioOutputBlocked(true);
-      showToast('Browser muted speaker audio — tap "Tap to Hear Munim Ji" to enable voice.', 'info');
+      showToast(getRuntimeMessages(langRef.current).voiceAudioBlocked, 'info');
     });
     ctrl.setOnRmsLevel((rms) => {
       const el = orbPulseRef.current;
@@ -741,6 +808,17 @@ export default function App() {
           // ignore abort error
         }
         commandAbortRef.current = null;
+      }
+    });
+    ctrl.setOnLiveAudioTakeover(() => {
+      ttsSeqRef.current += 1;
+      if (ttsAbortRef.current) {
+        try {
+          ttsAbortRef.current.abort();
+        } catch {
+          // ignore abort error
+        }
+        ttsAbortRef.current = null;
       }
     });
     return ctrl;
@@ -824,7 +902,7 @@ export default function App() {
     const ok = await ctrl.resumeOutput();
     if (ok) {
       setAudioOutputBlocked(false);
-      showToast('Munim Ji voice audio enabled.', 'success');
+      showToast(getRuntimeMessages(langRef.current).voiceAudioEnabled, 'success');
     }
   }, [ensureAudioController, showToast]);
 
@@ -860,6 +938,8 @@ export default function App() {
 
       const audio = ensureAudioController();
       audio.unlockOutputSynchronously();
+      audio.stopPlayback();
+      const myPlaybackEpoch = audio.getPlaybackEpoch();
       const mySeq = ++ttsSeqRef.current;
       if (ttsAbortRef.current) {
         try {
@@ -875,10 +955,15 @@ export default function App() {
         bootstrapRef.current?.shop.voiceName ||
         DEFAULT_HUMAN_VOICE;
 
+      const isTtsStillValid = () =>
+        mySeq === ttsSeqRef.current &&
+        !abortCtrl.signal.aborted &&
+        myPlaybackEpoch === audio.getPlaybackEpoch();
+
       try {
         if (user) {
           const idToken = await user.getIdToken();
-          if (mySeq !== ttsSeqRef.current || abortCtrl.signal.aborted) return;
+          if (!isTtsStillValid()) return;
 
           const streamRes = await fetch('/api/tts', {
             method: 'POST',
@@ -894,7 +979,7 @@ export default function App() {
             }),
             signal: abortCtrl.signal,
           });
-          if (mySeq !== ttsSeqRef.current) return;
+          if (!isTtsStillValid()) return;
           if (
             streamRes.ok &&
             streamRes.headers.get('X-Audio-Format') === 'pcm-24k-s16le'
@@ -902,15 +987,16 @@ export default function App() {
             const ok = await audio.playPcm24kStream(
               streamRes,
               abortCtrl,
-              () => mySeq === ttsSeqRef.current
+              () => isTtsStillValid()
             );
             if (ok) {
               setAudioOutputBlocked(false);
               return;
             }
+            if (!isTtsStillValid()) return;
           }
 
-          if (mySeq !== ttsSeqRef.current || abortCtrl.signal.aborted) return;
+          if (!isTtsStillValid()) return;
           const wavRes = (await authedFetch('/api/tts', {
             method: 'POST',
             signal: abortCtrl.signal,
@@ -920,7 +1006,7 @@ export default function App() {
               voiceName: chosenVoice,
             }),
           })) as { audioBase64?: string; mimeType?: string };
-          if (mySeq !== ttsSeqRef.current) return;
+          if (!isTtsStillValid()) return;
           if (wavRes?.audioBase64) {
             const played = await audio.playWavBase64(
               wavRes.audioBase64,
@@ -943,7 +1029,7 @@ export default function App() {
             }),
             signal: abortCtrl.signal,
           });
-          if (mySeq !== ttsSeqRef.current) return;
+          if (!isTtsStillValid()) return;
           if (
             streamRes.ok &&
             streamRes.headers.get('X-Audio-Format') === 'pcm-24k-s16le'
@@ -951,15 +1037,16 @@ export default function App() {
             const ok = await audio.playPcm24kStream(
               streamRes,
               abortCtrl,
-              () => mySeq === ttsSeqRef.current
+              () => isTtsStillValid()
             );
             if (ok) {
               setAudioOutputBlocked(false);
               return;
             }
+            if (!isTtsStillValid()) return;
           }
 
-          if (mySeq !== ttsSeqRef.current || abortCtrl.signal.aborted) return;
+          if (!isTtsStillValid()) return;
           const raw = await fetch('/api/jury-tts', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -970,13 +1057,13 @@ export default function App() {
             }),
             signal: abortCtrl.signal,
           });
-          if (mySeq !== ttsSeqRef.current) return;
+          if (!isTtsStillValid()) return;
           if (raw.ok) {
             const ttsRes = (await raw.json().catch(() => null)) as {
               audioBase64?: string;
               mimeType?: string;
             } | null;
-            if (ttsRes?.audioBase64 && mySeq === ttsSeqRef.current) {
+            if (ttsRes?.audioBase64 && isTtsStillValid()) {
               const played = await audio.playWavBase64(
                 ttsRes.audioBase64,
                 ttsRes.mimeType || 'audio/wav'
@@ -1005,7 +1092,15 @@ export default function App() {
 
   const refreshBootstrap = useCallback(async () => {
     if (juryModeRef.current) {
-      const data = getJuryBootstrap(langRef.current);
+      const explicitPicked = getPickedLanguageFromStorage();
+      const effectiveLang = explicitPicked || langRef.current;
+      langRef.current = effectiveLang;
+      setLang(effectiveLang);
+      const data = getJuryBootstrap(effectiveLang);
+      if (data.shop.preferredLanguage !== effectiveLang) {
+        data.shop = { ...data.shop, preferredLanguage: effectiveLang };
+        void updateJuryPreferredLanguage(data.shop.id, effectiveLang);
+      }
       setBootstrap(data);
       setPendingConfirmation(data.pendingConfirmation);
       setAbuseAuditLogs(listJuryAbuseAudits());
@@ -1015,7 +1110,9 @@ export default function App() {
     if (!user) return;
     try {
       setBootstrapError(null);
-      const data = await loadShopBootstrap(user, langRef.current);
+      const explicitPicked = getPickedLanguageFromStorage();
+      const initialLangHint = explicitPicked || langRef.current;
+      const data = await loadShopBootstrap(user, initialLangHint);
       try {
         const cachedRaw = localStorage.getItem(`munimji_voice_prefs_${data.shop.id}`);
         if (cachedRaw) {
@@ -1037,11 +1134,6 @@ export default function App() {
       } catch {
         // ignore storage errors
       }
-      setBootstrap(data);
-      setPendingConfirmation(data.pendingConfirmation);
-      void listAbuseAuditLogsInFirestore(user.uid)
-        .then((audits) => setAbuseAuditLogs(audits))
-        .catch(() => {});
 
       const shopId = data.shop.id;
       const firestoreLang = data.shop.preferredLanguage;
@@ -1055,25 +1147,38 @@ export default function App() {
         // ignore storage errors
       }
 
+      // User's explicitly picked language MUST NOT be overridden by shop's saved language on reload
       const resolvedLang =
-        firestoreLang && isValidAppLang(firestoreLang) ? firestoreLang : localShopLang;
+        explicitPicked ||
+        (firestoreLang && isValidAppLang(firestoreLang) ? firestoreLang : localShopLang);
 
       if (resolvedLang) {
         langRef.current = resolvedLang;
         setLang(resolvedLang);
-        try {
-          localStorage.setItem(`voicemunim_lang_${shopId}`, resolvedLang);
-          localStorage.setItem('voicemunim_last_lang', resolvedLang);
-        } catch {
-          // ignore storage errors
+        data.shop = { ...data.shop, preferredLanguage: resolvedLang };
+        if (explicitPicked) {
+          savePickedLanguageToStorage(resolvedLang, shopId);
+        } else {
+          try {
+            localStorage.setItem(`voicemunim_lang_${shopId}`, resolvedLang);
+            localStorage.setItem('voicemunim_last_lang', resolvedLang);
+          } catch {
+            // ignore storage errors
+          }
         }
-        if (!firestoreLang) {
+        if (firestoreLang !== resolvedLang) {
           void updateShopPreferredLanguage(user.uid, shopId, resolvedLang).catch(() => {});
         }
       } else {
         setLanguagePickerFirstLaunch(true);
         setLanguagePickerOpen(true);
       }
+
+      setBootstrap(data);
+      setPendingConfirmation(data.pendingConfirmation);
+      void listAbuseAuditLogsInFirestore(user.uid)
+        .then((audits) => setAbuseAuditLogs(audits))
+        .catch(() => {});
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load shop data';
       setBootstrapError(msg);
@@ -1107,7 +1212,10 @@ export default function App() {
       setAdminIvrLogs(ivrLogs);
       setAdminInvites(invites);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to load Admin dashboard', 'error');
+      showToast(
+        err instanceof Error ? err.message : getRuntimeMessages(langRef.current).adminLoadFailed,
+        'error'
+      );
     } finally {
       setAdminLoading(false);
     }
@@ -1128,12 +1236,16 @@ export default function App() {
       if (adminUnlocked) {
         await loadAdminWorkspace();
       }
-      const msg = `Loaded full sample data across ${res.storesSeeded} stores (${res.itemsUpdated} records synced).`;
+      const rm = getRuntimeMessages(langRef.current);
+      const msg = rm.sampleDataLoadedToast(res.storesSeeded, res.itemsUpdated);
       showToast(msg, 'success');
       appendTranscript('system', msg);
-      void speakMunimText('Sample test data load ho gaya hai. Aap sabhi stores, stock aur voice logs check kar sakte hain.');
+      void speakMunimText(rm.sampleDataLoadedSpoken);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to load sample data', 'error');
+      showToast(
+        err instanceof Error ? err.message : getRuntimeMessages(langRef.current).sampleDataFailed,
+        'error'
+      );
     } finally {
       setSampleDataBusy(false);
     }
@@ -1187,8 +1299,10 @@ export default function App() {
         setAdminUnlocked(false);
         setAdminPinModalOpen(false);
         setShopLoginOpen(false);
-        setLanguagePickerOpen(false);
-        setLanguagePickerFirstLaunch(false);
+        if (hasPickedLanguageInStorage() || getIsAdminRoute()) {
+          setLanguagePickerOpen(false);
+          setLanguagePickerFirstLaunch(false);
+        }
         setAdminInvites([]);
       } else if (nextUser && openAdminAfterAuthRef.current && !juryModeRef.current) {
         openAdminAfterAuthRef.current = false;
@@ -1447,9 +1561,8 @@ export default function App() {
                 ? res.txOutId
                 : undefined;
             if (isProposalPending) {
-              const pendingMsg = `Submitted for Owner Approval${
-                proposalSummary ? `: ${proposalSummary}` : ''
-              }`;
+              const rm = getRuntimeMessages(langRef.current);
+              const pendingMsg = rm.delegatePendingApproval(proposalSummary);
               showToast(pendingMsg, 'info');
               if (p.toolName && p.toolName !== 'undo_last_action') {
                 setTranscripts((prev) => {
@@ -1465,7 +1578,7 @@ export default function App() {
                       actionCard: {
                         ...oldCard,
                         status: 'pending',
-                        title: 'Pending Owner Approval',
+                        title: rm.delegatePendingTitle,
                         detail: proposalSummary || oldCard.detail,
                       },
                     };
@@ -1531,6 +1644,7 @@ export default function App() {
       showToast(UI_COPY[langRef.current].counter.pausedNoticeTitle, 'error');
       return;
     }
+    interruptOngoingTurn();
     // Release any running wake listener cleanly before acquiring live hardware mic
     if (wakeEngineRef.current?.isRunning()) {
       await wakeEngineRef.current.stop();
@@ -1599,7 +1713,7 @@ export default function App() {
             onStopTriggered: (matchedPhrase) => {
               ensureAudioController().playCueChime('stop');
               interruptOngoingTurn();
-              void stopLiveVoice(`Stopped ("${matchedPhrase}")`);
+              void stopLiveVoice(getRuntimeMessages(langRef.current).stoppedNotice(matchedPhrase));
             },
             onAbuseDetected: (abuse) => {
               handleRecordAbuse(
@@ -1624,12 +1738,13 @@ export default function App() {
               if (!fatal) return;
               setIsMicActive(false);
               setIsLiveConnected(false);
+              const rm = getRuntimeMessages(langRef.current);
               showToast(
                 code === 'network'
-                  ? 'Browser voice could not reach its speech service. Check your internet or try Chrome, or type a command below.'
+                  ? rm.micNetworkError
                   : code === 'language-not-supported'
-                  ? 'This browser does not support voice for the selected language. Try another language or type a command below.'
-                  : `Browser voice stopped (${code}). Type a command below or try again.`,
+                  ? rm.micLangUnsupported
+                  : rm.micStoppedCode(code),
                 'error'
               );
             },
@@ -1644,15 +1759,14 @@ export default function App() {
           }
           setIsMicActive(false);
         }
+        const rmFallback = getRuntimeMessages(langRef.current);
         showToast(
-          geminiReady
-            ? 'Live WebSocket streaming is unavailable in serverless mode — type a command or use Chrome voice input.'
-            : 'Browser voice unavailable here — use Sample Presets or type a command below.',
+          geminiReady ? rmFallback.liveWsUnavailable : rmFallback.browserVoiceUnavailable,
           'info'
         );
         return;
       }
-      const msg = 'GEMINI_API_KEY key not set — live voice requires GEMINI_API_KEY.';
+      const msg = getRuntimeMessages(langRef.current).geminiKeyNotSet;
       appendTranscript('system', msg);
       showToast(msg, 'error');
       return;
@@ -1690,11 +1804,12 @@ export default function App() {
       const micPromise = audio.startMic(
         (base64Pcm) => {
           if (!base64Pcm) return;
+          if (Date.now() < wakeCooldownUntilRef.current) return;
           const activeWs = wsRef.current;
           if (activeWs && activeWs.readyState === WebSocket.OPEN && liveReadyRef.current) {
             resetClientIdleTimer();
             activeWs.send(JSON.stringify({ type: 'audio', data: base64Pcm }));
-          } else if (audioPreBufferRef.current.length < 40) {
+          } else if (!pendingWakeCommandRef.current && audioPreBufferRef.current.length < 40) {
             audioPreBufferRef.current.push(base64Pcm);
           }
         },
@@ -1732,7 +1847,8 @@ export default function App() {
             if (msg.type === 'ready') {
               liveAudioReceivedInTurnRef.current = false;
               liveTurnOutTextRef.current = '';
-              const bufferedFrames = audioPreBufferRef.current;
+              const pendingWake = pendingWakeCommandRef.current;
+              const bufferedFrames = pendingWake ? [] : audioPreBufferRef.current;
               audioPreBufferRef.current = [];
               for (const frame of bufferedFrames) {
                 if (ws.readyState === WebSocket.OPEN) {
@@ -1742,14 +1858,23 @@ export default function App() {
               liveReadyRef.current = true;
               setIsLiveConnected(true);
               resetClientIdleTimer();
-              if (pendingWakeCommandRef.current && ws.readyState === WebSocket.OPEN) {
-                const wakeTrailing = pendingWakeCommandRef.current;
+              if (pendingWake && ws.readyState === WebSocket.OPEN) {
                 pendingWakeCommandRef.current = null;
-                appendTranscript('user', wakeTrailing);
-                ws.send(JSON.stringify({ type: 'text', text: wakeTrailing }));
+                wakeCooldownUntilRef.current = Date.now() + 450;
+                appendTranscript('user', pendingWake);
+                ws.send(JSON.stringify({ type: 'text', text: pendingWake }));
               }
             } else if (msg.type === 'audio' && msg.data) {
               liveAudioReceivedInTurnRef.current = true;
+              ttsSeqRef.current += 1;
+              if (ttsAbortRef.current) {
+                try {
+                  ttsAbortRef.current.abort();
+                } catch {
+                  // ignore
+                }
+                ttsAbortRef.current = null;
+              }
               resetClientIdleTimer();
               try {
                 audio.playPcm24kChunk(msg.data);
@@ -1767,9 +1892,35 @@ export default function App() {
             } else if (msg.type === 'stop_keyword_detected') {
               audio.playCueChime('stop');
               interruptOngoingTurn();
-              await stopLiveVoice(`Stopped ("${String(msg.matchedPhrase || 'Stop')}")`);
+              await stopLiveVoice(
+                getRuntimeMessages(langRef.current).stoppedNotice(String(msg.matchedPhrase || 'Stop'))
+              );
+            } else if (msg.type === 'language_switched' && isValidAppLang(msg.lang)) {
+              const targetLang = msg.lang;
+              const confirmText = String(msg.confirmation || '');
+              interruptOngoingTurn();
+              await stopLiveVoice();
+              langRef.current = targetLang;
+              setLang(targetLang);
+              const shopId = bootstrapRef.current?.shop.id;
+              savePickedLanguageToStorage(targetLang, shopId);
+              wakeEngineRef.current?.updateConfig({ lang: targetLang });
+              if (shopId) {
+                if (juryModeRef.current) {
+                  void updateJuryPreferredLanguage(shopId, targetLang);
+                } else if (user) {
+                  void updateShopPreferredLanguage(user.uid, shopId, targetLang).catch(() => {});
+                }
+                setBootstrap((prev) =>
+                  prev ? { ...prev, shop: { ...prev.shop, preferredLanguage: targetLang } } : prev
+                );
+              }
+              if (confirmText) {
+                appendTranscript('assistant', confirmText);
+                void speakMunimText(confirmText);
+              }
             } else if (msg.type === 'interrupted') {
-              audio.stopPlayback();
+              interruptOngoingTurn();
               liveAudioReceivedInTurnRef.current = false;
               liveTurnOutTextRef.current = '';
               activeBotBubbleIdRef.current = null;
@@ -1828,11 +1979,19 @@ export default function App() {
                 activeBotBubbleIdRef.current = null;
               }
               flushIvrTurn();
-              if (!hadNativeAudio && turnOutText.length > 0 && voiceReplyEnabledRef.current) {
+              if (
+                !hadNativeAudio &&
+                !audio.isSpeaking() &&
+                turnOutText.length > 0 &&
+                voiceReplyEnabledRef.current
+              ) {
                 void speakMunimText(turnOutText);
               }
             } else if (msg.type === 'input_transcript' && msg.text) {
               resetClientIdleTimer();
+              if (ttsAbortRef.current || audio.isSpeaking()) {
+                interruptOngoingTurn();
+              }
               const currTurnInput =
                 ivrCurrentTurnRoleRef.current === 'user'
                   ? mergeTranscriptChunk(ivrCurrentTurnTextRef.current, String(msg.text))
@@ -1940,7 +2099,10 @@ export default function App() {
             } else if (msg.type === 'idle_timeout') {
               await stopLiveVoice(UI_COPY[langRef.current].app.idleDisconnect);
             } else if (msg.type === 'error') {
-              showToast(msg.message || 'Live voice session error', 'error');
+              showToast(
+                msg.message || getRuntimeMessages(langRef.current).liveVoiceError,
+                'error'
+              );
               await stopLiveVoice();
             }
           } catch (wsErr) {
@@ -1950,14 +2112,15 @@ export default function App() {
 
         ws.onerror = () => {
           if (runId === liveRunIdRef.current) {
-            showToast('Live voice connection error. Check network or API key.', 'error');
+            showToast(getRuntimeMessages(langRef.current).liveConnError, 'error');
           }
         };
 
         ws.onclose = (ev) => {
           if (runId === liveRunIdRef.current) {
             if (ev.code !== 1000 && ev.code !== 1005) {
-              const reasonMsg = ev.reason || `Live voice disconnected (${ev.code})`;
+              const reasonMsg =
+                ev.reason || getRuntimeMessages(langRef.current).liveDisconnected(String(ev.code));
               showToast(reasonMsg, 'error');
             }
             void stopLiveVoice();
@@ -1993,15 +2156,15 @@ export default function App() {
       }
     } catch (err) {
       if (runId === liveRunIdRef.current) {
-        let friendlyMsg = err instanceof Error ? err.message : 'Microphone permission denied';
+        const rmMic = getRuntimeMessages(langRef.current);
+        let friendlyMsg = err instanceof Error ? err.message : rmMic.micPermissionDenied;
         if (err instanceof DOMException) {
           if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-            friendlyMsg =
-              'Microphone access blocked by browser or iframe. Allow microphone permission in your browser site settings (or open the app directly in a new tab) and retry.';
+            friendlyMsg = rmMic.micPermissionDenied;
           } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-            friendlyMsg = 'No microphone detected on this device.';
+            friendlyMsg = rmMic.micNotFound;
           } else if (err.name === 'NotReadableError') {
-            friendlyMsg = 'Microphone is busy in another app or tab. Close other mic apps and retry.';
+            friendlyMsg = rmMic.micBusy;
           }
         }
         appendTranscript('system', friendlyMsg);
@@ -2089,7 +2252,7 @@ export default function App() {
       onStopTriggered: (matchedPhrase) => {
         ensureAudioController().playCueChime('stop');
         interruptOngoingTurn();
-        showToast(`Stopped ("${matchedPhrase}")`, 'info');
+        showToast(getRuntimeMessages(langRef.current).stoppedNotice(matchedPhrase), 'info');
       },
       onAbuseDetected: (abuse) => {
         handleRecordAbuse(
@@ -2175,10 +2338,13 @@ export default function App() {
     if (stopOrWake.type === 'stop') {
       ensureAudioController().playCueChime('stop');
       interruptOngoingTurn();
+      const stopMsg = getRuntimeMessages(langRef.current).stoppedNotice(
+        stopOrWake.matchedPhrase || 'Stop'
+      );
       if (isMicActiveRef.current) {
-        await stopLiveVoice(`Stopped ("${stopOrWake.matchedPhrase || 'Stop'}")`);
+        await stopLiveVoice(stopMsg);
       } else {
-        appendTranscript('system', `Stopped ("${stopOrWake.matchedPhrase || 'Stop'}")`);
+        appendTranscript('system', stopMsg);
       }
       return;
     }
@@ -2199,13 +2365,41 @@ export default function App() {
         ? stopOrWake.trailingCommand.trim()
         : trimmed;
 
-    // Instant barge-in cancellation for rapid back-to-back questions + immediate multilingual ack
+    // Instant barge-in cancellation for rapid back-to-back questions + subtle wake chime (no conflicting OS speech voice)
     interruptOngoingTurn();
     const audioCtrl = ensureAudioController();
     audioCtrl.unlockOutputSynchronously();
+
+    const explicitSwitch = detectExplicitLanguageSwitchCommand(cleanCommandText);
+    if (explicitSwitch) {
+      appendTranscript('user', cleanCommandText);
+      const nextLang = explicitSwitch.targetLang;
+      langRef.current = nextLang;
+      setLang(nextLang);
+      const shopId = bootstrapRef.current?.shop.id;
+      savePickedLanguageToStorage(nextLang, shopId);
+      wakeEngineRef.current?.updateConfig({ lang: nextLang });
+      if (isMicActiveRef.current) {
+        await stopLiveVoice();
+      }
+      if (shopId) {
+        if (juryModeRef.current) {
+          await updateJuryPreferredLanguage(shopId, nextLang);
+          await refreshBootstrap();
+        } else if (user) {
+          setBootstrap((prev) =>
+            prev ? { ...prev, shop: { ...prev.shop, preferredLanguage: nextLang } } : prev
+          );
+          void updateShopPreferredLanguage(user.uid, shopId, nextLang).catch(() => {});
+        }
+      }
+      appendTranscript('assistant', explicitSwitch.confirmation);
+      void speakMunimText(explicitSwitch.confirmation);
+      return;
+    }
+
     if (voiceReplyEnabledRef.current) {
       audioCtrl.playCueChime('wake');
-      audioCtrl.playInstantAck(INSTANT_ACK_BY_LANG[langRef.current], langRef.current);
     }
 
     const mySeq = ++commandSeqRef.current;
@@ -2333,10 +2527,9 @@ export default function App() {
 
       if (!serverKeysRef.current.geminiConfigured) {
         audioCtrl.cancelInstantAck();
-        const msg =
-          'GEMINI_API_KEY key not set. Add GEMINI_API_KEY to enable live AI.';
+        const msg = getRuntimeMessages(langRef.current).geminiKeyNotSet;
         appendTranscript('system', msg);
-        showToast('GEMINI_API_KEY key not set', 'error');
+        showToast(msg, 'error');
         return;
       }
 
@@ -2585,7 +2778,8 @@ export default function App() {
           // fall through to standard toast
         }
       }
-      const msg = err instanceof Error ? err.message : 'Command failed';
+      const msg =
+        err instanceof Error ? err.message : getRuntimeMessages(langRef.current).commandFailed;
       appendTranscript('system', msg);
       showToast(msg, 'error');
     } finally {
@@ -2645,7 +2839,7 @@ export default function App() {
           ? err.toolError.voiceHintHinglish || err.message
           : err instanceof Error
           ? err.message
-          : 'Preset execution failed';
+          : getRuntimeMessages(langRef.current).presetFailed;
       appendTranscript('system', msg);
       showToast(msg, 'error');
     } finally {
@@ -2657,6 +2851,7 @@ export default function App() {
 
   const handleStageConfirmation = async (toolName: string, args: Record<string, unknown>) => {
     if (!user && !juryModeRef.current) return;
+    interruptOngoingTurn();
     ensureAudioController().unlockOutputSynchronously();
     const stopTimer = startActionTimer();
     try {
@@ -2708,7 +2903,7 @@ export default function App() {
           ? err.toolError.voiceHintHinglish || err.message
           : err instanceof Error
           ? err.message
-          : 'Could not stage confirmation';
+          : getRuntimeMessages(langRef.current).stageFailed;
       showToast(msg, 'error');
     }
   };
@@ -2749,14 +2944,13 @@ export default function App() {
       setDuplicateWarning(null);
 
       if (isProposalPending) {
-        const pendingMsg = `Submitted for Owner Approval${
-          proposalSummary ? `: ${proposalSummary}` : ''
-        }`;
+        const rm = getRuntimeMessages(currLang);
+        const pendingMsg = rm.delegatePendingApproval(proposalSummary);
         updateActionCardByConfirmation(
           id,
           {
             status: 'pending',
-            title: 'Pending Owner Approval',
+            title: rm.delegatePendingTitle,
             detail: proposalSummary || label,
           },
           pendingMsg
@@ -2796,7 +2990,10 @@ export default function App() {
           }
         }
       } else {
-        showToast(err instanceof Error ? err.message : 'Confirmation failed', 'error');
+        showToast(
+          err instanceof Error ? err.message : getRuntimeMessages(langRef.current).confirmationFailed,
+          'error'
+        );
       }
     } finally {
       setConfirmationBusy(false);
@@ -2816,7 +3013,10 @@ export default function App() {
       setDuplicateWarning(null);
       updateActionCardByConfirmation(id, { status: 'cancelled' });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Cancel failed', 'error');
+      showToast(
+        err instanceof Error ? err.message : getRuntimeMessages(langRef.current).cancelFailed,
+        'error'
+      );
     } finally {
       setConfirmationBusy(false);
     }
@@ -2857,6 +3057,7 @@ export default function App() {
 
   const handleUndoTx = async (txId: string) => {
     if (!user && !juryModeRef.current) return;
+    interruptOngoingTurn();
     const stopTimer = startActionTimer();
     try {
       const currLang = langRef.current;
@@ -2887,7 +3088,7 @@ export default function App() {
           ? err.toolError.voiceHintHinglish || err.message
           : err instanceof Error
           ? err.message
-          : 'Undo window expired';
+          : getRuntimeMessages(langRef.current).undoExpiredFallback;
       showToast(msg, 'error');
     }
   };
@@ -2920,6 +3121,7 @@ export default function App() {
 
   const handleSimulateWhatsappUndo = async () => {
     if (!user && !juryModeRef.current) return;
+    interruptOngoingTurn();
     try {
       const currLang = langRef.current;
       if (juryModeRef.current) {
@@ -2939,7 +3141,7 @@ export default function App() {
           ? err.toolError.voiceHintHinglish || err.message
           : err instanceof Error
           ? err.message
-          : 'Nothing recent to undo';
+          : getRuntimeMessages(langRef.current).nothingRecentToUndo;
       showToast(msg, 'error');
     }
   };
@@ -2955,12 +3157,16 @@ export default function App() {
       }
       await refreshBootstrap();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to update routine', 'error');
+      showToast(
+        err instanceof Error ? err.message : getRuntimeMessages(langRef.current).routineUpdateFailed,
+        'error'
+      );
     }
   };
 
   const handleTriggerRoutine = async (slot: 'morning' | 'evening') => {
     if (!user && !juryModeRef.current) return;
+    interruptOngoingTurn();
     try {
       const currRole: UserRole = bootstrapRef.current?.user.activeRole || 'owner';
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
@@ -2979,7 +3185,7 @@ export default function App() {
           ? err.toolError.voiceHintHinglish || err.message
           : err instanceof Error
           ? err.message
-          : 'Failed to trigger briefing';
+          : getRuntimeMessages(langRef.current).briefingTriggerFailed;
       showToast(msg, 'error');
     }
   };
@@ -2990,14 +3196,8 @@ export default function App() {
     langRef.current = nextLang;
     setLang(nextLang);
     const shopId = bootstrapRef.current?.shop.id;
-    try {
-      if (shopId) {
-        localStorage.setItem(`voicemunim_lang_${shopId}`, nextLang);
-      }
-      localStorage.setItem('voicemunim_last_lang', nextLang);
-    } catch {
-      // ignore storage errors
-    }
+    savePickedLanguageToStorage(nextLang, shopId);
+    wakeEngineRef.current?.updateConfig({ lang: nextLang });
     if (isMicActive) {
       await stopLiveVoice();
     }
@@ -3016,7 +3216,10 @@ export default function App() {
       try {
         await updateShopPreferredLanguage(user.uid, shopId, nextLang);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Failed to save language', 'error');
+        showToast(
+          err instanceof Error ? err.message : getRuntimeMessages(nextLang).languageSaveFailed,
+          'error'
+        );
       }
     }
     showToast(
@@ -3066,7 +3269,10 @@ export default function App() {
       wakeWord: saved.wakeWord,
       stopKeywords: saved.stopKeywords,
     });
-    showToast(`Saved "${saved.wakeWord}" & human voice (${saved.voiceName}).`, 'success');
+    showToast(
+      getRuntimeMessages(langRef.current).voicePrefsSaved(saved.wakeWord, saved.voiceName),
+      'success'
+    );
   };
 
   const handleTestHumanVoice = async (voiceName: HumanVoiceName) => {
@@ -3114,9 +3320,10 @@ export default function App() {
   };
 
   const handleEnterJuryMode = () => {
+    const rm = getRuntimeMessages(langRef.current);
     if (!termsAcceptedAt) {
       setTermsErrorHint(true);
-      showToast('Please accept the Terms of Use & Proprietary IP Policy to continue.', 'error');
+      showToast(rm.acceptTermsToast, 'error');
       return;
     }
     juryModeRef.current = true;
@@ -3126,14 +3333,18 @@ export default function App() {
     setPendingConfirmation(null);
     setDuplicateWarning(null);
     setActiveTab('counter');
-    const data = getJuryBootstrap(langRef.current);
+    const explicitPicked = getPickedLanguageFromStorage();
+    const effectiveLang = explicitPicked || langRef.current;
+    langRef.current = effectiveLang;
+    setLang(effectiveLang);
+    const data = getJuryBootstrap(effectiveLang);
+    if (data.shop.preferredLanguage !== effectiveLang) {
+      data.shop = { ...data.shop, preferredLanguage: effectiveLang };
+      void updateJuryPreferredLanguage(data.shop.id, effectiveLang);
+    }
     setBootstrap(data);
     setPendingConfirmation(data.pendingConfirmation);
-    if (data.shop.preferredLanguage && isValidAppLang(data.shop.preferredLanguage)) {
-      langRef.current = data.shop.preferredLanguage;
-      setLang(data.shop.preferredLanguage);
-    }
-    showToast('Event Jury Test Window active — full predefined dataset loaded.', 'success');
+    showToast(getRuntimeMessages(langRef.current).juryEnteredToast, 'success');
   };
 
   const handleExitJuryMode = async () => {
@@ -3163,13 +3374,13 @@ export default function App() {
     if (adminUnlocked) {
       await loadAdminWorkspace();
     }
-    showToast('Jury demo dataset reset cleanly.', 'success');
+    showToast(getRuntimeMessages(langRef.current).juryResetToast, 'success');
   };
 
   const handleGoogleSignIn = async () => {
     if (!termsAcceptedAt) {
       setTermsErrorHint(true);
-      showToast('Please accept the Terms of Use & Proprietary IP Policy to continue.', 'error');
+      showToast(getRuntimeMessages(langRef.current).acceptTermsToast, 'error');
       return;
     }
     if (!isFirebaseConfigured) {
@@ -3177,12 +3388,21 @@ export default function App() {
       return;
     }
     setSigningIn(true);
+    setAuthErrorHint(null);
     try {
       const { googleAccessToken } = await signInWithGoogle();
       setHasDriveToken(Boolean(googleAccessToken));
     } catch (err) {
       openAdminAfterAuthRef.current = false;
-      showToast(err instanceof Error ? err.message : 'Google Sign-In failed', 'error');
+      const rawMsg = err instanceof Error ? err.message : 'Google Sign-In failed';
+      if (/popup-closed-by-user|cancelled-popup-request|access_denied|403/i.test(rawMsg)) {
+        setAuthErrorHint(
+          'If Google showed "Access blocked / app has not completed Google verification process", this project is in Google OAuth Testing mode: only developer-approved Test Users can sign in with Google right now. Add your Gmail under Google Cloud Console -> OAuth consent screen -> Test users (or click "Open Event Jury Test Window" above with no login).'
+        );
+      } else {
+        setAuthErrorHint(rawMsg);
+      }
+      showToast(rawMsg, 'error');
     } finally {
       setSigningIn(false);
     }
@@ -3191,7 +3411,7 @@ export default function App() {
   const handleAdminEntryLogin = async () => {
     if (!termsAcceptedAt) {
       setTermsErrorHint(true);
-      showToast('Please accept the Terms of Use & Proprietary IP Policy to continue.', 'error');
+      showToast(getRuntimeMessages(langRef.current).acceptTermsToast, 'error');
       return;
     }
     if (!isFirebaseConfigured) {
@@ -3208,7 +3428,10 @@ export default function App() {
       setHasDriveToken(Boolean(tok));
       showToast(UI_COPY[langRef.current].app.sheetAuthorized, 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Google permission cancelled', 'error');
+      showToast(
+        err instanceof Error ? err.message : getRuntimeMessages(langRef.current).googlePermCancelled,
+        'error'
+      );
     }
   };
 
@@ -3237,7 +3460,10 @@ export default function App() {
       showToast(UI_COPY[langRef.current].app.sheetCreated, 'success');
       await refreshBootstrap();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to create Google Sheet', 'error');
+      showToast(
+        err instanceof Error ? err.message : getRuntimeMessages(langRef.current).sheetCreateFailed,
+        'error'
+      );
     } finally {
       setSyncBusy(false);
     }
@@ -3252,7 +3478,10 @@ export default function App() {
       showToast(UI_COPY[langRef.current].app.sheetConnected, 'success');
       await refreshBootstrap();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to connect sheet', 'error');
+      showToast(
+        err instanceof Error ? err.message : getRuntimeMessages(langRef.current).sheetConnectFailed,
+        'error'
+      );
     } finally {
       setSyncBusy(false);
     }
@@ -3270,7 +3499,7 @@ export default function App() {
       }
       const sheetId = bootstrapRef.current?.shop.sheetId;
       if (!sheetId) {
-        throw new Error('No Google Sheet connected yet. Create or connect a sheet first.');
+        throw new Error(getRuntimeMessages(langRef.current).noSheetConnected);
       }
       const currShopId = bootstrapRef.current?.shop.id || 'shop_gupta';
       const currLang = langRef.current;
@@ -3298,7 +3527,10 @@ export default function App() {
       );
       await refreshBootstrap();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Sheet sync failed', 'error');
+      showToast(
+        err instanceof Error ? err.message : getRuntimeMessages(langRef.current).sheetSyncFailed,
+        'error'
+      );
     } finally {
       setSyncBusy(false);
     }
@@ -3358,106 +3590,121 @@ export default function App() {
                 <li>• {copy.app.authBullet3}</li>
               </ul>
 
-              {/* Prominent No-Login Event Jury Test Window CTA */}
-              <div className="mt-6 rounded-2xl border border-orange-200 bg-orange-50/75 p-4">
-                <button
-                  type="button"
-                  onClick={handleEnterJuryMode}
-                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#F97316] px-4 text-sm font-extrabold text-white shadow-sm transition-transform active:scale-[0.98] hover:bg-orange-600 cursor-pointer"
-                >
-                  <span>Open Event Jury Test Window (No Login)</span>
-                </button>
-                <p className="mt-2 text-center text-[11px] leading-relaxed text-slate-600">
-                  Predefined kirana dataset covering Owner &amp; Staff access, Voice Counter, Stock, Udhaar, Analytics, Excel Import &amp; 8 Languages — no keys required.
-                </p>
-              </div>
-
-              {!isFirebaseConfigured && (
-                <div
-                  className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
-                  role="status"
-                >
-                  <p className="font-bold">Firebase key not set</p>
-                  <p className="mt-0.5 text-[11px] text-amber-800">
-                    Google Sign-In requires <span className="font-mono">VITE_FIREBASE_*</span> &amp;{' '}
-                    <span className="font-mono">FIREBASE_PROJECT_ID</span>. Use the Jury Test Window above without keys.
+              {!isAdminRoute ? (
+                /* Home Screen (/): Only Event Jury Test Window CTA */
+                <div className="mt-6 rounded-2xl border border-orange-200 bg-orange-50/75 p-4">
+                  <button
+                    type="button"
+                    onClick={handleEnterJuryMode}
+                    className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#F97316] px-4 text-sm font-extrabold text-white shadow-sm transition-transform active:scale-[0.98] hover:bg-orange-600 cursor-pointer"
+                  >
+                    <span>Open Event Jury Test Window (No Login)</span>
+                  </button>
+                  <p className="mt-2 text-center text-[11px] leading-relaxed text-slate-600">
+                    Predefined kirana dataset covering Owner &amp; Staff access, Voice Counter, Stock, Udhaar, Analytics, Excel Import &amp; 8 Languages — no keys required.
                   </p>
                 </div>
-              )}
+              ) : (
+                /* Hidden /admin route: Google Sign-In, Admin Console (Key-Based + PIN), and Delegate access */
+                <div className="mt-5">
+                  {!isFirebaseConfigured && (
+                    <div
+                      className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+                      role="status"
+                    >
+                      <p className="font-bold">Firebase key not set</p>
+                      <p className="mt-0.5 text-[11px] text-amber-800">
+                        Google Sign-In requires <span className="font-mono">VITE_FIREBASE_*</span> &amp;{' '}
+                        <span className="font-mono">FIREBASE_PROJECT_ID</span>.
+                      </p>
+                    </div>
+                  )}
 
-              {!serverKeys.geminiConfigured && (
-                <div
-                  className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-[11px] text-slate-700"
-                  role="status"
-                >
-                  <span className="font-bold">GEMINI_API_KEY key not set:</span> live Gemini voice/AI shows key status; Jury Sample Presets run locally.
+                  {!serverKeys.geminiConfigured && (
+                    <div
+                      className="mb-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-[11px] text-slate-700"
+                      role="status"
+                    >
+                      <span className="font-bold">GEMINI_API_KEY key not set:</span> live Gemini voice/AI shows key status.
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={signingIn || !isFirebaseConfigured}
+                    onClick={handleGoogleSignIn}
+                    className="flex min-h-[46px] w-full items-center justify-center gap-3 rounded-xl border border-[#E5E7EB] bg-white px-4 text-sm font-semibold text-slate-800 shadow-xs transition-transform active:scale-[0.98] hover:bg-slate-50 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+                  >
+                    <svg className="h-5 w-5" viewBox="0 0 48 48" aria-hidden="true">
+                      <path
+                        fill="#EA4335"
+                        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                      />
+                      <path
+                        fill="#4285F4"
+                        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                      />
+                    </svg>
+                    <span>
+                      {!isFirebaseConfigured
+                        ? 'Store Owner Login (Firebase key not set)'
+                        : signingIn
+                        ? copy.app.signingIn
+                        : copy.app.signInGoogle}
+                    </span>
+                  </button>
+
+                  {authErrorHint && (
+                    <div
+                      className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[11px] leading-relaxed text-amber-950"
+                      role="alert"
+                    >
+                      <p className="font-bold">Google Sign-In Notice</p>
+                      <p className="mt-0.5">{authErrorHint}</p>
+                    </div>
+                  )}
+
+                  {/* Separate Key-Based Admin Login Link */}
+                  <button
+                    type="button"
+                    disabled={signingIn || !isFirebaseConfigured}
+                    onClick={handleAdminEntryLogin}
+                    className="mt-2.5 flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-[#FAF9F6] px-4 text-xs font-bold text-slate-700 transition-colors hover:border-[#0F172A] hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <ShieldEllipsis className="h-4 w-4 text-[#F97316]" />
+                    <span>Admin Console (Key-Based Login)</span>
+                  </button>
+
+                  {DELEGATION_FEATURE_ACTIVE && (
+                    <button
+                      type="button"
+                      disabled={signingIn || !isFirebaseConfigured}
+                      onClick={() => {
+                        if (!termsAcceptedAt) {
+                          setTermsErrorHint(true);
+                          showToast(
+                            'Please accept the Terms of Use & Proprietary IP Policy to continue.',
+                            'error'
+                          );
+                          return;
+                        }
+                        setDelegateInviteOpen(true);
+                      }}
+                      className="mt-2.5 flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-orange-200 bg-orange-50/60 px-4 text-xs font-bold text-[#F97316] transition-colors hover:bg-orange-50 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <UserCheck className="h-4 w-4" />
+                      <span>Temporary Delegate Sign-In (Invite Code)</span>
+                    </button>
+                  )}
                 </div>
-              )}
-
-              <button
-                type="button"
-                disabled={signingIn || !isFirebaseConfigured}
-                onClick={handleGoogleSignIn}
-                className="mt-4 flex min-h-[46px] w-full items-center justify-center gap-3 rounded-xl border border-[#E5E7EB] bg-white px-4 text-sm font-semibold text-slate-800 shadow-xs transition-transform active:scale-[0.98] hover:bg-slate-50 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
-              >
-                <svg className="h-5 w-5" viewBox="0 0 48 48" aria-hidden="true">
-                  <path
-                    fill="#EA4335"
-                    d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                  />
-                  <path
-                    fill="#4285F4"
-                    d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                  />
-                </svg>
-                <span>
-                  {!isFirebaseConfigured
-                    ? 'Store Owner Login (Firebase key not set)'
-                    : signingIn
-                    ? copy.app.signingIn
-                    : copy.app.signInGoogle}
-                </span>
-              </button>
-
-              {/* Separate Key-Based Admin Login Link */}
-              <button
-                type="button"
-                disabled={signingIn || !isFirebaseConfigured}
-                onClick={handleAdminEntryLogin}
-                className="mt-2.5 flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-[#FAF9F6] px-4 text-xs font-bold text-slate-700 transition-colors hover:border-[#0F172A] hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <ShieldEllipsis className="h-4 w-4 text-[#F97316]" />
-                <span>Admin Console (Key-Based Login)</span>
-              </button>
-
-              {DELEGATION_FEATURE_ACTIVE && (
-                <button
-                  type="button"
-                  disabled={signingIn || !isFirebaseConfigured}
-                  onClick={() => {
-                    if (!termsAcceptedAt) {
-                      setTermsErrorHint(true);
-                      showToast(
-                        'Please accept the Terms of Use & Proprietary IP Policy to continue.',
-                        'error'
-                      );
-                      return;
-                    }
-                    setDelegateInviteOpen(true);
-                  }}
-                  className="mt-2.5 flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-orange-200 bg-orange-50/60 px-4 text-xs font-bold text-[#F97316] transition-colors hover:bg-orange-50 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <UserCheck className="h-4 w-4" />
-                  <span>Temporary Delegate Sign-In (Invite Code)</span>
-                </button>
               )}
 
               {/* Binding IP & Terms Consent Gate */}
@@ -3506,9 +3753,12 @@ export default function App() {
         <LanguagePickerModal
           open={languagePickerOpen}
           currentLang={lang}
-          isFirstLaunch={false}
+          isFirstLaunch={languagePickerFirstLaunch}
           onSelectLanguage={(nextLang) => void handleSelectLanguage(nextLang)}
-          onClose={() => setLanguagePickerOpen(false)}
+          onClose={() => {
+            setLanguagePickerOpen(false);
+            setLanguagePickerFirstLaunch(false);
+          }}
         />
         <LegalTermsModal
           open={legalTermsOpen}
@@ -4190,7 +4440,7 @@ export default function App() {
           />
         )}
 
-        {isSuperUser && !juryMode && (
+        {isSuperUser && showSuperUserBanner && !juryMode && (
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#0F172A] px-4 py-3 text-white shadow-xs">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -4305,7 +4555,7 @@ export default function App() {
                 onOpenPinModal={() => setPinModalOpen(true)}
                 onOpenAnalytics={() => setActiveTab('analytics')}
                 isJuryMode={juryMode}
-                isSuperUser={isSuperUser}
+                isSuperUser={Boolean(isSuperUser && showSuperUserBanner)}
                 geminiConfigured={serverKeys.geminiConfigured}
                 voiceReplyEnabled={voiceReplyEnabled}
                 audioOutputBlocked={audioOutputBlocked}
@@ -4313,6 +4563,10 @@ export default function App() {
                 onUnlockAudioOutput={() => void handleUnlockAudioOutput()}
                 onReplayMessageVoice={handleReplayMessageVoice}
                 onRunJuryPreset={handleRunJuryPreset}
+                onOpenLanguagePicker={() => {
+                  setLanguagePickerFirstLaunch(false);
+                  setLanguagePickerOpen(true);
+                }}
                 delegateCountdownLabel={delegateCountdownLabel}
                 onOpenDelegateRequests={
                   DELEGATION_FEATURE_ACTIVE && activeRole === 'delegate'
@@ -4485,6 +4739,8 @@ export default function App() {
         onOpenLegalTerms={() => setLegalTermsOpen(true)}
         isSuperUser={isSuperUser}
         superUserEmail={user?.email || null}
+        showSuperUserBanner={showSuperUserBanner}
+        onToggleSuperUserBanner={() => setShowSuperUserBanner((v) => !v)}
         sampleLoadBusy={sampleDataBusy}
         onLoadSampleData={handleLoadSampleData}
         onOpenAdminDirect={() => void handleOpenAdminDirect()}

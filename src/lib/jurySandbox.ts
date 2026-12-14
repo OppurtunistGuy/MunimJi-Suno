@@ -9,6 +9,9 @@ import {
   normalizeDelegationInviteCode,
   redactAnalyticsForDelegate,
 } from '../shared/delegationPolicy';
+import { getRuntimeMessages } from '../shared/localizedRuntimeMessages';
+import { detectExplicitLanguageSwitchCommand } from '../shared/languageSwitch';
+import { searchAllStoreData } from '../shared/fullDataSearch';
 import {
   DEFAULT_HUMAN_VOICE,
   DEFAULT_WAKE_WORD,
@@ -1370,10 +1373,10 @@ function computeCashflowFromStore(store: JuryStoreState): CashflowBriefingDTO {
   };
 }
 
-export function getJuryBootstrap(langHint: AppLang = 'hi'): ShopBootstrapDTO {
+export function getJuryBootstrap(langHint?: AppLang): ShopBootstrapDTO {
   const state = loadState();
   const store = getActiveStore(state);
-  const effectiveLang = store.preferredLanguage || normalizeAppLang(langHint);
+  const effectiveLang = langHint ? normalizeAppLang(langHint) : store.preferredLanguage || 'hi';
   const nowMs = Date.now();
 
   if (store.pendingConfirmation && nowMs > store.pendingConfirmation.expiresAtMs) {
@@ -1818,13 +1821,20 @@ export async function buildJuryReadback(
         ? Math.round(Number(rawArgs.saleAmountInr))
         : Math.round((sku.unitPriceInr || 100) * baseTotal);
     const mode = String(rawArgs.paymentMode || 'cash');
+    const rm = getRuntimeMessages(lang);
+    const modeLabel = lc.paymentModeLabel(mode);
     return {
       normalizedArgs: { ...rawArgs, locationId: loc.id, unit, saleAmountInr: estAmt, paymentMode: mode },
-      summaryHinglish: `Sale: -${qty} ${unit} ${sku.canonicalName} · ₹${estAmt.toLocaleString('en-IN')} (${mode}) · ${loc.name}`,
-      spokenReadback:
+      summaryHinglish: rm.readbackSaleSummary(qty, unit, sku.canonicalName, estAmt, modeLabel, loc.name),
+      spokenReadback: rm.readbackSaleSpoken(
+        loc.name,
+        qty,
+        unit,
+        sku.canonicalName,
+        estAmt,
+        modeLabel,
         state.activeRole === 'delegate'
-          ? `${loc.name}: ${qty} ${unit} ${sku.canonicalName} (${mode}) — owner approval ke liye bhejein?`
-          : `${loc.name}: ${qty} ${unit} ${sku.canonicalName} (₹${estAmt} ${mode}) save karein?`,
+      ),
     };
   }
 
@@ -2114,23 +2124,62 @@ export async function dispatchJuryTool(
       const chosen =
         res.selectedSku ||
         (res.candidates.length > 0 &&
-        res.candidates[0].confidence >= 0.45 &&
+        res.candidates[0].confidence >= 0.34 &&
         (res.candidates.length === 1 ||
           res.candidates[0].confidence - res.candidates[1].confidence >= 0.25)
           ? res.candidates[0]
           : null);
       if (!chosen) {
-        if (res.candidates.length > 0 && res.candidates[0].confidence >= 0.45) {
+        if (res.candidates.length > 0 && res.candidates[0].confidence >= 0.34) {
           return {
             requiresDisambiguation: true,
             query: q,
             candidates: res.candidates.slice(0, 3),
           };
         }
+        const fullSearch = searchAllStoreData(
+          {
+            locations: store.locations,
+            skus: store.skus,
+            balances: store.balances,
+            parties: store.parties,
+            cashflowEntries: store.cashflowEntries.map((c) => ({
+              id: c.id,
+              partyName: c.partyName,
+              kind: c.entryType,
+              category: c.category,
+              amountInr: c.amountInr,
+              dueDate: c.dueDate,
+              settled: c.status !== 'open',
+            })),
+            sales: store.sales.map((s, idx) => {
+              const iso = new Date(s.soldAtMs).toISOString();
+              const skuName = store.skus.find((k) => k.id === s.skuId)?.canonicalName;
+              return {
+                id: `sale_${idx}_${s.soldAtMs}`,
+                amountInr: s.totalAmountInr,
+                paymentMode: s.paymentMode,
+                dateKey: iso.slice(0, 10),
+                createdAt: iso,
+                note: skuName ? `${skuName} (${s.qtyBase})` : undefined,
+              };
+            }),
+            hideFinancials: state.activeRole !== 'owner',
+          },
+          q,
+          lang
+        );
+        if (fullSearch.matched) {
+          return {
+            customSearchReply: fullSearch.reply,
+            requiresDisambiguation: fullSearch.requiresDisambiguation,
+            query: q,
+          };
+        }
         throw new ClientGuardrailError({
           code: ERROR_CODES.UNKNOWN_ENTITY_ID,
           message: `Unknown sku=${q}`,
-          voiceHintHinglish: lc.itemNotFound,
+          voiceHintHinglish: fullSearch.reply || lc.itemNotFound,
         });
       }
       sku = store.skus.find((s) => s.id === chosen.skuId);
@@ -3329,6 +3378,7 @@ export async function runJuryFreeTextCommand(
   timeSavedSnapshot?: TimeSavedSnapshotDTO | null;
   stagedConfirmation: PendingConfirmationDTO | null;
   blockedByAbuse?: boolean;
+  switchedToLang?: AppLang;
   periodBuckets?: SalesPeriodBucketDTO[];
   collapsedSummaryText?: string;
 }> {
@@ -3351,6 +3401,16 @@ export async function runJuryFreeTextCommand(
       analyticsKind: null,
       stagedConfirmation: null,
       blockedByAbuse: true,
+    };
+  }
+  const langSwitch = detectExplicitLanguageSwitchCommand(rawText);
+  if (langSwitch) {
+    await updateJuryPreferredLanguage(store.shopId, langSwitch.targetLang);
+    return {
+      assistantReply: langSwitch.confirmation,
+      analyticsKind: null,
+      stagedConfirmation: null,
+      switchedToLang: langSwitch.targetLang,
     };
   }
   const lower = rawText.toLowerCase().trim();
@@ -3417,24 +3477,27 @@ export async function runJuryFreeTextCommand(
 
   const normalizedText = normalizeSpokenQuery(rawText);
 
-  // Match SKU with noisy Hindi/Marathi/Hinglish resilience
+  // Match SKU with noisy Hindi/Marathi/Hinglish resilience (NEVER silently default to skus[0])
   const skuResolution = resolveSkuCandidates(store.skus, rawText, null, 3);
   const topSkuCandidate = skuResolution.selectedSku || skuResolution.candidates[0];
   const matchedSku =
-    (topSkuCandidate ? store.skus.find((s) => s.id === topSkuCandidate.skuId) : undefined) ||
-    store.skus[0];
+    topSkuCandidate && topSkuCandidate.confidence >= 0.48
+      ? store.skus.find((s) => s.id === topSkuCandidate.skuId)
+      : undefined;
 
   // Parse quantity from digits or normalized Hindi/Marathi number words
   const qtyMatch = normalizedText.match(/\b(\d{1,4})\b/) || rawText.match(/\b(\d{1,4})\b/);
   const parsedQty = qtyMatch ? Math.max(1, Math.min(500, Number(qtyMatch[1]))) : 10;
 
   // Detect spoken unit token (peti, carton, bag, katta, etc.) if valid for matched SKU
-  let detectedUnit = matchedSku.baseUnit;
-  for (const tok of `${rawText} ${normalizedText}`.split(/\s+/)) {
-    const unitRes = resolveUnitMultiplierPure(matchedSku.baseUnit, matchedSku.unitMultipliers, tok);
-    if (unitRes.ok && unitRes.unit !== matchedSku.baseUnit) {
-      detectedUnit = unitRes.unit;
-      break;
+  let detectedUnit = matchedSku?.baseUnit || 'unit';
+  if (matchedSku) {
+    for (const tok of `${rawText} ${normalizedText}`.split(/\s+/)) {
+      const unitRes = resolveUnitMultiplierPure(matchedSku.baseUnit, matchedSku.unitMultipliers, tok);
+      if (unitRes.ok && unitRes.unit !== matchedSku.baseUnit) {
+        detectedUnit = unitRes.unit;
+        break;
+      }
     }
   }
 
@@ -3451,6 +3514,40 @@ export async function runJuryFreeTextCommand(
       ? branch2Loc
       : mainLoc);
 
+  const runFullSearch = () =>
+    searchAllStoreData(
+      {
+        locations: store.locations,
+        skus: store.skus,
+        balances: store.balances,
+        parties: store.parties,
+        cashflowEntries: store.cashflowEntries.map((c) => ({
+          id: c.id,
+          partyName: c.partyName,
+          kind: c.entryType,
+          category: c.category,
+          amountInr: c.amountInr,
+          dueDate: c.dueDate,
+          settled: c.status !== 'open',
+        })),
+        sales: store.sales.map((s, idx) => {
+          const iso = new Date(s.soldAtMs).toISOString();
+          const skuName = store.skus.find((k) => k.id === s.skuId)?.canonicalName;
+          return {
+            id: `sale_${idx}_${s.soldAtMs}`,
+            amountInr: s.totalAmountInr,
+            paymentMode: s.paymentMode,
+            dateKey: iso.slice(0, 10),
+            createdAt: iso,
+            note: skuName ? `${skuName} (${s.qtyBase})` : undefined,
+          };
+        }),
+        hideFinancials: state.activeRole !== 'owner',
+      },
+      rawText,
+      lang
+    );
+
   if (
     lower.includes('transfer') ||
     lower.includes('shift') ||
@@ -3462,6 +3559,10 @@ export async function runJuryFreeTextCommand(
     lower.includes('हलवा')
   ) {
     enforceJuryRbac(state.activeRole, 'transfer_stock', lang);
+    if (!matchedSku) {
+      const searchRes = runFullSearch();
+      return { assistantReply: searchRes.reply, analyticsKind: searchRes.analyticsKind, stagedConfirmation: null };
+    }
     const dstLoc = targetLoc.id !== godownLoc.id ? targetLoc : mainLoc;
     const { normalizedArgs, summaryHinglish, spokenReadback } = await buildJuryReadback(
       'transfer_stock',
@@ -3484,28 +3585,38 @@ export async function runJuryFreeTextCommand(
     return { assistantReply: spokenReadback, analyticsKind: null, stagedConfirmation: staged };
   }
 
+  const isLowStockQuestion =
+    /\b(kaunsa|kaun|which|kya|khatam|shortage|low\s+stock|kam\s+hai)\b|कौन|कोणता|कमी\s+आहे|कम\s+है/i.test(
+      rawText
+    ) && !qtyMatch;
+
   if (
-    lower.includes('add') ||
-    lower.includes('plus') ||
-    lower.includes('restock') ||
-    lower.includes('jod') ||
-    lower.includes('joda') ||
-    lower.includes('badha') ||
-    lower.includes('sold') ||
-    lower.includes('sale ') ||
-    lower.includes('bech') ||
-    lower.includes('vikri') ||
-    lower.includes('deduct') ||
-    lower.includes('kam') ||
-    lower.includes('kami') ||
-    lower.includes('ghata') ||
-    lower.includes('जोड़') ||
-    lower.includes('जोडा') ||
-    lower.includes('बढ़ा') ||
-    lower.includes('वाढवा') ||
-    lower.includes('बेच') ||
-    lower.includes('कमी')
+    !isLowStockQuestion &&
+    (lower.includes('add') ||
+      lower.includes('plus') ||
+      lower.includes('restock') ||
+      lower.includes('jod') ||
+      lower.includes('joda') ||
+      lower.includes('badha') ||
+      lower.includes('sold') ||
+      lower.includes('sale ') ||
+      lower.includes('bech') ||
+      lower.includes('vikri') ||
+      lower.includes('deduct') ||
+      (lower.includes('kam') && Boolean(qtyMatch)) ||
+      lower.includes('kami') ||
+      lower.includes('ghata') ||
+      lower.includes('जोड़') ||
+      lower.includes('जोडा') ||
+      lower.includes('बढ़ा') ||
+      lower.includes('वाढवा') ||
+      lower.includes('बेच') ||
+      lower.includes('कमी'))
   ) {
+    if (!matchedSku) {
+      const searchRes = runFullSearch();
+      return { assistantReply: searchRes.reply, analyticsKind: searchRes.analyticsKind, stagedConfirmation: null };
+    }
     const isDeduct =
       lower.includes('sold') ||
       lower.includes('bech') ||
@@ -3563,6 +3674,14 @@ export async function runJuryFreeTextCommand(
         stagedConfirmation: null,
       };
     }
+    const specificSearch = runFullSearch();
+    if (specificSearch.matched && (specificSearch.parties.length > 0 || specificSearch.cashflow.length > 0)) {
+      return {
+        assistantReply: specificSearch.reply,
+        analyticsKind: 'cashflow',
+        stagedConfirmation: null,
+      };
+    }
     const res = await runJurySamplePreset('cashflow', lang);
     return {
       assistantReply: res.assistantReply,
@@ -3586,15 +3705,15 @@ export async function runJuryFreeTextCommand(
     lower.includes('વેચાણ')
   ) {
     if (state.activeRole === 'delegate') {
+      const rm = getRuntimeMessages(lang);
       const report = redactAnalyticsForDelegate(
         computeShopAnalyticsReport(store.locations, store.skus, store.balances, store.sales)
       );
       const topNames = report.topFastMoving.map((t) => t.canonicalName).join(', ');
       return {
-        assistantReply:
-          topNames
-            ? `Trending items (names only — delegate view): ${topNames}. Financial figures remain owner-only.`
-            : 'No trending product names yet. Financial totals remain owner-only.',
+        assistantReply: topNames
+          ? rm.delegateTrendingNamesOnly(topNames)
+          : rm.delegateNoTrendingYet,
         analyticsKind: null,
         stagedConfirmation: null,
       };
@@ -3624,7 +3743,8 @@ export async function runJuryFreeTextCommand(
     lower.includes('khatam') ||
     lower.includes('shortage') ||
     lower.includes('कम स्टॉक') ||
-    lower.includes('सभी');
+    lower.includes('सभी') ||
+    isLowStockQuestion;
 
   if (isOverviewStockQuery) {
     const onlyLow =
@@ -3632,7 +3752,7 @@ export async function runJuryFreeTextCommand(
       lower.includes('critical') ||
       lower.includes('khatam') ||
       lower.includes('shortage') ||
-      lower.includes('kam ') ||
+      lower.includes('kam') ||
       lower.includes('कम');
     const overview = (await dispatchJuryTool(
       'get_inventory_overview',
@@ -3661,21 +3781,39 @@ export async function runJuryFreeTextCommand(
     };
   }
 
-  // Default to stock check across all branches for matched (or top) SKU
-  const stockRes = (await dispatchJuryTool(
-    'check_stock_all_locations',
-    { skuId: matchedSku.id },
-    lang
-  )) as {
-    canonicalName: string;
-    balances: Array<{ locationName: string; baseQty: number; baseUnit: string }>;
-  };
-  const summaryStr = stockRes.balances
-    .map((b) => `${b.locationName}: ${b.baseQty} ${b.baseUnit}`)
-    .join(' · ');
+  // Full cross-entity search across all branches' SKUs, udhaar parties, cashflow, and sales before "not found"
+  const fullSearch = runFullSearch();
+  if (fullSearch.matched) {
+    return {
+      assistantReply: fullSearch.reply,
+      analyticsKind: fullSearch.analyticsKind,
+      stagedConfirmation: null,
+    };
+  }
+
+  if (matchedSku) {
+    const stockRes = (await dispatchJuryTool(
+      'check_stock_all_locations',
+      { skuId: matchedSku.id },
+      lang
+    )) as {
+      canonicalName: string;
+      balances: Array<{ locationName: string; baseQty: number; baseUnit: string }>;
+    };
+    const summaryStr = stockRes.balances
+      .map((b) => `${b.locationName}: ${b.baseQty} ${b.baseUnit}`)
+      .join(' · ');
+    const rm = getRuntimeMessages(lang);
+    return {
+      assistantReply: rm.itemStockBranches(stockRes.canonicalName, summaryStr),
+      analyticsKind: 'stock',
+      stagedConfirmation: null,
+    };
+  }
+
   return {
-    assistantReply: `${stockRes.canonicalName} (${lc.periodThisWeek}) — ${summaryStr}`,
-    analyticsKind: 'stock',
+    assistantReply: fullSearch.reply,
+    analyticsKind: null,
     stagedConfirmation: null,
   };
 }

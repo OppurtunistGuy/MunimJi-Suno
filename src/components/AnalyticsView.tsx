@@ -25,6 +25,7 @@ import {
 } from 'recharts';
 import { UI_COPY, type AppLang } from '../lib/i18n';
 import { OWNER_UX_COPY } from '../lib/ownerUxCopy';
+import { getRuntimeMessages } from '../shared/localizedRuntimeMessages';
 import {
   buildTimeSavedCsv,
   formatSavedDurationHuman,
@@ -56,6 +57,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   const copy = UI_COPY[lang].analytics;
   const counterCopy = UI_COPY[lang].counter;
   const uxCopy = OWNER_UX_COPY[lang];
+  const rm = getRuntimeMessages(lang);
   const report = data.analyticsReport;
   const isOwner = data.user.activeRole === 'owner';
   const isDelegate = data.user.activeRole === 'delegate';
@@ -108,9 +110,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           <div className="min-w-0">
             <h2 className="text-base font-bold text-slate-900 sm:text-lg">{copy.title}</h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              {isDelegate
-                ? 'Delegate view · Product names & qualitative stock status only (all values hidden)'
-                : copy.subtitle}
+              {isDelegate ? rm.analyticsDelegateBanner : copy.subtitle}
             </p>
           </div>
           <span className="rounded-lg border border-[#E5E7EB] bg-[#FAF9F6] px-3 py-1.5 font-mono text-xs font-semibold text-slate-700">
@@ -235,12 +235,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             <Lock className="h-5 w-5" />
           </div>
           <h3 className="mt-3 text-base font-bold text-slate-900">
-            {isDelegate ? 'Delegate Report Scope (Names Only)' : copy.ownerLockTitle}
+            {isDelegate ? rm.analyticsDelegateBanner : copy.ownerLockTitle}
           </h3>
           <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-600">
-            {isDelegate
-              ? 'Financial figures, revenue totals, unit counts, and Hisab/Udhaar are permanently owner-only. You can view top trending and slow-moving item names below.'
-              : copy.ownerLockBody}
+            {isDelegate ? rm.analyticsDelegateLockBody : copy.ownerLockBody}
           </p>
           {!isDelegate && (
             <button

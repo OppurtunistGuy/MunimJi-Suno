@@ -53,7 +53,8 @@ let app: FirebaseApp | null = null;
 let appCheckInstance: AppCheck | null = null;
 let authInstance: Auth | null = null;
 let firestoreInstance: Firestore | null = null;
-let googleProvider: GoogleAuthProvider | null = null;
+let loginGoogleProvider: GoogleAuthProvider | null = null;
+let driveGoogleProvider: GoogleAuthProvider | null = null;
 
 if (isFirebaseConfigured) {
   try {
@@ -80,15 +81,18 @@ if (isFirebaseConfigured) {
     firestoreInstance = resolvedFirebaseConfig.firestoreDatabaseId
       ? getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId)
       : getFirestore(app);
-    googleProvider = new GoogleAuthProvider();
-    googleProvider.addScope('https://www.googleapis.com/auth/drive.file');
+    loginGoogleProvider = new GoogleAuthProvider();
+    loginGoogleProvider.setCustomParameters({ prompt: 'select_account' });
+    driveGoogleProvider = new GoogleAuthProvider();
+    driveGoogleProvider.addScope('https://www.googleapis.com/auth/drive.file');
   } catch (err) {
     console.warn('Firebase initialization skipped due to invalid config:', err);
     app = null;
     appCheckInstance = null;
     authInstance = null;
     firestoreInstance = null;
-    googleProvider = null;
+    loginGoogleProvider = null;
+    driveGoogleProvider = null;
   }
 }
 
@@ -170,20 +174,20 @@ export function getCachedGoogleAccessToken(): string | null {
 }
 
 export async function signInWithGoogle(): Promise<{ user: User; googleAccessToken: string | null }> {
-  if (!authInstance || !googleProvider) {
+  if (!authInstance || !loginGoogleProvider) {
     throw new Error('Firebase key not set (VITE_FIREBASE_API_KEY / VITE_FIREBASE_PROJECT_ID)');
   }
-  const result = await signInWithPopup(authInstance, googleProvider);
+  const result = await signInWithPopup(authInstance, loginGoogleProvider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
   cachedGoogleAccessToken = credential?.accessToken ?? null;
   return { user: result.user, googleAccessToken: cachedGoogleAccessToken };
 }
 
 export async function refreshGoogleDrivePermission(): Promise<string | null> {
-  if (!authInstance || !googleProvider) {
+  if (!authInstance || !driveGoogleProvider) {
     throw new Error('Firebase key not set (VITE_FIREBASE_API_KEY / VITE_FIREBASE_PROJECT_ID)');
   }
-  const result = await signInWithPopup(authInstance, googleProvider);
+  const result = await signInWithPopup(authInstance, driveGoogleProvider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
   cachedGoogleAccessToken = credential?.accessToken ?? null;
   return cachedGoogleAccessToken;

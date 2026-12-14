@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Globe,
   Lock,
   MessageCircle,
   Mic,
@@ -17,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatClockTime, formatFriendlyDate } from '../lib/formatters';
-import { UI_COPY, type AppLang } from '../lib/i18n';
+import { LANGUAGE_META_BY_CODE, UI_COPY, type AppLang } from '../lib/i18n';
 import { JURY_SAMPLE_PRESETS, type JuryPresetId } from '../lib/jurySandbox';
 import { OWNER_UX_COPY } from '../lib/ownerUxCopy';
 import type { CounterNoiseMode } from '../lib/timeSavedTracker';
@@ -78,9 +79,21 @@ interface VoiceCounterViewProps {
   onUnlockAudioOutput?: () => void;
   onReplayMessageVoice?: (text: string) => void;
   onRunJuryPreset?: (presetId: JuryPresetId) => Promise<void>;
+  onOpenLanguagePicker?: () => void;
   delegateCountdownLabel?: string | null;
   onOpenDelegateRequests?: () => void;
 }
+
+const OUTPUT_LANG_PREFIX_BY_LANG: Record<AppLang, string> = {
+  hi: 'जवाब',
+  mr: 'उत्तर',
+  gu: 'જવાબ',
+  te: 'సమాధానం',
+  kn: 'ಉತ್ತರ',
+  bn: 'উত্তর',
+  ta: 'பதில்',
+  en: 'Output',
+};
 
 function buildWhatsappHref(text: string): string {
   return `https://wa.me/?text=${encodeURIComponent(text)}`;
@@ -130,6 +143,7 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
   onUnlockAudioOutput,
   onReplayMessageVoice,
   onRunJuryPreset,
+  onOpenLanguagePicker,
   delegateCountdownLabel = null,
   onOpenDelegateRequests,
 }) => {
@@ -280,6 +294,20 @@ export const VoiceCounterView: React.FC<VoiceCounterViewProps> = ({
                     <VolumeX className="h-3.5 w-3.5 text-slate-500" />
                   )}
                   <span>{voiceReplyEnabled ? 'Voice: ON' : 'Voice: OFF'}</span>
+                </button>
+              )}
+
+              {onOpenLanguagePicker && (
+                <button
+                  type="button"
+                  onClick={onOpenLanguagePicker}
+                  className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50/70 px-2.5 text-xs font-semibold text-slate-900 transition-all active:scale-[0.98] hover:border-[#F97316] hover:bg-orange-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Ask in any Indian language — Munim Ji replies in this Output Language"
+                >
+                  <Globe className="h-3.5 w-3.5 text-[#F97316]" />
+                  <span>
+                    {OUTPUT_LANG_PREFIX_BY_LANG[lang]}: {LANGUAGE_META_BY_CODE[lang].nativeName}
+                  </span>
                 </button>
               )}
             </div>

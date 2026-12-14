@@ -22,6 +22,8 @@ import {
   normalizeDelegationInviteCode,
   redactAnalyticsForDelegate,
 } from '../shared/delegationPolicy';
+import { getRuntimeMessages } from '../shared/localizedRuntimeMessages';
+import { searchAllStoreData } from '../shared/fullDataSearch';
 import {
   DEFAULT_HUMAN_VOICE,
   DEFAULT_WAKE_WORD,
@@ -3058,24 +3060,75 @@ async function checkStockAllLocationsTool(
     const chosen =
       resolution.selectedSku ||
       (resolution.candidates.length > 0 &&
-      resolution.candidates[0].confidence >= 0.45 &&
+      resolution.candidates[0].confidence >= 0.34 &&
       (resolution.candidates.length === 1 ||
         resolution.candidates[0].confidence - resolution.candidates[1].confidence >= 0.25)
         ? resolution.candidates[0]
         : null);
 
     if (!chosen) {
-      if (resolution.candidates.length > 0 && resolution.candidates[0].confidence >= 0.45) {
+      if (resolution.candidates.length > 0 && resolution.candidates[0].confidence >= 0.34) {
         return {
           requiresDisambiguation: true,
           query: queryText,
           candidates: resolution.candidates.slice(0, 3),
         };
       }
+      const [allParties, allCashflow, allSales] =
+        ctx.role === 'owner'
+          ? await Promise.all([
+              listStoreSubcollection<{
+                name: string;
+                phone?: string;
+                currentBalanceInr: number;
+              }>(ownerUid, ctx.shopId, 'parties'),
+              listStoreSubcollection<{
+                partyName: string;
+                entryType: 'receivable' | 'payable';
+                category?: string;
+                amountInr: number;
+                dueDate?: string;
+                status?: string;
+              }>(ownerUid, ctx.shopId, 'cashflow_entries'),
+              listStoreSubcollection<{
+                amountInr: number;
+                paymentMode: 'cash' | 'upi' | 'credit';
+                dateKey?: string;
+              }>(ownerUid, ctx.shopId, 'sales'),
+            ])
+          : [[], [], []];
+      const fullSearch = searchAllStoreData(
+        {
+          locations: locsNow,
+          skus: allSkus,
+          balances: balsNow,
+          parties: allParties,
+          cashflowEntries: allCashflow.map((c) => ({
+            id: c.id,
+            partyName: c.partyName,
+            kind: c.entryType,
+            category: c.category,
+            amountInr: Number(c.amountInr || 0),
+            dueDate: c.dueDate,
+            settled: c.status !== 'open',
+          })),
+          sales: allSales,
+          hideFinancials: ctx.role !== 'owner',
+        },
+        queryText,
+        lang
+      );
+      if (fullSearch.matched) {
+        return {
+          customSearchReply: fullSearch.reply,
+          requiresDisambiguation: fullSearch.requiresDisambiguation,
+          query: queryText,
+        };
+      }
       throw new ClientGuardrailError({
         code: ERROR_CODES.UNKNOWN_ENTITY_ID,
         message: `Unknown sku=${queryText}`,
-        voiceHintHinglish: lc.itemNotFound,
+        voiceHintHinglish: fullSearch.reply || lc.itemNotFound,
       });
     }
 
@@ -4153,11 +4206,25 @@ export async function buildClientReadback(
         ? Number(rawArgs.saleAmountInr)
         : Math.round((Number(sku.unitPriceInr || 0) || 100) * baseTotal);
     const mode = String(rawArgs.paymentMode || 'cash');
-    const summaryHinglish = `Sale: -${qty} ${resolvedUnit} ${String(sku.canonicalName)} · ₹${explicitAmt.toLocaleString('en-IN')} (${mode}) · ${loc.name}`;
-    const spokenReadback =
+    const rm = getRuntimeMessages(lang);
+    const modeLabel = lc.paymentModeLabel(mode);
+    const summaryHinglish = rm.readbackSaleSummary(
+      qty,
+      resolvedUnit,
+      String(sku.canonicalName),
+      explicitAmt,
+      modeLabel,
+      loc.name
+    );
+    const spokenReadback = rm.readbackSaleSpoken(
+      loc.name,
+      qty,
+      resolvedUnit,
+      String(sku.canonicalName),
+      explicitAmt,
+      modeLabel,
       ctx.role === 'delegate'
-        ? `${loc.name}: ${qty} ${resolvedUnit} ${String(sku.canonicalName)} (${mode}) — owner approval ke liye bhejein?`
-        : `${loc.name}: ${qty} ${resolvedUnit} ${String(sku.canonicalName)} (₹${explicitAmt} ${mode}) save karein?`;
+    );
     return {
       normalizedArgs: {
         ...rawArgs,
