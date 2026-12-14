@@ -1,4 +1,4 @@
-import { normalizeAppLang, type AppLang } from './toolsContract';
+import { normalizeAppLang, type AppLang } from './toolsContract.ts';
 
 export interface LanguageSwitchDetection {
   targetLang: AppLang;
