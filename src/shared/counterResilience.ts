@@ -1,4 +1,4 @@
-import { SKU_DISAMBIGUATION_THRESHOLD } from './toolsContract';
+import { SKU_DISAMBIGUATION_THRESHOLD } from './toolsContract.ts';
 
 export interface MinimalSkuForMatch {
   id: string;
